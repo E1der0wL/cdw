@@ -9,12 +9,14 @@ from uuid import uuid4
 
 import duckdb
 
-from cdw.domain.contracts import CdwError, ErrorCode, Preset, QueryPolicy, QueryResult, StorageTarget, TableInfo
+from cdw.domain.contracts import CdwError, ErrorCode, Preset, QueryPolicy, QueryResult, SOURCE_SCHEMA, StorageTarget, TableInfo
 from cdw.domain.parsing import ColumnUnit
 from cdw.domain.workspace import CopyFormat, DEFAULT_EXPORT_DELIMITER, ExportFormat, QuerySnapshot, WorkspaceSource, WorkspaceTable
 from cdw.i18n import tr
+from cdw.infrastructure.database_files import DatabaseFiles
+from cdw.infrastructure.duckdb_mutations import execute_change
 from cdw.infrastructure.duckdb_queries import QueryExecutor, ResultSelection, SnapshotStore
-from cdw.infrastructure.duckdb_session import DuckDBSession, MAIN_SCHEMA, qualified, quote_literal, quote_identifier
+from cdw.infrastructure.duckdb_session import DuckDBSession, MAIN_SCHEMA, MEMORY_CATALOG, qualified, quote_literal, quote_identifier
 from cdw.infrastructure.duckdb_writer import CollectionWriter
 from cdw.infrastructure.result_exports import EXPORT_ENCODING, TEXT_DELIMITER, csv_text, html_text, json_text, validate_delimiter
 
@@ -95,6 +97,7 @@ class DuckDBStore:
     def __init__(self) -> None:
         self._session = DuckDBSession()
         self._writer = CollectionWriter(self._session)
+        self._files = DatabaseFiles(self._session)
         self._snapshots = SnapshotStore(self._session)
         self._queries = QueryExecutor(self._session, self._snapshots)
         self._exporter = ResultExporter(self._session, self._snapshots)
@@ -114,6 +117,26 @@ class DuckDBStore:
                         cancel: threading.Event | None = None) -> QuerySnapshot:
         return self._queries.query_workspace(target, sql, presets, cancel)
 
+    def database_tables(self, path):
+        return self._files.tables(path)
+
+    def read_database(self, path, schema, name, cancel):
+        return self._files.read(path, schema, name, cancel)
+
+    def save_database(self, snapshot_id, path, name, mode, row_indices, protected):
+        selection = self._snapshots.selection(snapshot_id, row_indices)
+        return self._files.write(path, name, mode, selection.sql, selection.parameters, protected)
+
+    def save_collection_file(self, preset, path, mode, protected):
+        sql = f"SELECT * FROM {qualified(MEMORY_CATALOG, SOURCE_SCHEMA, preset.table_name)}"
+        return self._files.write(path, preset.table_name, mode, sql, (), protected)
+
+    def execute_change(self, target, sql, sources):
+        return execute_change(self._session, target, sql, sources)
+
+    def save_edits(self, snapshot_id, edits):
+        return self._snapshots.save_edits(snapshot_id, edits)
+
     def tables(self, target: StorageTarget) -> list[TableInfo]:
         return self._session.tables(target)
 
@@ -122,9 +145,6 @@ class DuckDBStore:
 
     def interrupt(self, cancel: threading.Event | None = None) -> None:
         self._session.interrupt(cancel)
-
-    def save_result_table(self, snapshot_id: str, name: str, row_indices: tuple[int, ...] | None = None) -> WorkspaceTable:
-        return self._snapshots.save_result_table(snapshot_id, name, row_indices)
 
     def result_snapshot(self, snapshot_id: str, row_indices: tuple[int, ...] | None = None) -> QueryResult:
         return self._snapshots.result_snapshot(snapshot_id, row_indices)

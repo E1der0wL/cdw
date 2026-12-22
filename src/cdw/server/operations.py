@@ -1,6 +1,8 @@
 """Explicit execution policies for client jobs and scheduled workflows."""
 
+from datetime import datetime, timezone
 from functools import partial
+from uuid import uuid4
 import threading
 
 from cdw.domain.contracts import CdwError, ErrorCode
@@ -42,6 +44,8 @@ class ClientOperations:
     def _bind(self, name, policy):
         if policy.handler == "collection":
             return self._collect
+        if policy.handler == "source_task":
+            return self._source_task
         if policy.handler == "result_task":
             return self._result_task
         target = self.tasks if policy.handler == "task" else self.service
@@ -82,6 +86,34 @@ class ClientOperations:
         finally:
             self.reservations.release(key)
 
+    def _source_task(self, cancel, progress, args, kwargs):
+        task_id, preset_id, path, table = args
+        task = self.tasks.get_task(task_id)
+        if not task.requires_input or bool(preset_id) == bool(path):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
+        if path:
+            if not isinstance(table, (list, tuple)) or len(table) != 2:
+                raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
+            data = self.service.read_database(path, *table, cancel)
+            context = TaskInputContext(str(uuid4()), table[1], datetime.now(timezone.utc).isoformat())
+            return self.tasks.run_definition(task, data, cancel, context=context)
+        preset = self.service.get_preset(preset_id)
+        key = self.reservations.table(preset)
+        if not self.reservations.acquire(key):
+            raise CdwError(ErrorCode.INTERNAL, tr("server.table_busy"))
+        try:
+            collection = self.service.collect_definition(preset, cancel, progress)
+            snapshot = self.service.collection_snapshot(preset, cancel)
+            try:
+                data = snapshot.result
+            finally:
+                self.service.release_result(snapshot.id)
+        finally:
+            self.reservations.release(key)
+        progress(None)
+        context = TaskInputContext(collection.run_id, preset.table_name, collection.finished_at)
+        return self.tasks.run_definition(task, data, cancel, context=context)
+
     def _result_task(self, cancel, progress, args, kwargs):
         snapshot_id, task_id, indices = args
         task = self.tasks.get_task(task_id)
@@ -107,23 +139,28 @@ class WorkflowRunner:
             self.schedules.skipped_overlap(request)
             return
         try:
-            work = partial(self._execute, request, preset, task, keys)
+            work = partial(self._execute, request, workflow, preset, task, keys)
             self.queue.submit("workflow", work, "scheduler", identifier=request.id)
         except Exception:
             self.reservations.release(*keys)
             raise
 
-    def _execute(self, request, preset, task, keys, cancel, progress):
+    def _execute(self, request, workflow, preset, task, keys, cancel, progress):
         snapshot = None
         collection = None
-        task_started = False
+        failure = WorkflowRunState.COLLECTION_FAILED
         try:
             self.schedules.start_run(request)
             collection = self.service.collect_definition(preset, cancel, progress)
+            if workflow.file_path:
+                failure = WorkflowRunState.FILE_FAILED
+                if cancel.is_set():
+                    raise CdwError(ErrorCode.CANCELLED)
+                self.service.save_collection_file(preset, workflow.file_path, workflow.file_mode)
             if task is not None:
                 if cancel.is_set():
                     raise CdwError(ErrorCode.CANCELLED)
-                task_started = True
+                failure = WorkflowRunState.TASK_FAILED
                 if task.input_format is not TaskInputFormat.NONE:
                     snapshot = self.service.collection_snapshot(preset, cancel)
                 context = TaskInputContext(run_id=request.id, table_name=preset.table_name, collected_at=collection.finished_at)
@@ -137,8 +174,7 @@ class WorkflowRunner:
             return request.id
         except Exception as error:
             state = (WorkflowRunState.CANCELLED if isinstance(error, CdwError) and error.code is ErrorCode.CANCELLED
-                     else WorkflowRunState.TASK_FAILED if task_started or collection is not None
-                     else WorkflowRunState.COLLECTION_FAILED)
+                     else failure)
             details = f"{error}\n{error.details}".strip() if isinstance(error, CdwError) else str(error)
             self.schedules.finish_run(request.id, state, collection_run_id=collection.run_id if collection else None,
                                       details=details)

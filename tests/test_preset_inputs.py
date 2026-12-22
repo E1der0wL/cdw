@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from cdw.config import DEFAULT_CSV_DELIMITER
-from cdw.domain.contracts import CommandMode, OutputFormat, StorageMode, WriteMode
+from cdw.domain.contracts import CommandMode, OutputFormat, WriteMode
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.ui.preset_inputs import InvalidCommandLine, ParsingInputs, PresetInputs, RuleSettings
 
@@ -18,8 +18,8 @@ def test_hidden_fields_and_preview_defaults():
     )
     inputs = PresetInputs(
         name=" ", command='"some executable" "two words" ""', directory=" ", environment={},
-        encoding=" utf-8 ", parsing=parsing, storage_mode=StorageMode.MEMORY, path="unused",
-        table=" test_table ", write_mode=WriteMode.REPLACE, timeout="5", max_bytes="4096",
+        encoding=" utf-8 ", parsing=parsing,
+        table=" test_table ", write_mode=WriteMode.REPLACE,
     )
     preset_id = str(uuid4())
     preset = inputs.build(preset_id, preview=True)

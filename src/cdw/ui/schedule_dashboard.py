@@ -3,6 +3,7 @@
 from qtpy.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal, Slot
 from qtpy.QtWidgets import QTableWidgetItem
 
+from cdw.domain.contracts import WriteMode
 from cdw.i18n import tr
 from cdw.ui.schedule_presentation import SchedulePresentation
 
@@ -80,10 +81,13 @@ class ScheduleTables:
         if definition.enabled:
             state = tr("schedule.ui.enabled") if entry.next_run_at else tr("schedule.ui.completed")
         empty = SchedulePresentation.EMPTY
+        action = tasks.get(workflow.task_id, empty) if workflow and workflow.task_id else tr("schedule.ui.collect_only")
+        if workflow and workflow.file_path:
+            action = tr("dbfile.append") if workflow.file_mode == WriteMode.APPEND else tr("dbfile.replace")
         return definition.id, (
             definition.name,
             presets.get(workflow.preset_id, empty) if workflow else empty,
-            tasks.get(workflow.task_id, empty) if workflow and workflow.task_id else tr("schedule.ui.collect_only"),
+            action,
             SchedulePresentation.trigger(definition.trigger),
             SchedulePresentation.timestamp(entry.next_run_at, definition.trigger.timezone), state,
             SchedulePresentation.state(entry.last_run.state) if entry.last_run else empty,

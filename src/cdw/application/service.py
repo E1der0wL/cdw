@@ -61,6 +61,7 @@ class ApplicationService:
         return self._preview.reinterpret(preset, previous)
 
     def save_preset(self, preset: Preset) -> Preset:
+        preset = preset.in_memory()
         self._parser.load_rules(preset)
         self.metadata.save_preset(preset)
         return preset
@@ -105,7 +106,7 @@ class ApplicationService:
     def collect_definition(self, preset: Preset, cancel: threading.Event | None = None,
                            on_progress: Callable[[Progress], None] | None = None) -> CollectionResult:
         """Run one captured definition even if the saved preset is edited later."""
-        return self._collection.collect(preset, cancel, on_progress)
+        return self._collection.collect(preset.in_memory(), cancel, on_progress)
 
     def query(self, preset_id: str, sql: str, cancel: threading.Event | None = None) -> QueryResult:
         return self._store.query(self.get_preset(preset_id).storage, sql, self.config.query_policy, cancel)
@@ -114,21 +115,42 @@ class ApplicationService:
         return self._store.tables(self.get_preset(preset_id).storage)
 
     def query_workspace(self, preset_id: str | None, sql: str, cancel: threading.Event | None = None) -> QuerySnapshot:
+        target, sources = self._workspace(preset_id)
+        return self._store.query_workspace(target, sql, sources, cancel)
+
+    def _workspace(self, preset_id):
         sources = self.metadata.workspace_sources()
         target = next((s.storage for s in sources if s.id == preset_id), None)
         if preset_id and target is None:
             raise CdwError(ErrorCode.NOT_FOUND, preset_id)
-        return self._store.query_workspace(target, sql, sources, cancel)
+        return target, sources
+
+    def database_tables(self, path):
+        return self._store.database_tables(path)
+
+    def read_database(self, path, schema, name, cancel):
+        return self._store.read_database(path, schema, name, cancel)
+
+    def save_database(self, snapshot_id, path, name, mode, row_indices=None):
+        return self._store.save_database(snapshot_id, path, name, mode, row_indices, (self.config.metadata_database,))
+
+    def save_collection_file(self, preset, path, mode):
+        return self._store.save_collection_file(preset, path, mode, (self.config.metadata_database,))
+
+    def execute_change(self, preset_id, sql):
+        target, sources = self._workspace(preset_id)
+        return self._store.execute_change(target, sql, sources)
+
+    def save_edits(self, snapshot_id, edits):
+        return self._store.save_edits(snapshot_id, edits)
 
     def collection_snapshot(self, preset: Preset, cancel: threading.Event | None = None) -> QuerySnapshot:
         """Read the exact target used by a completed collection."""
+        preset = preset.in_memory()
         return self._store.query_workspace(preset.storage, self.COLLECTION_SQL.format(table=preset.qualified_table), [preset], cancel)
 
     def workspace_tables(self) -> list[WorkspaceTable]:
         return self._store.workspace_tables(self.metadata.workspace_sources(include_updates=True))
-
-    def save_result_table(self, snapshot_id: str, name: str, row_indices: tuple[int, ...] | None = None) -> WorkspaceTable:
-        return self._store.save_result_table(snapshot_id, name, row_indices)
 
     def result_snapshot(self, snapshot_id: str, row_indices: tuple[int, ...] | None = None) -> QueryResult:
         return self._store.result_snapshot(snapshot_id, row_indices)

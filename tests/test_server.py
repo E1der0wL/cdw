@@ -190,7 +190,8 @@ def test_disconnecting_an_ongoing_command_keeps_execution_and_durable_log(remote
         observer.close()
         observer = RemoteApplicationService(service.config)
         assert observer.last_success(preset.id) == record
-        assert read_rows(observer, preset) == (("alpha", 3), ("beta", 5))
+        with pytest.raises(CdwError):
+            read_rows(observer, preset)
     finally:
         release.write_text("continue", encoding="utf-8")
         service.client.close()
@@ -273,14 +274,14 @@ def test_editing_saved_preset_during_workflow_preserves_captured_collection_and_
         release.write_text("continue", encoding="utf-8")
         run = wait_until(lambda: finished_workflow(service, run_id))
         assert run.state is WorkflowRunState.SUCCEEDED, run.details
-        assert service.get_preset(preset.id) == edited
+        assert service.get_preset(preset.id) == edited.in_memory()
         document = json.loads(received.read_text(encoding="utf-8"))
         assert document["table_name"] == preset.table_name
         assert document["rows"] == [["alpha", 3], ["beta", 5]]
         collection = next(record for record in service.list_runs() if record.id == run.collection_run_id)
-        assert (collection.table_name, collection.storage_key, collection.preset_name) == (preset.table_name, preset.storage.key, preset.name)
+        assert (collection.table_name, collection.storage_key, collection.preset_name) == (preset.table_name, ":memory:", preset.name)
         assert document["collected_at"] == collection.finished_at
-        assert Path(preset.storage.path).exists()
+        assert not Path(preset.storage.path).exists()
         assert not Path(edited.storage.path).exists()
     finally:
         release.write_text("continue", encoding="utf-8")
@@ -335,11 +336,13 @@ def test_file_tables_and_schedule_definitions_survive_server_restart(remote, tmp
     preset = preset_for(tmp_path, file=True)
     service.save_preset(preset)
     service.collect(preset.id)
-    workflow = WorkflowDefinition("workflow", "File collection", preset.id)
+    workflow = WorkflowDefinition("workflow", "File collection", preset.id, file_path=preset.storage.path)
     trigger = TriggerSpec(TriggerKind.INTERVAL, interval_seconds=60,
                           anchor_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
     schedule = ScheduleDefinition("schedule", "Persisted schedule", workflow.id, trigger, enabled=False)
     service.schedules.save_bundle(workflow, schedule)
+    run_id = service.schedules.run_workflow(workflow.id)
+    assert wait_until(lambda: finished_workflow(service, run_id)).state == WorkflowRunState.SUCCEEDED
     old_pid = service.schedules.server_status()["pid"]
     service.schedules.stop_server()
     processes[-1].wait(timeout=WAIT_SECONDS)
@@ -347,10 +350,12 @@ def test_file_tables_and_schedule_definitions_survive_server_restart(remote, tmp
     restarted = RemoteApplicationService(service.config)
     try:
         assert restarted.schedules.server_status()["pid"] != old_pid
-        assert restarted.get_preset(preset.id) == preset
+        assert restarted.get_preset(preset.id) == preset.in_memory()
         assert restarted.schedules.get_schedule(schedule.id).definition == schedule
         assert restarted.schedules.get_workflow(workflow.id) == workflow
-        assert read_rows(restarted, preset) == (("alpha", 3), ("beta", 5))
+        assert restarted.database_tables(preset.storage.path) == [("main", "collected")]
+        with pytest.raises(CdwError):
+            read_rows(restarted, preset)
         assert len(processes) == 2
     finally:
         restarted.close()
@@ -369,3 +374,14 @@ print(json.dumps([name for name in sys.modules if name == 'qtpy' or name.startsw
                             timeout=WAIT_SECONDS, env=dict(os.environ, QT_API="not-a-qt-binding"))
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == []
+
+
+def test_scheduled_file_failure_reports_stage_and_preserves_memory(remote, tmp_path):
+    service, _ = remote
+    preset = service.save_preset(preset_for(tmp_path))
+    workflow = WorkflowDefinition("broken", "file failure", preset.id, file_path=str(service.config.metadata_database))
+    service.schedules.save_workflow(workflow)
+    identifier = service.schedules.run_workflow(workflow.id)
+    run = wait_until(lambda: finished_workflow(service, identifier))
+    assert run.state == WorkflowRunState.FILE_FAILED and run.collection_run_id
+    assert read_rows(service, preset) == (("alpha", 3), ("beta", 5))

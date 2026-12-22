@@ -14,11 +14,11 @@ import pytest
 from qtpy.QtCore import QPoint, Qt, QTimer
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QLineEdit
+from qtpy.QtWidgets import QApplication, QLabel, QLineEdit
 
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
-from cdw.domain.contracts import CommandMode, ExecutionPolicy, OutputFormat, StorageMode
+from cdw.domain.contracts import CommandMode, DuplicatePolicy, ExecutionPolicy, KeyMatch, OutputFormat, StorageMode, WriteMode
 from cdw.i18n import tr
 from cdw.server.client import RemoteApplicationService
 from cdw.ui.main_window import MainWindow
@@ -59,15 +59,16 @@ def remote_service(tmp_path):
         stop_server(service.config)
 
 
-def test_edit_preserves_exact_execution_limits(application, tmp_path):
+def test_edit_removes_legacy_execution_limits(application, tmp_path):
     service = ApplicationService(build_config(tmp_path))
     preset = service.save_preset(replace(make_preset(service.config), execution=ExecutionPolicy(0.015, 1025)))
     try:
         dialog = PresetDialog(service, preset)
         dialog.show()
+        assert dialog._candidate(preview=True).command.execution is None
         QTest.mouseClick(dialog.save_button, Qt.LeftButton)
         assert dialog.saved_preset == preset
-        assert service.get_preset(preset.id).execution == ExecutionPolicy(0.015, 1025)
+        assert service.get_preset(preset.id).command.execution is None
         dialog.close()
     finally:
         service.close()
@@ -172,6 +173,10 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
     dialog.show()
     try:
         dialog.name_edit.setText("CSV collection")
+        labels = {label.text() for label in dialog.storage.findChildren(QLabel)}
+        assert tr("ui.preset_dialog.labels.table") in labels
+        assert tr("ui.preset_dialog.labels.timeout") not in labels
+        assert tr("ui.preset_dialog.labels.output") not in labels
         dialog.infer_types_combo.setCurrentIndex(dialog.infer_types_combo.findData("strings"))
         assert dialog.findChildren(CdwTabWidget) == [dialog.tabs]
         assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == [
@@ -199,7 +204,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         environment.table.selectRow(removed)
         QTest.mouseClick(environment.remove_button, Qt.LeftButton)
         assert "CDW_REMOVE_IN_DIALOG" not in environment.environment()
-        assert dialog.storage_combo.currentData() == StorageMode.MEMORY
+        assert not hasattr(dialog.storage, "storage_combo") and not hasattr(dialog.storage, "path_edit")
         QTest.mouseClick(dialog.preview_button, Qt.LeftButton)
         deadline = time.monotonic() + 10
         while dialog._preview_busy and time.monotonic() < deadline:
@@ -218,6 +223,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         QTest.mouseClick(dialog.save_button, Qt.LeftButton)
         preset = dialog.saved_preset
         assert preset is not None, dialog.feedback.text()
+        assert preset.command.execution is None and preset.storage.mode is StorageMode.MEMORY
         assert preset.command_mode is CommandMode.DIRECT and not preset.shell_script
         assert preset.executable == sys.executable
         assert preset.arguments == ("-c", "print('host,count\\nalpha,2\\nbeta,3')")
@@ -418,8 +424,7 @@ def test_click_preview_header_retypes_cached_output_and_persists_by_name(applica
         application.processEvents()
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_user_registers_collects_and_queries(application, remote_service, memory):
+def test_user_registers_collects_and_queries(application, remote_service, monkeypatch):
     window = MainWindow(remote_service)
     window.show()
     wait_idle(application, window)
@@ -430,15 +435,14 @@ def test_user_registers_collects_and_queries(application, remote_service, memory
         dialog = application.activeModalWidget()
         try:
             assert isinstance(dialog, PresetDialog)
-            preset = make_preset(dialog.service.config, memory=memory)
+            preset = make_preset(dialog.service.config, memory=True)
             dialog.name_edit.setText(preset.name)
             dialog.command_edit.setText(shlex.join(preset.command.argv))
             dialog.cwd_edit.clear()
             dialog.environment_editor.load_environment(preset.environment)
             dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(OutputFormat.JSON))
-            dialog.storage_combo.setCurrentIndex(dialog.storage_combo.findData(preset.storage.mode))
             dialog.table_edit.setText(preset.table_name)
-            if os.environ.get("CDW_CAPTURE_DIR") and not memory:
+            if os.environ.get("CDW_CAPTURE_DIR"):
                 directory = Path(os.environ["CDW_CAPTURE_DIR"])
                 directory.mkdir(parents=True, exist_ok=True)
                 dialog.grab().save(str(directory / "preset.png"))
@@ -471,7 +475,7 @@ def test_user_registers_collects_and_queries(application, remote_service, memory
         wait_idle(application, window)
         assert window.page(PageId.SQL).result_tabs.current_pane().current_result().rows[0] == ("rhel-db-01", 67.2, 79.4, "warning")
         capture = os.environ.get("CDW_CAPTURE_DIR")
-        if capture and not memory:
+        if capture:
             directory = Path(capture)
             directory.mkdir(parents=True, exist_ok=True)
             assert window.grab().save(str(directory / "workspace.png"))
@@ -483,11 +487,14 @@ def test_user_registers_collects_and_queries(application, remote_service, memory
             application.processEvents()
             assert window.grab().save(str(directory / "home.png"))
             window.show_page(PageId.SQL)
-        # A rejected write is visible and leaves the UI usable.
+        # Declining a mutation leaves both the source and editor intact.
+        from cdw.ui.widgets import CdwMessageBox
+        monkeypatch.setattr(CdwMessageBox, "question", lambda *args: CdwMessageBox.No)
         window.page(PageId.SQL).sql_editor.setPlainText("DELETE FROM source.host_inventory")
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)
-        assert "SELECT" in window.log_bar.message_label.text()
+        assert len(window.service.query(window.page(PageId.SQL).selected_preset_id,
+                                        "SELECT * FROM source.host_inventory").rows) == 5
         assert window.page(PageId.SQL).query_button.isEnabled()
     finally:
         wait_idle(application, window)
@@ -539,13 +546,11 @@ def test_log_bar_opens_live_log_and_preserves_it_when_reopened(application, remo
 
 
 def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(application, tmp_path):
-    service = ApplicationService(build_config(tmp_path))
-    dialog = PresetDialog(service)
+    from cdw.ui.database_dialogs import SaveDatabaseDialog
+    dialog = SaveDatabaseDialog("test", tmp_path)
     dialog.show()
-    dialog.tabs.setCurrentIndex(2)
-    dialog.storage_combo.setCurrentIndex(dialog.storage_combo.findData(StorageMode.FILE))
     application.processEvents()
-    original = dialog.path_edit.text()
+    original = dialog.destination.path_edit.text()
     failures = []
     def cancel_picker():
         picker = application.activeModalWidget()
@@ -557,25 +562,20 @@ def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(appl
             if picker is not None:
                 picker.reject()
     try:
-        button = dialog.path_edit.action_button
-        assert button.parentWidget() is dialog.path_edit
-        assert dialog.path_edit.rect().contains(button.geometry())
+        button = dialog.destination.path_edit.action_button
+        assert button.parentWidget() is dialog.destination.path_edit
+        assert dialog.destination.path_edit.rect().contains(button.geometry())
         QTimer.singleShot(100, cancel_picker)
         QTest.mouseClick(button, Qt.LeftButton)
         assert not failures
-        assert dialog.path_edit.text() == original
+        assert dialog.destination.path_edit.text() == original
         if capture := os.environ.get("CDW_CAPTURE_DIR"):
             directory = Path(capture)
             directory.mkdir(parents=True, exist_ok=True)
             assert dialog.grab().save(str(directory / "cdw-integrated-file-field.png"))
-        dialog.storage_combo.setCurrentIndex(dialog.storage_combo.findData(StorageMode.MEMORY))
-        assert not button.isEnabled()
-        dialog.storage_combo.setCurrentIndex(dialog.storage_combo.findData(StorageMode.FILE))
-        assert button.isEnabled()
     finally:
         dialog.close()
         application.processEvents()
-        service.close()
 
 
 @pytest.mark.parametrize("close_window", [False, True])
@@ -616,3 +616,26 @@ def test_preview_cancel_ignores_late_success_and_waits_for_worker(application, t
         dialog.close()
         application.processEvents()
         service.close()
+
+
+def test_key_configuration_survives_remote_registration(application, remote_service):
+    preset = replace(make_preset(remote_service.config, memory=True), write_mode=WriteMode.APPEND)
+    dialog = PresetDialog(remote_service, preset)
+    tab = dialog.storage
+    tab.key_edit.setText("hostname, role")
+    tab.match_combo.setCurrentIndex(tab.match_combo.findData(KeyMatch.ANY))
+    tab.conflict_combo.setCurrentIndex(tab.conflict_combo.findData(DuplicatePolicy.IGNORE))
+    dialog._save()
+    saved = remote_service.get_preset(preset.id)
+    assert saved.unique_columns == ("hostname", "role")
+    assert saved.key_match == KeyMatch.ANY and saved.duplicate_policy == DuplicatePolicy.IGNORE
+    reopened = PresetDialog(remote_service, saved)
+    try:
+        assert reopened._candidate() == saved
+        assert remote_service.collect(saved.id).total_rows == 4
+        assert remote_service.collect(saved.id).inserted_rows == 0
+        reopened.storage.key_edit.clear()
+        assert reopened._candidate() == preset
+    finally:
+        reopened.close()
+        dialog.close()

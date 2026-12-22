@@ -130,11 +130,14 @@ class DuckDBSession:
         self._connect_known(sources)
         return WorkspaceCatalog(self._catalogs, self._updates).tables(self.engine, sources)
 
+    def has_catalog(self, target: StorageTarget | None) -> bool:
+        return target is None or target.key in self._catalogs
+
     def workspace_connection(self, target: StorageTarget | None,
                              sources: list[WorkspaceSource | Preset]) -> duckdb.DuckDBPyConnection:
         self._connect_known(sources)
-        # Missing selected files must not block saved-memory queries.
-        context = target if target is not None and target.key in self._catalogs else MEMORY_TARGET
+        # Missing selected files must not block queries on other catalogs.
+        context = target if target and self.has_catalog(target) else MEMORY_TARGET
         return self.connection(context, create=False)
 
     @property
@@ -146,6 +149,13 @@ class DuckDBSession:
 
     def file_paths(self) -> tuple[str, ...]:
         return tuple(key for key in self._catalogs if key != MEMORY_TARGET.key)
+
+    def record_change(self, catalog, schema, name, *, dropped=False):
+        key = (catalog, schema, name)
+        if dropped:
+            self._updates.pop(key, None)
+        else:
+            self._updates[key] = utc_now()
 
     def mark_updated(self, target: StorageTarget, schema: str, table: str) -> str:
         timestamp = utc_now()

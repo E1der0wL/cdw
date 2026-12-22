@@ -82,6 +82,70 @@ def test_default_numbers_dates_and_times_are_typed_only_for_complete_columns():
     assert frame.row(1)[1] == 250.0 and frame.row(1)[4] == time(12, 31, 29, 500000)
 
 
+def test_named_month_timestamps_with_trailing_year():
+    raw = "event\nDec 22 14:05:50 2026\nWed Dec  2 09:00:00 2026\n2026-01-01 12:30\n"
+    for types in ({}, {"event": "datetime"}):
+        values = parse_default(raw, column_types=types)["event"]
+        assert values.dtype == pl.Datetime("us")
+        assert values.to_list() == [datetime(2026, 12, 22, 14, 5, 50), datetime(2026, 12, 2, 9),
+                                    datetime(2026, 1, 1, 12, 30)]
+    for invalid in ("Dec 22 14:05:50", "Feb 30 14:05:50 2026", "Bad 22 14:05:50 2026"):
+        assert parse_default(f"v\n{invalid}\n")["v"].dtype == pl.String
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_multilingual_calendar_values_and_localized_clocks(manual):
+    raw = ("day,event\n"
+           "22 Dec 2026,Dec 22 14:05:50 2026\n"
+           "2026년 12월 22일,2026년 12월 22일 오후 2시 5분 50초\n"
+           "2026年12月22日,2026年12月22日 14时05分50秒\n"
+           "22 בדצמבר 2026,22 בדצמבר 2026 14:05:50\n"
+           "22 décembre 2026,2026-12-22T14:05:50\n"
+           "22/12/2026,2026년 12월 22일 00:00:00\n"
+           "N/A,NULL\n")
+    types = {"day": "date", "event": "datetime"} if manual else {}
+    frame = parse_default(raw, column_types=types)
+    assert frame.dtypes == [pl.Date, pl.Datetime("us")]
+    assert frame["day"].to_list() == [date(2026, 12, 22)] * 6 + [None]
+    assert frame["event"].to_list() == [datetime(2026, 12, 22, 14, 5, 50)] * 5 + [datetime(2026, 12, 22), None]
+
+
+def test_localized_dates_keep_timezone_and_mismatch_policy():
+    raw = "v\n2026년 12월 22일 14:05:50 +0900\n2026-12-22T05:05:50Z\n"
+    expected = datetime(2026, 12, 22, 5, 5, 50, tzinfo=timezone.utc)
+    assert parse_default(raw)["v"].to_list() == [expected, expected]
+    assert parse_default(raw + "22 Dec 2026 14:05:50\n")["v"].dtype == pl.String
+    raw = "v\n22 Dec 2026\nmissing\n2026년 12월\n"
+    assert parse_default(raw)["v"].dtype == pl.String
+    result = parse_default(raw, column_types={"v": "date"}, null_on_mismatch=True)
+    assert result["v"].to_list() == [date(2026, 12, 22), None, None]
+    for text in ("2026-02-30", "Dec 2026", "2026/12", "24:00", "10 seconds ago", "server-2026"):
+        assert parse_default(f"v\n{text}\n")["v"].dtype == pl.String
+
+
+def test_temporal_cache_reuses_parses_across_columns_and_reads():
+    from cdw.infrastructure.temporal import parse_temporal
+
+    parse_temporal.cache_clear()
+    raw = "day1,day2\n" + "22 בדצמבר 2026,22 בדצמבר 2026\n" * 20
+    for _ in range(2):
+        assert parse_default(raw).dtypes == [pl.Date, pl.Date]
+    info = parse_temporal.cache_info()
+    assert info.misses == 1 and info.hits == 79 and info.maxsize is not None
+    assert parse_default(raw, column_types={"day1": "string"}).dtypes == [pl.String, pl.Date]
+
+
+@pytest.mark.parametrize("rules", [None, EXAMPLE_RULES])
+def test_second_aliases_and_mixed_duration_units(rules):
+    raw = "elapsed\n1 second\n2seconds\n3.5 second(s)\n4 SECONDS\n500ms\n1min\n2초\n"
+    policy = ParseSpec(default_rules=rules is None, unit_rules_path=str(rules) if rules else None)
+    preset = collection_preset(raw, parsing=policy)
+    parser = OutputParser()
+    frame, reports = parser.parse_with_units(raw, preset, parser.load_rules(preset))
+    assert frame["elapsed"].to_list() == [1, 2, 3.5, 4, .5, 60, 2]
+    assert reports[0].category == "time" and reports[0].unit == "s"
+
+
 def test_threshold_counts_all_eligible_cells_and_respects_failure_policy():
     raw = "size\n" + "1MB\n" * 9 + "bad\nN/A\n-\n"
     assert parse_default(raw, null_on_mismatch=True)["size"].to_list() == [1000.] * 9 + [None, None, 0.]
@@ -182,8 +246,6 @@ def test_preview_votes_beyond_limit_and_append_rejects_changed_unit(tmp_path):
         assert len(preview.rows) == 500 and preview.total_rows == 501
         assert preview.units[0].category == "time" and preview.rows[0] == (60,)
         service.collect(preset.id)
-        service.close()
-        service = ApplicationService(build_config(tmp_path))
         service.collect(preset.id)
         other = collection_preset("value\n2km\n", id=preset.id, storage=storage,
                                   parsing=policy, write_mode=WriteMode.APPEND)

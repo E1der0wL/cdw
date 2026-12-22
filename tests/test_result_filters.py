@@ -391,3 +391,32 @@ def test_date_tree_keeps_partial_selection_of_timestamps_on_the_same_day(pane_fa
     assert popup.value_items[value_key(a)].checkState(0) == Qt.PartiallyChecked
     QTest.mouseClick(popup.apply_button, Qt.LeftButton)
     assert pane.row_indices() == (0,)
+
+
+def test_multicolumn_sort_and_intersecting_filters(pane_factory):
+    rows = [(2, "b"), (2, "c"), (1, "b"), (None, "b"), (2, None), (1, "a"), (2, "c")]
+    pane = pane_factory(rows)
+    def click(column, modifier=Qt.NoModifier):
+        QTest.mouseClick(pane.header.viewport(), Qt.LeftButton, modifier,
+                         pos=pane.header.text_rect(column).center())
+
+    click(0)
+    click(1, Qt.ShiftModifier)
+    assert pane.proxy.sort_levels == ((0, Qt.AscendingOrder), (1, Qt.AscendingOrder))
+    assert pane.row_indices() == (5, 2, 0, 1, 6, 4, 3)
+    click(1, Qt.ShiftModifier)
+    assert pane.row_indices() == (2, 5, 1, 6, 0, 4, 3)
+    popup = pane.open_filter(0)
+    QTest.mouseClick(popup.descending_button, Qt.LeftButton)
+    assert pane.row_indices() == (1, 6, 0, 4, 2, 5, 3)
+    pane.proxy.apply_filter(0, ColumnFilter(FilterOperator.GREATER_EQUAL, "2"))
+    pane.proxy.apply_filter(1, ColumnFilter(FilterOperator.REGEX, "[bc]"))
+    assert pane.proxy.selection() == (1, 6, 0)
+    popup = pane.open_filter(1)
+    QTest.mouseClick(popup.ascending_button, Qt.LeftButton)
+    assert pane.row_indices() == (0, 1, 6)
+    QTest.mouseClick(pane.open_filter(0).unsort_button, Qt.LeftButton)
+    assert pane.proxy.sort_levels == ((1, Qt.AscendingOrder),)
+    click(0)
+    assert pane.proxy.sort_levels == ((0, Qt.AscendingOrder),)
+    assert pane.current_result().rows == tuple(rows[i] for i in (0, 1, 6))

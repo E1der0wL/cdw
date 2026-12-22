@@ -5,7 +5,7 @@ from cdw.i18n import tr
 import re
 from pathlib import Path
 
-from cdw.domain.contracts import TABLE_NAME_PATTERN, VALIDATION_MESSAGES
+from cdw.domain.contracts import TABLE_NAME_PATTERN
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, ExportFormat, validate_delimiter
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
@@ -24,8 +24,6 @@ TEXT = {
     "path_required": tr('ui.result_actions.text.path_required'),
     "path_invalid": tr('ui.result_actions.text.path_invalid'),
     "replace_title": tr('ui.result_actions.text.replace_title'), "replace_body": tr('ui.result_actions.text.replace_body'),
-    "save_title": tr('ui.result_actions.text.save_title'), "name": tr('ui.preset_dialog.labels.table'), "save": tr('ui.pages.sql.text.save_table'),
-    "memory_help": tr('ui.result_actions.text.memory_help'),
     "task_title": tr('ui.result_actions.text.task_title'), "task": tr('pages.tasks.title'), "run": tr('ui.pages.settings.text.primary'),
     "task_help": tr('ui.result_actions.text.task_help'),
 }
@@ -119,25 +117,6 @@ class ExportResultDialog(ResultActionDialog):
         if path.exists() and CdwMessageBox.question(self, TEXT["replace_title"], TEXT["replace_body"].format(path=path)) != CdwMessageBox.Yes:
             return
         self.path, self.delimiter = path, delimiter
-        self.accept()
-
-
-class SaveMemoryDialog(ResultActionDialog):
-    def __init__(self, title, parent=None, *, theme=None):
-        super().__init__(TEXT["save_title"], parent, theme=theme)
-        self.name_edit = CdwLineEdit(suggested_name(title), theme=self.theme)
-        self.form.addRow(TEXT["name"], self.name_edit)
-        self.add_help(TEXT["memory_help"])
-        self.add_help(TEXT["scope"])
-        self.table_name = ""
-        self.finish(TEXT["save"], self._accept)
-
-    def _accept(self):
-        value = self.name_edit.text().strip()
-        if not TABLE_NAME_PATTERN.fullmatch(value):
-            self.feedback.setText(VALIDATION_MESSAGES["table"])
-            return
-        self.table_name = value
         self.accept()
 
 

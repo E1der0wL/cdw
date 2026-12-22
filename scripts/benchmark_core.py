@@ -125,7 +125,7 @@ def main():
         config = build_config(Path(tmp))
         service = ApplicationService(config)
         preset = Preset(
-            id="sample", name="sample", executable=sys.executable, arguments=("-V",),
+            id="sample", name="sample", executable=sys.executable, arguments=("-c", r"print('n,label\n42,abc')",),
             working_directory=None, environment={"SAMPLE": "x" * 1024},
             output_format=OutputFormat.CSV, encoding="utf-8", csv_delimiter=",",
             storage=StorageTarget(StorageMode.MEMORY, None), table_name="sample",
@@ -133,12 +133,10 @@ def main():
             parsing=ParseSpec(default_rules=True),
         )
         try:
-            snapshot = service.query_workspace(None, "SELECT 42 AS n, 'abc' AS label")
             for index in range(100):
                 name = f"sample_{index}"
                 service.save_preset(replace(preset, id=name, name=name, table_name=name))
-                service.save_result_table(snapshot.id, name)
-            service.release_result(snapshot.id)
+                service.collect(name)
             assert len(service.workspace_tables()) == 100
             measure("catalog 100 presets + tables", service.workspace_tables)
             measure_results(service)

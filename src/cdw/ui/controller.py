@@ -23,7 +23,9 @@ class Operation(StrEnum):
     QUERY = "query"
     COPY = "copy"
     EXPORT = "export"
-    SAVE_TABLE = "save_table"
+    SAVE_EDITS = "save_edits"
+    SAVE_DATABASE = "save_database"
+    CHANGE = "change"
     TASK = "task"
     RELEASE_RESULT = "release_result"
 
@@ -154,11 +156,19 @@ class Controller(QObject):
         return self.submit(Operation.EXPORT, lambda: self.service.export_result(
             snapshot_id, path, format, delimiter=delimiter, row_indices=row_indices))
 
-    def save_result_table(self, snapshot_id, name, row_indices):
-        def work():
-            table = self.service.save_result_table(snapshot_id, name, row_indices=row_indices)
-            return table, self.service.workspace_tables()
-        return self.submit(Operation.SAVE_TABLE, work)
+    def save_database(self, snapshot_id, path, name, mode, row_indices):
+        return self.submit(Operation.SAVE_DATABASE, lambda: self.service.save_database(
+            snapshot_id, path, name, mode, row_indices))
+
+    def run_source_task(self, task_id, **source):
+        return self.submit(Operation.TASK, lambda: self.service.run_source_task(task_id, cancel=self._cancel, **source))
+
+    def save_edits(self, snapshot_id, edits):
+        return self.submit(Operation.SAVE_EDITS, lambda: (
+            snapshot_id, self.service.save_edits(snapshot_id, edits)))
+
+    def execute_change(self, preset_id, sql):
+        return self.submit(Operation.CHANGE, lambda: self.service.execute_change(preset_id, sql))
 
     def run_task(self, task_id, result=None):
         return self.submit(Operation.TASK, lambda: self.task_service.run_task(task_id, result, self._cancel))

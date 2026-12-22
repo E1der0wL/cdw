@@ -6,7 +6,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY
 from cdw.domain.serialization import migrate_preset_document_v1, preset_from_dict
 from cdw.domain.tasks import TaskDefinition, migrate_task_document_v1
 
@@ -69,6 +69,7 @@ class MetadataDatabase:
             version = connection.execute(self.VERSION_SQL).fetchone()[0]
             if version == self.SCHEMA_VERSION:
                 connection.execute(self.RUN_INDEX_SQL)
+                self._memory_presets(connection)
                 return
             if version not in (0, 2) or (version == 0 and connection.execute(self.HAS_SCHEMA_SQL).fetchone()[0]):
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr('infrastructure.metadata_database.metadatadatabase.init'))
@@ -76,7 +77,34 @@ class MetadataDatabase:
             connection.execute(self.RUN_INDEX_SQL)
             if version == 2:
                 self._migrate_definitions(connection, dict(os.environ))
+                self._memory_presets(connection)
             connection.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
+
+    @staticmethod
+    def _memory_presets(connection):
+        # Prior files and run records are never modified. Retain existing memory
+        # names and disambiguate file presets that used the same table name.
+        if not connection.execute("SELECT 1 FROM presets WHERE storage_key<>? LIMIT 1", (MEMORY_STORAGE_KEY,)).fetchone():
+            return
+        if not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+        rows = connection.execute("SELECT id, table_name, definition FROM presets WHERE storage_key<>? ORDER BY rowid",
+                                  (MEMORY_STORAGE_KEY,)).fetchall()
+        names = {r[0] for r in connection.execute("SELECT table_name FROM presets WHERE storage_key=?", (MEMORY_STORAGE_KEY,))}
+        for key, original, raw in rows:
+            name, index = original, 1
+            while name in names:
+                index += 1
+                suffix = f"_{index}"
+                name = original[:63 - len(suffix)] + suffix
+            names.add(name)
+            document = json.loads(raw)
+            document.pop("storage", None)
+            document.pop("execution", None)
+            document["table_name"] = name
+            preset_from_dict(document)
+            connection.execute("UPDATE presets SET storage_key=?, table_name=?, definition=? WHERE id=?",
+                               (MEMORY_STORAGE_KEY, name, json.dumps(document, ensure_ascii=False), key))
 
     def _migrate_definitions(self, connection, environment):
         try:

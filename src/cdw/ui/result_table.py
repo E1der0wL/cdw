@@ -7,7 +7,7 @@ from cdw.i18n import tr
 from dataclasses import replace
 
 from qtpy.QtCore import QPoint, QRect, QSortFilterProxyModel, Qt, Signal
-from qtpy.QtGui import QFontMetrics
+from qtpy.QtGui import QFontMetrics, QGuiApplication
 from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader
 
 from cdw.domain.contracts import QueryResult
@@ -48,9 +48,10 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
         self._filters: dict[int, ColumnFilter] = {}
         self._predicates = {}
         self._choices = {}
-        self._sort_keys = ()
-        self._sort_column = -1
-        self._sort_order = Qt.AscendingOrder
+        self._orders = {}
+        self._keys = {}
+        self._comparisons = ()
+        self._reverse = False
         self.setDynamicSortFilter(False)
         self.setSourceModel(source)
         source.modelReset.connect(self._reset)
@@ -90,36 +91,62 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
         result = self.result
         return result is not None and all(predicate(result.rows[source_row][column]) for column, predicate in self._predicates.items())
 
-    def lessThan(self, left, right):
-        first_key, second_key = self._sort_keys[left.row()], self._sort_keys[right.row()]
-        if first_key[0] != second_key[0]:
-            # Qt reverses comparisons for descending sort. NULL/NaN stay last.
-            return first_key[0] > second_key[0] if self._sort_order == Qt.DescendingOrder else first_key < second_key
-        if first_key == second_key:
-            return left.row() > right.row() if self._sort_order == Qt.DescendingOrder else left.row() < right.row()
-        return first_key < second_key
+    @property
+    def sort_levels(self):
+        return tuple(self._orders.items())
 
-    def sort(self, column, order=Qt.AscendingOrder):
-        # Rows in a result snapshot are immutable. Cache only the active column.
-        if column != self._sort_column:
-            if 0 <= column < self.sourceModel().columnCount():
-                kind = self.kind(column)
-                self._sort_keys = tuple(sort_key(row[column], kind) for row in self.result.rows)
+    def lessThan(self, left, right):
+        a, b = left.row(), right.row()
+        # Qt reverses the whole comparison when the primary key descends.
+        for keys, invert in self._comparisons:
+            x, y = keys[a], keys[b]
+            if x == y:
+                continue
+            if x[0] != y[0]:
+                return (x[0] < y[0]) != self._reverse  # NULL/NaN always last
+            return (x < y) != invert
+        return a > b if self._reverse else a < b
+
+    def sort(self, column, order=Qt.AscendingOrder, *, extend=False):
+        orders = self._orders.copy() if extend else {}
+        if column != -1:
+            if not 0 <= column < self.sourceModel().columnCount():
+                raise IndexError(column)
+            orders[column] = order
+        self._set_order(orders)
+
+    def remove_sort(self, column):
+        self._set_order({key: order for key, order in self._orders.items() if key != column})
+
+    def _set_order(self, orders):
+        keys = {}
+        for column in orders:
+            if column in self._keys:
+                keys[column] = self._keys[column]
             else:
-                self._sort_keys = ()
-            self._sort_column = column
-        self._sort_order = order
-        super().sort(column, order)
+                kind = self.kind(column)
+                keys[column] = tuple(sort_key(row[column], kind) for row in self.result.rows)
+        primary, direction = next(iter(orders.items()), (-1, Qt.AscendingOrder))
+        self._orders, self._keys = orders, keys
+        self._reverse = direction == Qt.DescendingOrder
+        self._comparisons = tuple((keys[col], order != direction) for col, order in orders.items())
+        super().sort(primary, direction)
         self.changed.emit()
 
     def selection(self) -> tuple[int, ...] | None:
         # None requests the original order. An empty tuple means zero matching rows.
-        if not self._filters and self._sort_column == -1:
+        if not self._filters and not self._orders:
             return None
         return self.row_indices()
 
     def row_indices(self) -> tuple[int, ...]:
         return tuple(self.mapToSource(self.index(row, 0)).row() for row in range(self.rowCount()))
+
+    def refresh_rows(self):
+        self._keys.clear()
+        self._choices.clear()
+        self.invalidateFilter()
+        self._set_order(self._orders.copy())
 
     def _reset(self):
         self._filters.clear()
@@ -165,7 +192,7 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
             text = self._column_text(logical_index)
             # Reserve sort text before sorting so a full heading does not become
             # elided when the user clicks its sort/filter controls.
-            label_width = max(font.horizontalAdvance(text + suffix) for suffix in CdwFilterHeader.SORT_SUFFIXES.values())
+            label_width = max(font.horizontalAdvance(text + suffix + str(self.count())) for suffix in CdwFilterHeader.SORT_SUFFIXES.values())
             left, right = self._text_insets()
             size.setWidth(max(size.width(), label_width + left + right))
         return size
@@ -205,15 +232,21 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
             painter.fillRect(button, style.colors["hover"])
         active = self.proxy.filter_for(logical_index).active
         text = self._column_text(logical_index)
-        if self.proxy.sortColumn() == logical_index:
-            text += CdwFilterHeader.SORT_SUFFIXES[self.proxy.sortOrder()]
+        marker = ""
+        levels = self.proxy.sort_levels
+        for priority, (column, order) in enumerate(levels, 1):
+            if column == logical_index:
+                marker = self.SORT_SUFFIXES[order] + (str(priority) if len(levels) > 1 else "")
+                break
         text_rect = self.text_rect(logical_index)
         text_rect.setTop(rect.top())
         text_rect.setHeight(rect.height())
         painter.setFont(self.font())
         painter.setPen(style.colors["accent_text" if active else "muted"])
+        metrics = QFontMetrics(self.font())
+        width = max(0, text_rect.width() - metrics.horizontalAdvance(marker))
         painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter,
-                         QFontMetrics(self.font()).elidedText(text, Qt.ElideRight, text_rect.width()))
+                         metrics.elidedText(text, Qt.ElideRight, width) + marker)
         icon_size = min(style.metric("icon"), button.width(), button.height())
         icon_rect = QRect(0, 0, icon_size, icon_size)
         icon_rect.moveCenter(button.center())
@@ -441,11 +474,11 @@ class ColumnFilterPopup(CdwDialog):
         self.accept()
 
     def _sort(self, order):
-        self.proxy.sort(self.column, order)
+        self.proxy.sort(self.column, order, extend=True)
         self.accept()
 
     def _unsort(self):
-        self.proxy.sort(-1)
+        self.proxy.remove_sort(self.column)
         self.accept()
 
 
@@ -453,10 +486,11 @@ class ResultTablePane(CdwWidget):
     """One tab's source data, filter state and view. Source row data never changes."""
 
     changed = Signal()
+    MODEL = ResultTableModel
 
     def __init__(self, result: QueryResult, parent=None, *, theme=None):
         super().__init__(parent, theme=theme)
-        self.source_model = ResultTableModel(self, theme=self.theme)
+        self.source_model = self.MODEL(self, theme=self.theme)
         self.source_model.set_result(result)
         self.proxy = ResultFilterProxyModel(self.source_model, self)
         self.view = CdwResultTableView(theme=self.theme)
@@ -483,9 +517,10 @@ class ResultTablePane(CdwWidget):
         return result if indices is None else replace(result, rows=tuple(result.rows[index] for index in indices))
 
     def _sort_header(self, column):
-        order = (Qt.DescendingOrder if self.proxy.sortColumn() == column and self.proxy.sortOrder() == Qt.AscendingOrder
-                 else Qt.AscendingOrder)
-        self.proxy.sort(column, order)
+        extend = bool(QGuiApplication.keyboardModifiers() & Qt.ShiftModifier)
+        previous = dict(self.proxy.sort_levels).get(column)
+        order = Qt.DescendingOrder if previous == Qt.AscendingOrder else Qt.AscendingOrder
+        self.proxy.sort(column, order, extend=extend)
 
     def open_filter(self, column: int):
         if not 0 <= column < self.source_model.columnCount():

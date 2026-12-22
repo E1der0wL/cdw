@@ -18,7 +18,7 @@ class _OutputCapture:
 
     READ_CHUNK_BYTES = 64 * 1024
 
-    def __init__(self, limit: int):
+    def __init__(self, limit: int | None):
         self.remaining = limit
         self.buffers = (bytearray(), bytearray())
         self.overflow = threading.Event()
@@ -35,6 +35,9 @@ class _OutputCapture:
     def _drain(self, stream, buffer):
         try:
             while chunk := stream.read1(self.READ_CHUNK_BYTES):
+                if self.remaining is None:
+                    buffer.extend(chunk)
+                    continue
                 with self._lock:
                     if self.overflow.is_set():
                         return
@@ -83,8 +86,9 @@ class SubprocessRunner:
         except (OSError, ValueError) as exc:
             raise CdwError(ErrorCode.COMMAND_FAILED, str(exc)) from exc
 
-        capture = _OutputCapture(command.execution.max_output_bytes)
-        deadline = time.monotonic() + command.execution.timeout_seconds
+        policy = command.execution
+        capture = _OutputCapture(policy.max_output_bytes if policy else None)
+        deadline = time.monotonic() + policy.timeout_seconds if policy else None
         try:
             capture.start(process)
             failure = self._wait(process, capture, cancel, deadline)
@@ -113,7 +117,7 @@ class SubprocessRunner:
                 return ErrorCode.CANCELLED
             if capture.overflow.is_set():
                 return ErrorCode.OUTPUT_LIMIT
-            remaining = deadline - time.monotonic()
+            remaining = self.POLL_SECONDS if deadline is None else deadline - time.monotonic()
             if remaining <= 0:
                 return ErrorCode.TIMEOUT
             interval = min(self.POLL_SECONDS, remaining)

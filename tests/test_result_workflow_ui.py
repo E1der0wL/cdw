@@ -23,8 +23,9 @@ from cdw.domain.workspace import ExportFormat
 from cdw.server.client import RemoteApplicationService
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
-from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog, SaveMemoryDialog
-from cdw.ui.widgets import CdwMenu
+from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
+from cdw.ui.result_tabs import ResultTab
+from cdw.ui.widgets import CdwLineEdit, CdwMenu, CdwMessageBox
 from helpers import make_preset, stop_server
 
 
@@ -60,6 +61,9 @@ def window(application, tmp_path):
         try:
             if window is not None:
                 idle(application, window)
+                for pane in window.page(PageId.SQL).result_tabs.findChildren(ResultTab):
+                    pane.editing = False
+                    pane.source_model.pending.clear()
                 window.close()
                 application.processEvents()
         finally:
@@ -106,7 +110,7 @@ def capture(app, widget, name):
         assert widget.grab().save(str(path / f"{name}.png"))
 
 
-def test_tabs_filter_share_memory_and_task_round_trip(application, window, tmp_path):
+def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_path):
     preset = window.service.save_preset(make_preset(window.service.config))
     window.page(PageId.SQL).refresh_presets(preset.id)
     idle(application, window)
@@ -117,7 +121,7 @@ def test_tabs_filter_share_memory_and_task_round_trip(application, window, tmp_p
     second = query(application, window, sql)
     assert [window.page(PageId.SQL).result_tabs.tabText(i) for i in range(2)] == ["host_inventory", "host_inventory (2)"]
     assert first is not second and first.source_model.rowCount() == second.source_model.rowCount() == 5
-    assert window.page(PageId.SQL).schema_tree.topLevelItem(0).text(0) == "파일"
+    assert window.page(PageId.SQL).schema_tree.topLevelItem(0).text(0) == "메모리"
     assert window.page(PageId.SQL).schema_tree.topLevelItem(0).text(2) != "—"
 
     # Use the column's real button and popup rather than setting a proxy filter.
@@ -141,6 +145,7 @@ def test_tabs_filter_share_memory_and_task_round_trip(application, window, tmp_p
         menu = application.activePopupWidget()
         try:
             assert isinstance(menu, CdwMenu)
+            assert all("저장" not in item.text() for item in menu.actions())
             action = next(action for action in menu.actions() if action.text() == "텍스트로 복사")
             menu.setActiveAction(action)
             QTest.keyClick(menu, Qt.Key_Return)
@@ -161,16 +166,25 @@ def test_tabs_filter_share_memory_and_task_round_trip(application, window, tmp_p
     assert mime.hasHtml() and mime.hasText()
     assert mime.html().count("<tr>") == 4
 
-    modal(application, lambda: QTest.mouseClick(window.page(PageId.SQL).save_table_button, Qt.LeftButton), SaveMemoryDialog,
-          lambda dialog: dialog.name_edit.setText("cpu_hot"))
+    page = window.page(PageId.SQL)
+    assert not page.save_table_button.isEnabled()
+    second.view.setCurrentIndex(second.proxy.index(0, 3))
+    second.view.setFocus()
+    QTest.keyClick(second.view, Qt.Key_F2)
+    application.processEvents()
+    editor = second.view.findChild(CdwLineEdit)
+    assert editor is not None and editor.isVisible()
+    QTest.keyClicks(editor, "edited")
+    assert page.save_table_button.isEnabled() and not page.share_button.isEnabled()
+    QTest.mouseClick(page.save_table_button, Qt.LeftButton)
     idle(application, window)
-    memory_items = [window.page(PageId.SQL).schema_tree.topLevelItem(i) for i in range(window.page(PageId.SQL).schema_tree.topLevelItemCount())
-                    if window.page(PageId.SQL).schema_tree.topLevelItem(i).data(0, Qt.UserRole) == "memory.cpu_hot"]
-    assert len(memory_items) == 1 and memory_items[0].text(0) == "메모리"
-    assert memory_items[0].text(2) != "—"
-    saved = query(application, window, "SELECT * FROM memory.cpu_hot")
+    assert second.current_result().rows[0][3] == "edited", window.log_dialog.log_view.toPlainText()
+    assert second.proxy.selection() is not None
+    assert not page.save_table_button.isEnabled() and page.share_button.isEnabled()
+    check = sql + " WHERE cpu_percent >= 30 ORDER BY cpu_percent DESC"
+    saved = query(application, window, check)
     assert saved.current_result().rows == second.current_result().rows
-    assert window.page(PageId.SQL).result_tabs.tabText(2) == "cpu_hot"
+    assert page.result_tabs.tabText(2) == "host_inventory (3)"
 
     # The chooser gets the definition from the real task page's persisted repository.
     program = "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); print('task-rows:'+','.join(r[0] for r in d['rows']))"
@@ -195,8 +209,8 @@ def test_tabs_filter_share_memory_and_task_round_trip(application, window, tmp_p
     idle(application, window)
     assert window.page(PageId.SQL).result_tabs.count() == 2
     assert window.page(PageId.SQL).result_tabs.current_pane() is saved
-    query(application, window, "SELECT * FROM memory.cpu_hot")
-    assert window.page(PageId.SQL).result_tabs.tabText(2) == "cpu_hot (2)"
+    query(application, window, check)
+    assert window.page(PageId.SQL).result_tabs.tabText(2) == "host_inventory (4)"
 
 
 @pytest.mark.parametrize("format", list(ExportFormat))
@@ -234,7 +248,7 @@ def test_export_active_filtered_order_from_dialog(application, window, tmp_path,
 
 def test_failed_query_and_missing_task_leave_tabs_usable(application, window):
     pane = query(application, window, "SELECT 42 AS answer")
-    window.page(PageId.SQL).sql_editor.setPlainText("DELETE FROM missing")
+    window.page(PageId.SQL).sql_editor.setPlainText("SELECT * FROM missing")
     QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
     idle(application, window)
     assert window.page(PageId.SQL).result_tabs.count() == 1 and window.page(PageId.SQL).result_tabs.current_pane() is pane
@@ -293,3 +307,101 @@ def test_unfiltered_copy_skips_mapping_and_failed_release_keeps_tab(application,
     page.result_tabs.closeRequested.emit(0)
     idle(application, window)
     assert page.result_tabs.count() == 0
+
+
+def test_confirm_sql_and_drop_table(application, window, monkeypatch):
+    preset = window.service.save_preset(make_preset(window.service.config, memory=True))
+    page = window.page(PageId.SQL)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    page.collect()
+    idle(application, window)
+    confirmations = []
+
+    def approve(parent, title, text):
+        confirmations.append(text)
+        return CdwMessageBox.Yes
+
+    monkeypatch.setattr(CdwMessageBox, "question", approve)
+    page.sql_editor.setPlainText("UPDATE source.host_inventory SET status='new'")
+    page.run_query()
+    idle(application, window)
+    assert query(application, window, "SELECT DISTINCT status FROM source.host_inventory").current_result().rows == (("new",),)
+    page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
+    assert page.drop_button.isEnabled()
+    QTest.mouseClick(page.drop_button, Qt.LeftButton)
+    idle(application, window)
+    assert len(confirmations) == 2 and "host_inventory" in confirmations[-1]
+    assert page.schema_tree.topLevelItemCount() == 0
+    assert window.service.get_preset(preset.id).id == preset.id
+
+def test_failed_save_keeps_edits_and_protects_unsaved_tab(application, window, monkeypatch):
+    preset = window.service.save_preset(make_preset(window.service.config, memory=True))
+    window.service.collect(preset.id)
+    page = window.page(PageId.SQL)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    pane = query(application, window, "SELECT * FROM source.host_inventory ORDER BY hostname")
+    before = pane.current_result()
+    assert pane.proxy.setData(pane.proxy.index(0, 4), "edited")
+    assert pane.proxy.setData(pane.proxy.index(1, 2), "invalid number")
+    QTest.mouseClick(page.save_table_button, Qt.LeftButton)
+    idle(application, window)
+    assert pane.dirty and page.save_table_button.isEnabled()
+    assert pane.proxy.index(0, 4).data() == "edited"
+    assert window.service.query(preset.id, page.sql_editor.toPlainText()).rows == before.rows
+    window.log_dialog.close()
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
+    page.result_tabs.closeRequested.emit(0)
+    idle(application, window)
+    assert page.result_tabs.current_pane() is pane and pane.dirty
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
+    QTest.mouseClick(page.results.revert_button, Qt.LeftButton)
+    assert not pane.dirty and pane.proxy.index(0, 4).data() == before.rows[0][4]
+
+
+def test_database_button_and_both_task_sources(application, window, tmp_path):
+    from cdw.ui.database_dialogs import SaveDatabaseDialog, TaskSourceDialog
+    preset = window.service.save_preset(make_preset(window.service.config))
+    page = window.page(PageId.SQL)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    pane = query(application, window, "SELECT i AS n FROM range(4) t(i)")
+    pane.proxy.sort(0, Qt.DescendingOrder)
+    output = tmp_path / "selected.duckdb"
+
+    assert page.save_table_button.text() == "저장"
+    assert page.database_button.text() == "보관"
+
+    def choose_file(dialog):
+        assert dialog.submit_button.text() == "보관"
+        dialog.destination.path_edit.setText(str(output))
+        dialog.destination.table_edit.setText("chosen")
+
+    modal(application, page.database_button.click, SaveDatabaseDialog, choose_file)
+    idle(application, window)
+    with duckdb.connect(str(output), read_only=True) as db:
+        assert db.execute("SELECT * FROM chosen").fetchall() == [(3,), (2,), (1,), (0,)]
+    script = "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); print('input-rows',len(d['rows']))"
+    task = TaskDefinition("count", "Count", sys.executable, ("-c", script, "{input}"), None,
+                          dict(os.environ), TaskInputFormat.JSON, ",", ExecutionPolicy(10, 1024))
+    window.task_service.save_task(task)
+    window.show_page(PageId.TASKS)
+    tasks = window.page(PageId.TASKS)
+    tasks.table.selectRow(0)
+    assert tasks.run_button.isEnabled()
+
+    def from_file(dialog):
+        dialog.source_combo.setCurrentIndex(1)
+        dialog.path_edit.setText(str(output))
+        dialog.path_edit.editingFinished.emit()
+        assert dialog.table_combo.currentText() == "main.chosen"
+
+    modal(application, tasks.run_button.click, TaskSourceDialog, from_file)
+    idle(application, window)
+    assert "input-rows 4" in window.log_dialog.log_view.toPlainText()
+    assert window.service.last_success(preset.id) is None
+    modal(application, tasks.run_button.click, TaskSourceDialog, lambda dialog: None)
+    idle(application, window)
+    assert "input-rows 5" in window.log_dialog.log_view.toPlainText()
+    assert window.service.last_success(preset.id).row_count == 5

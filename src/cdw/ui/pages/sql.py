@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from cdw.i18n import tr
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QKeySequence, QShortcut
@@ -10,7 +12,7 @@ from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant
-from cdw.ui.widgets import CdwButton, CdwComboBox, CdwSqlEditor, CdwSection, CdwSectionGroup, CdwSectionSplitter
+from cdw.ui.widgets import CdwButton, CdwComboBox, CdwMessageBox, CdwSqlEditor, CdwSection, CdwSectionGroup, CdwSectionSplitter
 
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 
@@ -30,7 +32,6 @@ class SqlPage(BasePage):
         'collected': tr('ui.pages.sql.text.collected'),
         'edit': tr('common.edit'),
         'editor_section': tr('ui.pages.sql.text.editor_section'),
-        'memory_saved': tr('ui.pages.sql.text.memory_saved'),
         'new': tr('ui.pages.sql.text.new'),
         'no_preset': tr('ui.pages.sql.text.no_preset'),
         'preset_section': tr('common.preset'),
@@ -92,9 +93,15 @@ class SqlPage(BasePage):
         self.refresh_tables_button.setToolTip(SqlPage.TEXT["refresh_catalog"])
         self.refresh_tables_button.setAccessibleName(SqlPage.TEXT["refresh_catalog"])
         self.refresh_tables_button.clicked.connect(self.refresh_tables)
+        self.drop_button = CdwButton("", icon=IconName.DELETE)
+        self.drop_button.setToolTip(tr("data.drop"))
+        self.drop_button.setAccessibleName(tr("data.drop"))
+        self.drop_button.clicked.connect(self.drop_table)
+        catalog.header.addWidget(self.drop_button)
         catalog.header.addWidget(self.refresh_tables_button)
         self.schema_tree = CatalogTree(theme=self.theme)
         self.schema_tree.itemDoubleClicked.connect(self._table_selected)
+        self.schema_tree.itemSelectionChanged.connect(self._drop_state)
         catalog.content.addWidget(self.schema_tree)
         split.addWidget(catalog)
         query_split = CdwSectionSplitter(Qt.Vertical)
@@ -122,6 +129,7 @@ class SqlPage(BasePage):
         self.share_button = self.results.share_button
         self.task_button = self.results.task_button
         self.save_table_button = self.results.save_table_button
+        self.database_button = self.results.database_button
         query_split.addWidget(self.results)
         query_split.setSizes(SqlPage.QUERY_SPLIT_SIZES)
         split.addWidget(query_split)
@@ -178,9 +186,29 @@ class SqlPage(BasePage):
             self._set_busy()
 
     def run_query(self) -> None:
-        if self.controller.query(self.selected_preset_id, self.sql_editor.toPlainText()):
+        if self.controller.busy:
+            return
+        sql = self.sql_editor.toPlainText()
+        if re.match(r"^\s*(INSERT|UPDATE|DELETE|DROP)\b", sql, re.I):
+            self._confirm_change(sql, tr("data.confirm_sql").format(sql=sql))
+        elif self.controller.query(self.selected_preset_id, sql):
             self.log(SqlPage.TEXT["working"])
             self._set_busy()
+
+    def _drop_state(self):
+        selected = self.schema_tree.selectedItems()
+        self.drop_button.setEnabled(bool(selected and selected[0].parent() is None and not self.controller.busy))
+
+    def drop_table(self):
+        selected = self.schema_tree.selectedItems()
+        if selected and selected[0].parent() is None and not self.controller.busy:
+            name = selected[0].data(0, Qt.UserRole)
+            self._confirm_change(f"DROP TABLE {name}", tr("data.confirm_drop").format(table=name))
+
+    def _confirm_change(self, sql, message):
+        if CdwMessageBox.question(self, tr("data.confirm"), message) == CdwMessageBox.Yes:
+            if self.controller.execute_change(self.selected_preset_id, sql):
+                self.log(SqlPage.TEXT["working"])
 
     def refresh_tables(self) -> None:
         if self.controller.context():
@@ -203,6 +231,7 @@ class SqlPage(BasePage):
         self.sql_editor.setReadOnly(busy)
         self.schema_tree.setEnabled(not busy)
         self.refresh_tables_button.setEnabled(not busy)
+        self._drop_state()
         self.cancel_button.setEnabled(self.controller.state.can_cancel)
 
     def _table_selected(self, item, column) -> None:
@@ -222,10 +251,10 @@ class SqlPage(BasePage):
             self.log(SqlPage.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
             if result.stderr:
                 self.log_details_requested.emit(result.stderr)
-        elif operation == Operation.SAVE_TABLE:
-            table, tables = value
-            self.schema_tree.show_tables(tables)
-            self.log(SqlPage.TEXT["memory_saved"].format(table=table.name))
+        elif operation in (Operation.CHANGE, Operation.SAVE_EDITS, Operation.TASK):
+            if operation == Operation.CHANGE:
+                self.log(tr("data.dropped") if value is None else tr("data.changed").format(count=value))
+            self.controller.context()
         self._set_busy()
 
     def cancel(self):

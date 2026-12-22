@@ -113,18 +113,42 @@ class WireCodec:
             return float(value["$float"])
         return {key: self.decode(item) for key, item in value.items()}
 
-    def send(self, connection: socket.socket, value):
+    def send(self, connection: socket.socket, value, *, chunked=False):
         payload = json.dumps(self.encode(value), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(self.ENCODING)
-        if len(payload) > self.MAX_MESSAGE_BYTES:
+        if len(payload) <= self.MAX_MESSAGE_BYTES:
+            connection.sendall(self.HEADER.pack(len(payload)))
+            connection.sendall(payload)
+            return
+        if not chunked:
             raise ValueError(self.RESULT_LIMIT)
-        connection.sendall(self.HEADER.pack(len(payload)) + payload)
+        # Only clients requesting a streamed response accept the zero marker.
+        # Credentials and requests retain their original frame limits.
+        marker = self.HEADER.pack(0)
+        connection.sendall(marker)
+        view = memoryview(payload)
+        for start in range(0, len(payload), self.MAX_MESSAGE_BYTES):
+            chunk = view[start:start + self.MAX_MESSAGE_BYTES]
+            connection.sendall(self.HEADER.pack(len(chunk)))
+            connection.sendall(chunk)
+        connection.sendall(marker)
 
-    def receive(self, connection: socket.socket, *, max_bytes=None):
+    def receive(self, connection: socket.socket, *, max_bytes=None, chunked=False):
         length, = self.HEADER.unpack(self._read(connection, self.HEADER.size))
         limit = self.MAX_MESSAGE_BYTES if max_bytes is None else min(max_bytes, self.MAX_MESSAGE_BYTES)
-        if not 0 < length <= limit:
+        if chunked and length == 0 and max_bytes is None:
+            data = bytearray()
+            while True:
+                size, = self.HEADER.unpack(self._read(connection, self.HEADER.size))
+                if not size:
+                    break
+                if not 0 < size <= limit:
+                    raise ValueError(self.INVALID_LENGTH)
+                data.extend(self._read(connection, size))
+        elif 0 < length <= limit:
+            data = self._read(connection, length)
+        else:
             raise ValueError(self.INVALID_LENGTH)
-        return self.decode(json.loads(self._read(connection, length).decode(self.ENCODING)))
+        return self.decode(json.loads(data.decode(self.ENCODING)))
 
     @staticmethod
     def _read(connection, length):

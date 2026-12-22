@@ -16,6 +16,7 @@
     "priority": 20,
     "units": [
       {"units": ["s", "sec", "초"], "typical": true, "factor": 1},
+      {"units": ["second(s)", "second", "seconds"], "ignorecase": true, "factor": 1},
       {"units": ["ms"], "factor": 0.001},
       {"units": ["m", "min", "분"], "factor": 60},
       {"units": ["h", "hr", "시간"], "factor": 3600}

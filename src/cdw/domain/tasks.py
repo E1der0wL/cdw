@@ -73,6 +73,8 @@ class TaskDefinition:
     script: str = ""
 
     def __post_init__(self):
+        if not isinstance(self.execution, ExecutionPolicy):
+            raise ValueError(self.INVALID_TASK)
         if not isinstance(self.input_format, TaskInputFormat):
             raise ValueError(self.INVALID_INPUT_FORMAT)
         if self.input_format is TaskInputFormat.CSV:

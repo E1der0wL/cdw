@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from qtpy.QtCore import QTimer
 
-from cdw.domain.contracts import CdwError, OutputFormat, Preset, StorageMode, WriteMode
+from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyMatch, OutputFormat, Preset, WriteMode
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.manager import ThemeManager
@@ -71,7 +71,7 @@ class PresetDialog(CdwDialog):
     def _build_tabs(self, preset):
         self.command = CommandTab(preset, theme=self.theme)
         self.parsing = ParsingTab(preset, theme=self.theme)
-        self.storage = StorageTab(self.service.config, preset, theme=self.theme)
+        self.storage = StorageTab(preset, theme=self.theme)
         self.command_page = self._add_tab(self.command, tr("collection.preset.command_tab"))
         self.parsing_page = self._add_tab(self.parsing, tr("collection.preset.parsing_tab"))
         self._add_tab(self.storage, tr("collection.preset.storage_tab"))
@@ -83,8 +83,6 @@ class PresetDialog(CdwDialog):
         self.command_edit = self.command.command_edit
         self.cwd_edit = self.command.cwd_edit
         self.environment_editor = self.command.environment_editor
-        self.storage_combo = self.storage.storage_combo
-        self.path_edit = self.storage.path_edit
         self.table_edit = self.storage.table_edit
         self.format_combo = self.parsing.format_combo
         self.infer_types_combo = self.parsing.infer_types_combo
@@ -103,13 +101,14 @@ class PresetDialog(CdwDialog):
         return scroll
 
     def _candidate(self, *, preview=False):
+        keys = () if preview else self.storage.keys()
         inputs = PresetInputs(
             name=self.name_edit.text(), command=self.command_edit.text(), directory=self.cwd_edit.text(),
             environment=self.environment_editor.environment(),
             encoding=self.parsing.encoding_edit.text(), parsing=self.parsing.inputs(),
-            storage_mode=StorageMode(self.storage_combo.currentData()), path=self.path_edit.text(),
             table=self.table_edit.text(), write_mode=WriteMode(self.storage.write_combo.currentData()),
-            timeout=self.storage.timeout_edit.text(), max_bytes=self.storage.output_edit.text(),
+            unique_columns=keys, key_match=KeyMatch(self.storage.match_combo.currentData()) if len(keys) > 1 else KeyMatch.ALL,
+            duplicate_policy=DuplicatePolicy(self.storage.conflict_combo.currentData()) if keys else DuplicatePolicy.ERROR,
         )
         try:
             return inputs.build(self._preset_id, preview=preview)
@@ -181,6 +180,7 @@ class PresetDialog(CdwDialog):
             return
         self.preview_panel.display(result, self.parsing.rules.column_types, reinterpret=self._preview_result is not None)
         self._preview_result = result
+        self.storage.set_columns(result.columns)
         if result.total_rows > len(result.rows):
             self.feedback.setText(tr("collection.preset.preview_capped").format(rows=result.total_rows, shown=len(result.rows)))
             self.feedback.show()

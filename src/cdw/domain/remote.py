@@ -7,7 +7,7 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class JobPolicy:
-    handler: Literal["service", "task", "collection", "result_task"] = "service"
+    handler: Literal["service", "task", "collection", "result_task", "source_task"] = "service"
     uses_result: bool = False
     cancellable: bool = False
     interrupt_query: bool = False
@@ -18,7 +18,11 @@ JOB_POLICIES = MappingProxyType({
     "copy_result": JobPolicy(uses_result=True),
     "clipboard": JobPolicy(uses_result=True),
     "export_result": JobPolicy(uses_result=True),
-    "save_result_table": JobPolicy(uses_result=True),
+    "save_database": JobPolicy(uses_result=True),
+    "database_tables": JobPolicy(),
+    "run_source_task": JobPolicy("source_task", cancellable=True),
+    "save_edits": JobPolicy(uses_result=True),
+    "execute_change": JobPolicy(),
     "run_result_task": JobPolicy("result_task", uses_result=True, cancellable=True),
     "query": JobPolicy(cancellable=True, interrupt_query=True),
     "query_workspace": JobPolicy(cancellable=True, interrupt_query=True),

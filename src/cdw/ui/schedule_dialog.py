@@ -3,7 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from cdw.domain.contracts import CdwError
+from cdw.domain.contracts import CdwError, WriteMode
+from cdw.ui.database_dialogs import DatabaseDestination
 from cdw.domain.schedules import ScheduleDefinition, TriggerKind, TriggerSpec, WorkflowDefinition
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
@@ -58,12 +59,18 @@ class ScheduleDialog(CdwDialog):
         self.task_combo.addItem(tr("schedule.ui.collect_only"), None)
         for task_id, name in task_service.task_choices():
             self.task_combo.addItem(name, task_id)
+        self.file_index = self.task_combo.count()
+        self.task_combo.addItem(tr("dbfile.save"), None)
         self.enabled_combo = CdwComboBox(theme=self.theme)
         self.enabled_combo.addItem(tr("schedule.ui.enabled"), True)
         self.enabled_combo.addItem(tr("schedule.ui.paused"), False)
         for label, field in ((tr("schedule.dialog.name"), self.name_edit), (tr("schedule.ui.preset"), self.preset_combo),
-                             (tr("schedule.ui.task"), self.task_combo), (tr("schedule.dialog.enabled"), self.enabled_combo)):
+                             (tr("schedule.ui.task"), self.task_combo)):
             flow_form.addRow(label, field)
+        self.destination = DatabaseDestination(flow_form, self)
+        self.task_combo.currentIndexChanged.connect(self._destination_changed)
+        self._destination_changed()
+        flow_form.addRow(tr("schedule.dialog.enabled"), self.enabled_combo)
         sections.add_section(flow)
 
         timing = CdwSection(tr("schedule.dialog.timing"), theme=self.theme)
@@ -141,12 +148,21 @@ class ScheduleDialog(CdwDialog):
             self.save_button.setEnabled(False)
         self._trigger_changed()
 
+    def _destination_changed(self):
+        self.destination.show_fields(self.task_combo.currentIndex() == self.file_index)
+
     def _load(self, entry):
         definition = entry.definition
         trigger = definition.trigger
         self.name_edit.setText(definition.name)
         self.preset_combo.setCurrentIndex(self.preset_combo.findData(self.original_workflow.preset_id))
-        self.task_combo.setCurrentIndex(self.task_combo.findData(self.original_workflow.task_id))
+        if self.original_workflow.file_path:
+            self.task_combo.setCurrentIndex(self.file_index)
+            self.destination.path_edit.setText(self.original_workflow.file_path)
+            mode = self.destination.mode_combo
+            mode.setCurrentIndex(mode.findData(self.original_workflow.file_mode))
+        else:
+            self.task_combo.setCurrentIndex(self.task_combo.findData(self.original_workflow.task_id))
         self.enabled_combo.setCurrentIndex(self.enabled_combo.findData(definition.enabled))
         self.trigger_combo.setCurrentIndex(self.trigger_combo.findData(trigger.kind))
         self.timezone_edit.setText(trigger.timezone)
@@ -183,9 +199,12 @@ class ScheduleDialog(CdwDialog):
             else:
                 fields.update(wall_time=self.clock_edit.text().strip(),
                               weekdays=tuple(day for day, button in enumerate(self.weekday_buttons) if button.isChecked()))
+            path, mode = None, WriteMode.REPLACE
+            if self.task_combo.currentIndex() == self.file_index:
+                path, mode = self.destination.values()
             workflow = WorkflowDefinition(
                 self.original_workflow.id if self.original_workflow else str(uuid4()),
-                self.name_edit.text(), self.preset_combo.currentData(), self.task_combo.currentData())
+                self.name_edit.text(), self.preset_combo.currentData(), self.task_combo.currentData(), path, mode)
             schedule = ScheduleDefinition(
                 self.original.definition.id if self.original else str(uuid4()), self.name_edit.text(),
                 workflow.id, TriggerSpec(**fields), bool(self.enabled_combo.currentData()), int(self.grace_spin.value()))

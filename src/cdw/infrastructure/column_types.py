@@ -1,58 +1,45 @@
 """Full-column conversions shared by interactive previews and scheduled collections."""
 
-from datetime import datetime, timezone
-from functools import lru_cache
-import re
+from datetime import date, datetime, time
 
 import polars as pl
-from dateutil import parser as date_parser
 
 from cdw.domain.parsing import ColumnUnit, ParseSpec
 from cdw.domain.unit_rules import UnitRules
+from cdw.infrastructure.temporal import parse_temporal
 
 
-DATE = r"[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}"
-CLOCK = r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
-TIMESTAMP = rf"{DATE}[ Tt]{CLOCK}(?:[Zz]|[+-][0-9]{{2}}:?[0-9]{{2}})?"
-ISO_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ Tt][0-9]{2}:.*)?")
-TEMPORAL = {"date": DATE, "time": CLOCK, "datetime": TIMESTAMP}
+TEMPORAL = {"date": date, "time": time, "datetime": datetime}
 QUANTITY = (r"^(?<number>[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
             r"\s*(?<unit>[^0-9\s.].*)$")
 
 
-def _temporal(source, kind):
-    # Require complete dates and clocks. Never fill in the current day or
-    # interpret a bare number, unit or identifier as a calendar field.
-    pattern = re.compile(TEMPORAL[kind])
-
-    @lru_cache(maxsize=4096)
-    def parse(text):
-        if not text or not pattern.fullmatch(text):
-            return None
-        try:
-            if kind != "time" and ISO_STAMP.fullmatch(text):
-                if text[11:13] == "24":
-                    return None
-                value = date_parser.isoparse(text)
-            else:
-                value = date_parser.parse(text, yearfirst=True, default=datetime(2000, 1, 1))
-            if kind == "date":
-                return value.date()
-            if kind == "time":
-                return value.time()
-            return value.astimezone(timezone.utc) if value.tzinfo is not None else value
-        except (ValueError, OverflowError):
-            return None
-
-    values = [parse(value) for value in source]
-    dtype = {"date": pl.Date, "time": pl.Time, "datetime": pl.Datetime("us")}[kind]
-    if kind == "datetime":
-        aware = {v.tzinfo is not None for v in values if v is not None}
-        if len(aware) > 1:
-            return None
-        if aware == {True}:
-            dtype = pl.Datetime("us", "UTC")
-    return pl.Series(source.name, values, dtype=dtype)
+def _temporal(source, kind=None):
+    # Automatic inference needs a single type for every non-null cell. Stop
+    # at the first mismatch so ordinary text and unit columns stay cheap.
+    expected = TEMPORAL.get(kind)
+    values = []
+    aware = None
+    for text in source:
+        if text is None:
+            values.append(None)
+            continue
+        value = parse_temporal(text) if len(text) <= 256 else None
+        if expected is None and value is not None:
+            expected = type(value)
+        if value is None or type(value) is not expected:
+            if not kind:
+                return None
+            value = None
+        if isinstance(value, datetime):
+            if aware is not None and aware != (value.tzinfo is not None):
+                return None
+            aware = value.tzinfo is not None
+        values.append(value)
+    if expected is None:
+        return None
+    dtype = {date: pl.Date, time: pl.Time, datetime: pl.Datetime("us", "UTC" if aware else None)}
+    return pl.Series(source.name, values, dtype=dtype[expected])
 
 
 def _numbers(text, kind):
@@ -95,17 +82,15 @@ def _convert_column(column, rules, policy):
             return numeric.rename(column.name), None
 
     if kind in TEMPORAL:
-        temporal = _temporal(text.set(nulls.fill_null(True), None), kind)
+        dates = text.set(nulls.fill_null(True), None)
+        temporal = _temporal(dates, kind)
         if temporal is None:
             return column, None
-        return _resolve(column, temporal, kind, "", text.set(nulls.fill_null(True), None), policy, 0)
+        return _resolve(column, temporal, kind, "", dates, policy, 0)
     if not kind and source.null_count() < len(source) and not zeros.any():
-        for target, pattern in TEMPORAL.items():
-            if source.str.contains("^" + pattern + "$").all():
-                temporal = _temporal(source, target)
-                if temporal is not None and temporal.null_count() == source.null_count():
-                    return temporal, None
-                return column, None
+        temporal = _temporal(source)
+        if temporal is not None:
+            return temporal, None
 
     return _convert_quantity(column, source, zeros, kind, rules, policy)
 

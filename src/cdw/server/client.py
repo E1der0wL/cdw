@@ -37,8 +37,8 @@ class ServerClient:
             with self.endpoint.connect(descriptor, timeout=timeout) as connection:
                 self.codec.send(connection, {"version": self.codec.VERSION, "token": descriptor["token"]})
                 self.codec.send(connection, {"session": self.session, "method": method,
-                                             "arguments": arguments, "keywords": keywords})
-                response = self.codec.receive(connection)
+                                             "arguments": arguments, "keywords": keywords, "chunked_response": True})
+                response = self.codec.receive(connection, chunked=True)
         except (OSError, ValueError, KeyError) as error:
             raise CdwError(ErrorCode.INTERNAL, tr("server.connection_failed").format(details=str(error))) from error
         if not response["ok"]:
@@ -261,8 +261,20 @@ class RemoteApplicationService:
     def export_result(self, snapshot_id, path, format, delimiter=DEFAULT_EXPORT_DELIMITER, row_indices=None):
         return self.client.run("export_result", snapshot_id, path, format, delimiter=delimiter, row_indices=row_indices)
 
-    def save_result_table(self, snapshot_id, name, row_indices=None):
-        return self.client.run("save_result_table", snapshot_id, name, row_indices=row_indices)
+    def save_database(self, snapshot_id, path, name, mode, row_indices=None):
+        return self.client.run("save_database", snapshot_id, str(path), name, mode, row_indices)
+
+    def database_tables(self, path):
+        return self.client.run("database_tables", str(path))
+
+    def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None):
+        return self.client.run("run_source_task", task_id, preset_id, str(path) if path else None, table, cancel=cancel)
+
+    def save_edits(self, snapshot_id, edits):
+        return self.client.run("save_edits", snapshot_id, edits)
+
+    def execute_change(self, preset_id, sql):
+        return self.client.run("execute_change", preset_id, sql)
 
     def interrupt_query(self, cancel=None):
         # Only this client's wait loop sends cancellation for its own server job.

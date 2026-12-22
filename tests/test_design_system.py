@@ -380,7 +380,7 @@ def test_spin_buttons_and_compact_log_bar_follow_font_settings(application, wind
 
 def test_sidebar_collapses_keeps_navigation_and_shows_names_on_hover(application, window):
     assert window.windowTitle().startswith("CDW")
-    assert window.nav_buttons[PageId.SQL].text() == "조회"
+    assert window.nav_buttons[PageId.SQL].text() == "데이터"
     for page_id in window.nav_buttons:
         page = window.page(page_id)
         assert page.accessibleName() == page.SPEC.title

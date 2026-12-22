@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from datetime import datetime, time
 from enum import StrEnum
 import math
+from pathlib import Path
+
+from cdw.domain.contracts import WriteMode
 
 from cdw.i18n import tr
 
@@ -97,24 +100,33 @@ class WorkflowDefinition:
     name: str
     preset_id: str
     task_id: str | None = None
+    file_path: str | None = None
+    file_mode: WriteMode = WriteMode.REPLACE
 
     def __post_init__(self):
         for field in ("id", "name", "preset_id"):
             object.__setattr__(self, field, _identifier(getattr(self, field)))
         if self.task_id is not None:
             object.__setattr__(self, "task_id", _identifier(self.task_id))
+        if not isinstance(self.file_mode, WriteMode):
+            raise ValueError(tr("dbfile.invalid"))
+        if self.file_path is not None:
+            if self.task_id is not None or not Path(_identifier(self.file_path)).is_absolute():
+                raise ValueError(tr("dbfile.invalid"))
 
     def to_dict(self):
         return {"version": self.FORMAT_VERSION, "id": self.id, "name": self.name,
-                "preset_id": self.preset_id, "task_id": self.task_id}
+                "preset_id": self.preset_id, "task_id": self.task_id,
+                "file_path": self.file_path, "file_mode": self.file_mode.value}
 
     @classmethod
     def from_dict(cls, value):
         if (not isinstance(value, dict) or type(value.get("version")) is not int
                 or value["version"] != cls.FORMAT_VERSION
-                or set(value) != {"version", "id", "name", "preset_id", "task_id"}):
+                or set(value) - {"file_path", "file_mode"} != {"version", "id", "name", "preset_id", "task_id"}):
             raise ValueError(tr("schedule.invalid_workflow"))
-        return cls(**{key: item for key, item in value.items() if key != "version"})
+        return cls(value["id"], value["name"], value["preset_id"], value["task_id"],
+                   value.get("file_path"), WriteMode(value.get("file_mode", "replace")))
 
 
 @dataclass(frozen=True)
@@ -160,6 +172,7 @@ class WorkflowRunState(StrEnum):
     SUCCEEDED = "succeeded"
     COLLECTION_FAILED = "collection_failed"
     TASK_FAILED = "task_failed"
+    FILE_FAILED = "file_failed"
     CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
     SKIPPED_OVERLAP = "skipped_overlap"

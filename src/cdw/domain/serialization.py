@@ -7,7 +7,7 @@ from cdw.i18n import tr
 from typing import Any, Mapping
 
 from cdw.domain.contracts import (
-    CdwError, CommandMode, ErrorCode, ExecutionPolicy, OutputFormat, Preset, QueryResult,
+    CdwError, CommandMode, DuplicatePolicy, KeyMatch, ErrorCode, ExecutionPolicy, OutputFormat, Preset, QueryResult,
     StorageMode, StorageTarget, WriteMode,
 )
 from cdw.domain.parsing import ParseSpec
@@ -33,13 +33,12 @@ def preset_to_dict(preset: Preset, *, include_environment: bool = True) -> dict[
         "environment": dict(preset.environment) if include_environment else {},
         "output_format": preset.output_format.value, "encoding": preset.encoding,
         "csv_delimiter": preset.csv_delimiter,
-        "storage": {"mode": preset.storage.mode.value, "path": preset.storage.path},
+        **({"storage": {"mode": "file", "path": preset.storage.path}} if preset.storage.mode == StorageMode.FILE else {}),
         "table_name": preset.table_name, "write_mode": preset.write_mode.value,
-        "execution": {"timeout_seconds": preset.execution.timeout_seconds,
-                      "max_output_bytes": preset.execution.max_output_bytes},
         "command_mode": preset.command_mode.value,
         "shell_script": preset.shell_script,
         "parsing": preset.parsing.to_dict(),
+        "key_match": preset.key_match.value, "unique_columns": list(preset.unique_columns), "duplicate_policy": preset.duplicate_policy.value,
     }
 
 
@@ -49,16 +48,20 @@ def preset_from_dict(data: dict[str, Any]) -> Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, UNSUPPORTED_VERSION_MESSAGE)
         if not isinstance(data["arguments"], list):
             raise CdwError(ErrorCode.INVALID_PRESET, INVALID_ARGUMENTS_MESSAGE)
+        storage = data.get("storage", {"mode": "memory", "path": None})
         return Preset(
             id=data["id"], name=data["name"], executable=data["executable"],
             arguments=tuple(data["arguments"]), working_directory=data["working_directory"],
             environment=data["environment"], output_format=OutputFormat(data["output_format"]),
             encoding=data["encoding"], csv_delimiter=data["csv_delimiter"],
-            storage=StorageTarget(StorageMode(data["storage"]["mode"]), data["storage"]["path"]),
+            storage=StorageTarget(StorageMode(storage["mode"]), storage["path"]),
             table_name=data["table_name"], write_mode=WriteMode(data["write_mode"]),
-            execution=ExecutionPolicy(**data["execution"]),
+            execution=ExecutionPolicy(**data["execution"]) if "execution" in data else None,
             command_mode=CommandMode(data["command_mode"]), shell_script=data["shell_script"],
             parsing=ParseSpec.from_dict(data["parsing"]),
+            key_match=KeyMatch(data.get("key_match", "all")),
+            unique_columns=data.get("unique_columns", ()),
+            duplicate_policy=DuplicatePolicy(data.get("duplicate_policy", "error")),
         )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc

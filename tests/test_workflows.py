@@ -5,7 +5,6 @@ import subprocess
 import sys
 import threading
 from dataclasses import replace
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -15,7 +14,7 @@ from cdw.application.service import ApplicationService
 from cdw.config import build_config
 from cdw.domain.contracts import (
     CdwError, ErrorCode, ExecutionPolicy, OutputFormat, QueryPolicy, RunState,
-    StorageMode, StorageTarget, WriteMode,
+    WriteMode,
 )
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.infrastructure.profile_lock import ProfileLock
@@ -56,14 +55,10 @@ def test_register_collect_query_and_restart(tmp_path, memory):
     second = ApplicationService(config)
     try:
         assert second.get_preset(preset.id) == preset
-        if memory:
-            with pytest.raises(CdwError) as error:
-                second.query(preset.id, "SELECT * FROM source.host_inventory")
-            assert error.value.code is ErrorCode.QUERY_FAILED
-            assert not config.default_database.exists()
-        else:
-            assert second.query(preset.id, "SELECT count(*) FROM source.host_inventory").rows == ((5,),)
-            assert config.default_database.exists()
+        with pytest.raises(CdwError) as error:
+            second.query(preset.id, "SELECT * FROM source.host_inventory")
+        assert error.value.code is ErrorCode.QUERY_FAILED
+        assert not config.default_database.exists()
     finally:
         second.close()
 
@@ -133,17 +128,14 @@ def test_arguments_are_not_interpreted_by_shell(service):
     assert service.query(preset.id, "SELECT * FROM source.host_inventory").rows == ((literal,),)
 
 
-@pytest.mark.parametrize(("program", "policy", "code"), [
-    ("import time; time.sleep(10)", ExecutionPolicy(0.2, 1024), ErrorCode.TIMEOUT),
-    ("print('x' * 100000)", ExecutionPolicy(5, 256), ErrorCode.OUTPUT_LIMIT),
-    ("import sys; sys.stderr.write('x' * 100000)", ExecutionPolicy(5, 256), ErrorCode.OUTPUT_LIMIT),
-])
-def test_execution_limits(service, program, policy, code):
-    preset = command(service, program, execution=policy)
-    with pytest.raises(CdwError) as error:
-        service.collect(preset.id)
-    assert error.value.code is code
-    assert service.list_runs()[0].state is RunState.FAILED
+def test_preset_preview_and_collection_ignore_legacy_execution_limits(service):
+    script = "import sys,time,json; time.sleep(.1); sys.stderr.write('x'*4096); print(json.dumps([dict(id=1)]))"
+    preset = command(service, script, execution=ExecutionPolicy(0.01, 32))
+    assert preset.command.execution is None
+    assert "execution" not in preset_to_dict(preset)
+    assert len(service.preview(preset).stderr) == 4096
+    assert service.collect(preset.id).total_rows == 1
+    assert service.list_runs()[0].state is RunState.SUCCEEDED
 
 
 def test_cancel_running_command_records_cancellation(service):
@@ -260,7 +252,7 @@ def test_sql_can_be_cancelled_and_connection_reused(service):
     assert service.query(preset.id, "SELECT * FROM source.host_inventory").rows == ((1,),)
 
 
-def test_interrupted_process_is_recovered_without_replacing_data(tmp_path):
+def test_interrupted_process_is_recovered_before_memory_recollection(tmp_path):
     config = build_config(tmp_path)
     service = ApplicationService(config)
     preset = output(service, '{"id":1}')
@@ -279,6 +271,7 @@ def test_interrupted_process_is_recovered_without_replacing_data(tmp_path):
     try:
         recovered.recover()
         assert recovered.list_runs()[0].state is RunState.INTERRUPTED
+        recovered.collect(preset.id)
         assert recovered.query(preset.id, "SELECT * FROM source.host_inventory").rows == ((1,),)
     finally:
         recovered.close()

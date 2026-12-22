@@ -175,13 +175,15 @@ def test_expired_result_session_releases_tabs_but_preserves_saved_tables(tmp_pat
         identity = submit(runtime, "SELECT 17 AS value")
         done = wait_until(lambda: (v if (v := view(runtime, identity)).finished else None))
         snapshot = done.result
-        runtime.service.save_result_table(snapshot.id, "kept")
+        from helpers import make_preset
+        preset = runtime.service.save_preset(make_preset(runtime.config, memory=True))
+        runtime.service.collect(preset.id)
         time.sleep(0.4)
         with pytest.raises(CdwError) as error:
             runtime.service.result_snapshot(snapshot.id)
         assert error.value.code is ErrorCode.NOT_FOUND
-        result = runtime.service.query_workspace(None, "SELECT * FROM memory.kept")
-        assert result.result.rows == ((17,),)
+        result = runtime.service.query_workspace(None, "SELECT count(*) FROM memory.source.host_inventory")
+        assert result.result.rows == ((5,),)
         runtime.service.release_result(result.id)
     finally:
         runtime.close()
@@ -475,3 +477,21 @@ def test_scalar_encoding_preserves_special_floats_and_enum_identity():
     decoded = codec.decode(codec.encode(values))
     assert decoded[:-1] == values[:-1]
     assert decoded[5] is JobState.RUNNING and math.isnan(decoded[-1])
+
+
+def test_chunked_command_responses_keep_auth_and_request_bounds():
+    codec = WireCodec()
+    codec.MAX_MESSAGE_BYTES = 64
+    output = {"stdout": "가나다" * 200, "stderr": "x" * 200}
+    left, right = socket.socketpair()
+    try:
+        with pytest.raises(ValueError):
+            codec.send(left, output)
+        codec.send(left, output, chunked=True)
+        assert codec.receive(right, chunked=True) == output
+        left.sendall(codec.HEADER.pack(0))
+        with pytest.raises(ValueError):
+            codec.receive(right, chunked=True, max_bytes=32)
+    finally:
+        left.close()
+        right.close()

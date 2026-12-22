@@ -16,6 +16,7 @@ class SchedulePresentation:
         WorkflowRunState.RUNNING: tr("run.running"),
         WorkflowRunState.SUCCEEDED: tr("schedule.ui.succeeded"),
         WorkflowRunState.COLLECTION_FAILED: tr("schedule.ui.collection_failed"),
+        WorkflowRunState.FILE_FAILED: tr("dbfile.failed"),
         WorkflowRunState.TASK_FAILED: tr("schedule.ui.task_failed"),
         WorkflowRunState.CANCELLED: tr("common.cancel"),
         WorkflowRunState.INTERRUPTED: tr("schedule.ui.interrupted"),

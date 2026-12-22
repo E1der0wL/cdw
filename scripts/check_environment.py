@@ -11,7 +11,8 @@ from packaging.requirements import Requirement
 EXPECTED_PYTHON = (3, 12, 14)
 MINIMUM_GLIBC = (2, 28)
 SUPPORTED_ARCHITECTURES = {"x86_64", "amd64"}
-IMPORTS = ("PySide6.QtCore", "PySide6.QtWidgets", "qtpy", "duckdb", "polars", "pyarrow", "pytz", "dateutil.parser", "tzdata")
+IMPORTS = ("PySide6.QtCore", "PySide6.QtWidgets", "qtpy", "duckdb", "polars", "pyarrow", "pytz",
+           "dateutil.parser", "dateparser", "tzdata")
 PROJECT_NAME = "cdw-desktop"
 
 

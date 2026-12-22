@@ -1,11 +1,13 @@
 """Each preset tab owns its controls and loads its part of the preset."""
 
+import csv
+import io
 from pathlib import Path
 
 from qtpy.QtCore import Signal
 
-from cdw.config import BYTES_PER_MIB, DEFAULT_CSV_DELIMITER, DEFAULT_ENCODING
-from cdw.domain.contracts import CommandMode, OutputFormat, StorageMode, WriteMode
+from cdw.config import DEFAULT_CSV_DELIMITER, DEFAULT_ENCODING
+from cdw.domain.contracts import CommandMode, DuplicatePolicy, KeyMatch, OutputFormat, WriteMode
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
 from cdw.ui.command_editor import EnvironmentEditor
@@ -15,8 +17,8 @@ from cdw.ui.preset_inputs import ParsingInputs, RuleSettings, TAB_LITERAL, forma
 from cdw.ui.preview_panel import PreviewPanel
 from cdw.ui.rules_dialog import RulesDialog
 from cdw.ui.widgets import (
-    CdwActionLineEdit, CdwButton, CdwComboBox, CdwDialog, CdwFileDialog, CdwFormLayout,
-    CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
+    CdwActionLineEdit, CdwButton, CdwComboBox, CdwDialog, CdwFormLayout,
+    CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwMenu, CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
 )
 
 
@@ -185,51 +187,90 @@ class ParsingTab(PresetTab):
 
 class StorageTab(PresetTab):
     DEFAULT_TABLE = "command_result"
-    FILE_FILTER = tr("ui.preset_dialog.file_filter")
 
-    def __init__(self, config, preset, *, theme):
+    def __init__(self, preset, *, theme):
         super().__init__(theme=theme)
-        self.storage_combo = CdwComboBox(theme=self.theme)
-        self.storage_combo.addItem(tr("ui.preset_dialog.storage_labels_2"), StorageMode.MEMORY)
-        self.storage_combo.addItem(tr("ui.preset_dialog.storage_labels"), StorageMode.FILE)
-        self.path_edit = CdwActionLineEdit(str(config.default_database), action_text=tr("ui.preset_dialog.labels.browse"), action_icon=IconName.FOLDER, theme=self.theme)
-        self.path_edit.action_button.clicked.connect(self._browse)
         self.table_edit = CdwLineEdit(self.DEFAULT_TABLE, theme=self.theme)
         self.table_edit.setObjectName("table_name")
         self.write_combo = CdwComboBox(theme=self.theme)
         self.write_combo.addItem(tr("ui.preset_dialog.write_labels"), WriteMode.REPLACE)
         self.write_combo.addItem(tr("ui.preset_dialog.write_labels_2"), WriteMode.APPEND)
-        self.timeout_edit = CdwLineEdit(str(config.execution_policy.timeout_seconds), theme=self.theme)
-        self.output_edit = CdwLineEdit(str(config.execution_policy.max_output_bytes), theme=self.theme)
-        for label, widget in ((tr("ui.preset_dialog.labels.storage"), self.storage_combo),
-                              (tr("ui.preset_dialog.labels.path"), self.path_edit),
-                              (tr("ui.preset_dialog.labels.table"), self.table_edit),
+        self.key_edit = CdwActionLineEdit(action_text=tr("common.choose"), action_icon=IconName.TABLE, theme=self.theme)
+        self.key_edit.setPlaceholderText(tr("keys.hint"))
+        self.key_edit.action_button.clicked.connect(self._choose_key)
+        self.set_columns(())
+        self.match_combo = CdwComboBox(theme=self.theme)
+        self.match_combo.addItem(tr("keys.all"), KeyMatch.ALL)
+        self.match_combo.addItem(tr("keys.any"), KeyMatch.ANY)
+        self.conflict_combo = CdwComboBox(theme=self.theme)
+        for policy, label in ((DuplicatePolicy.ERROR, tr("keys.error")),
+                              (DuplicatePolicy.IGNORE, tr("keys.ignore")),
+                              (DuplicatePolicy.UPDATE, tr("keys.update"))):
+            self.conflict_combo.addItem(label, policy)
+        for label, widget in ((tr("ui.preset_dialog.labels.table"), self.table_edit),
                               (tr("ui.preset_dialog.labels.write"), self.write_combo),
-                              (tr("ui.preset_dialog.labels.timeout"), self.timeout_edit),
-                              (tr("ui.preset_dialog.labels.output"), self.output_edit)):
+                              (tr("keys.columns"), self.key_edit),
+                              (tr("keys.match"), self.match_combo),
+                              (tr("keys.conflict"), self.conflict_combo)):
             self.form.addRow(label, widget)
         self.table_edit.setAccessibleDescription(tr("ui.preset_dialog.labels.storage_help"))
-        self.output_edit.setAccessibleDescription(tr("ui.preset_dialog.labels.limits_help").format(bytes=BYTES_PER_MIB))
         self.content.addStretch()
-        self.storage_combo.currentIndexChanged.connect(self._storage_changed)
+        self.key_edit.textChanged.connect(self._key_changed)
+        self.write_combo.currentIndexChanged.connect(self._key_changed)
         if preset:
-            self._load(preset, config)
-        self._storage_changed()
+            self._load(preset)
+        self._key_changed()
 
-    def _load(self, preset, config):
-        self.storage_combo.setCurrentIndex(self.storage_combo.findData(preset.storage.mode))
-        self.path_edit.setText(preset.storage.path or str(config.default_database))
+    def set_columns(self, columns):
+        self._columns = tuple(columns)
+        self.key_edit.action_button.setEnabled(bool(self._columns))
+
+    def _set_keys(self, keys):
+        stream = io.StringIO()
+        quoting = csv.QUOTE_ALL if any(c != c.strip() for c in keys) else csv.QUOTE_MINIMAL
+        csv.writer(stream, lineterminator="", quoting=quoting).writerow(keys)
+        self.key_edit.setText(stream.getvalue())
+
+    def keys(self):
+        try:
+            return tuple(next(csv.reader([self.key_edit.text().strip()], skipinitialspace=True, strict=True)))
+        except csv.Error as exc:
+            raise ValueError(tr("keys.invalid")) from exc
+
+    def _key_changed(self, *_):
+        try:
+            count = len(self.keys())
+        except ValueError:
+            count = 1
+        self.form.setRowVisible(self.match_combo, count > 1)
+        self.form.setRowVisible(self.conflict_combo, count > 0)
+        replace = self.write_combo.currentData() == WriteMode.REPLACE
+        self.form.labelForField(self.conflict_combo).setText(tr("keys.batch") if replace else tr("keys.conflict"))
+
+    def _choose_key(self):
+        try:
+            keys = list(self.keys())
+        except ValueError:
+            keys = []
+        menu = CdwMenu(self, theme=self.theme)
+        for column in self._columns:
+            action = menu.addAction(column.replace("&", "&&"))
+            action.setData(column)
+            action.setCheckable(True)
+            action.setChecked(column in keys)
+        chosen = menu.exec(self.key_edit.mapToGlobal(self.key_edit.rect().bottomLeft()))
+        if chosen:
+            column = chosen.data()
+            if column in keys:
+                keys.remove(column)
+            else:
+                keys.append(column)
+            self._set_keys(keys)
+        menu.deleteLater()
+
+    def _load(self, preset):
         self.table_edit.setText(preset.table_name)
         self.write_combo.setCurrentIndex(self.write_combo.findData(preset.write_mode))
-        self.timeout_edit.setText(str(preset.execution.timeout_seconds))
-        self.output_edit.setText(str(preset.execution.max_output_bytes))
-
-    def _storage_changed(self, *_):
-        file_storage = StorageMode(self.storage_combo.currentData()) is StorageMode.FILE
-        self.path_edit.setEnabled(file_storage)
-        self.form.setRowVisible(self.path_edit, file_storage)
-
-    def _browse(self):
-        path, _ = CdwFileDialog.getSaveFileName(self, tr("ui.preset_dialog.labels.path"), self.path_edit.text(), self.FILE_FILTER)
-        if path:
-            self.path_edit.setText(path)
+        self._set_keys(preset.unique_columns)
+        self.match_combo.setCurrentIndex(self.match_combo.findData(preset.key_match))
+        self.conflict_combo.setCurrentIndex(self.conflict_combo.findData(preset.duplicate_policy))

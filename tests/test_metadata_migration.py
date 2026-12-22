@@ -188,3 +188,31 @@ def test_future_metadata_schema_is_rejected_without_any_changes(tmp_path):
         MetadataDatabase(config.metadata_database)
     assert failure.value.code is ErrorCode.STORAGE_FAILED
     assert database_snapshot(config.metadata_database) == before
+
+
+def test_file_presets_move_to_distinct_memory_names_without_touching_files(tmp_path):
+    from helpers import make_preset
+    from cdw.domain.serialization import preset_to_dict
+
+    config = build_config(tmp_path)
+    service = ApplicationService(config)
+    preset = service.save_preset(make_preset(config, memory=True))
+    service.close()
+    path = tmp_path / "old.duckdb"
+    path.write_bytes(b"original file")
+    old = dict(preset_to_dict(preset), id="legacy", name="Legacy",
+               storage={"mode": "file", "path": str(path)},
+               execution={"timeout_seconds": 0.001, "max_output_bytes": 1})
+    with sqlite3.connect(config.metadata_database) as db:
+        db.execute("INSERT INTO presets VALUES (?, ?, ?, ?, ?)",
+                   ("legacy", "Legacy", str(path), preset.table_name, json.dumps(old)))
+    reopened = ApplicationService(config)
+    try:
+        saved = reopened.get_preset("legacy")
+        assert saved.table_name == preset.table_name + "_2"
+        assert saved.storage == preset.storage and saved.command.execution is None
+        assert reopened.collect(saved.id).total_rows == 5
+        assert path.read_bytes() == b"original file"
+        assert all(p.storage == preset.storage for p in reopened.list_presets())
+    finally:
+        reopened.close()

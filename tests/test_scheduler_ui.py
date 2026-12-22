@@ -206,3 +206,50 @@ def test_page_refresh_resume_pause_and_run_now_reach_real_history(application, w
         if page is not None:
             dispose(application, page)
         dispose(application, dialog)
+
+
+def test_database_schedule_modes_round_trip_and_run(application, workspace, tmp_path):
+    import duckdb
+
+    service, theme, preset, _, _ = workspace
+    path = tmp_path / "scheduled.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE other AS SELECT 42 AS answer")
+    dialog, _ = prepare_dialog(application, workspace, TriggerKind.INTERVAL)
+    try:
+        assert not dialog.destination.path_edit.isVisible()
+        assert dialog.task_combo.itemText(dialog.file_index) == "보관"
+        dialog.task_combo.setCurrentIndex(dialog.file_index)
+        assert dialog.destination.path_edit.isVisible()
+        dialog.destination.path_edit.setText(str(path))
+        dialog.destination.mode_combo.setCurrentIndex(1)
+        dialog.save_button.click()
+        assert dialog.result() == QDialog.Accepted, dialog.feedback.text()
+        entry = dialog.saved_schedule
+    finally:
+        dispose(application, dialog)
+    flow = service.schedules.get_workflow(entry.definition.workflow_id)
+    assert flow.file_path == str(path) and flow.file_mode == WriteMode.APPEND and flow.task_id is None
+
+    def run(count):
+        identifier = service.schedules.run_workflow(flow.id)
+        wait_for(application, lambda: service.schedules.get_run(identifier).finished_at)
+        run = service.schedules.get_run(identifier)
+        assert run.state is WorkflowRunState.SUCCEEDED, run.details
+        with duckdb.connect(str(path), read_only=True) as db:
+            assert db.execute("SELECT count(*) FROM ui_collected").fetchone() == (count,)
+            assert db.execute("SELECT * FROM other").fetchall() == [(42,)]
+
+    run(2)
+    run(4)
+    editor = ScheduleDialog(service.schedules, service, service.tasks, entry, theme=theme)
+    try:
+        assert editor.task_combo.currentIndex() == editor.file_index
+        assert editor.destination.path_edit.text() == str(path)
+        assert editor.destination.mode_combo.currentData() == WriteMode.APPEND
+        editor.destination.mode_combo.setCurrentIndex(0)
+        editor.save_button.click()
+        assert editor.result() == QDialog.Accepted, editor.feedback.text()
+    finally:
+        dispose(application, editor)
+    run(2)

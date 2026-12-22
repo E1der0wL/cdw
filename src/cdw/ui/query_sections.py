@@ -10,9 +10,10 @@ from cdw.domain.contracts import CdwError, StorageMode
 from cdw.domain.workspace import CopyFormat, ExportFormat
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
+from cdw.ui.database_dialogs import SaveDatabaseDialog
 from cdw.ui.design.icons import IconName
 from cdw.ui.formatting import EMPTY_VALUE, format_time
-from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog, SaveMemoryDialog
+from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
 from cdw.ui.widgets import CdwButton, CdwMenu, CdwSection, CdwTreeWidget
 
@@ -81,14 +82,21 @@ class QueryResultsSection(CdwSection):
         self.directory = directory
         self.share_button = CdwButton(self.TEXT["share"], icon=IconName.DOCUMENT)
         self.task_button = CdwButton(self.TEXT["run_task"], icon=IconName.TASKS)
-        self.save_table_button = CdwButton(self.TEXT["save_table"], icon=IconName.DATABASE)
+        self.save_table_button = CdwButton(self.TEXT["save_table"], icon=IconName.CHECK)
+        self.database_button = CdwButton(tr("dbfile.save"), icon=IconName.DATABASE)
+        self.database_button.clicked.connect(self.save_database)
+        self.revert_button = CdwButton("", icon=IconName.RESET)
+        self.revert_button.setToolTip(tr("data.revert"))
+        self.revert_button.setAccessibleName(tr("data.revert"))
+        self.revert_button.clicked.connect(self._revert)
         self.share_button.clicked.connect(self.share_result)
         self.task_button.clicked.connect(self.run_result_task)
-        self.save_table_button.clicked.connect(self.save_result_table)
-        for button in (self.share_button, self.task_button, self.save_table_button):
+        self.save_table_button.clicked.connect(self.save_edits)
+        for button in (self.share_button, self.task_button, self.revert_button, self.save_table_button, self.database_button):
             self.header.addWidget(button)
         self.result_tabs = QueryResultsTabs(theme=self.theme)
         self.result_tabs.setObjectName("query_results_tabs")
+        self.result_tabs.pendingChanged.connect(self._set_busy)
         self.result_tabs.currentChanged.connect(self._set_busy)
         self.result_tabs.closeRequested.connect(self.close_result_tab)
         self.content.addWidget(self.result_tabs, 1)
@@ -97,15 +105,27 @@ class QueryResultsSection(CdwSection):
         self._set_busy()
 
     def _set_busy(self, *_):
-        available = self.result_tabs.current_pane() is not None and not self.controller.busy
-        for button in (self.share_button, self.task_button, self.save_table_button):
-            button.setEnabled(available)
+        pane = self.result_tabs.current_pane()
+        available = pane is not None and not self.controller.busy
+        dirty = pane is not None and pane.dirty
+        self.share_button.setEnabled(available and not dirty)
+        self.database_button.setEnabled(available and not dirty)
+        self.task_button.setEnabled(available and not dirty)
+        self.revert_button.setVisible(dirty)
+        self.revert_button.setEnabled(available)
+        self.save_table_button.setEnabled(available and dirty)
+        self.result_tabs.setEnabled(self.controller.state.operation != Operation.SAVE_EDITS)
+
+    def _revert(self):
+        pane = self.result_tabs.current_pane()
+        if pane and pane.confirm_discard():
+            pane.source_model.finish()
 
     def close_result_tab(self, index):
         if self.controller.busy or index < 0:
             return
         pane = self.result_tabs.widget(index)
-        if pane is not None:
+        if pane is not None and pane.confirm_discard():
             self.controller.release_result(pane.snapshot.id)
 
     def share_result(self):
@@ -143,15 +163,24 @@ class QueryResultsSection(CdwSection):
                 self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
 
-    def save_result_table(self):
+    def save_database(self):
         pane = self.result_tabs.current_pane()
-        if pane is None or self.controller.busy:
+        if pane is None or pane.dirty or self.controller.busy:
             return
-        dialog = SaveMemoryDialog(self.result_tabs.tabText(self.result_tabs.currentIndex()), self, theme=self.theme)
-        if dialog.exec():
-            if self.controller.save_result_table(pane.snapshot.id, dialog.table_name, pane.proxy.selection()):
-                self.log.emit(self.TEXT["working"])
+        dialog = SaveDatabaseDialog(pane.snapshot.title, self.directory, self, theme=self.theme)
+        if dialog.exec() and self.controller.save_database(pane.snapshot.id, dialog.path, dialog.name,
+                                                          dialog.mode, pane.proxy.selection()):
+            self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
+
+    def save_edits(self):
+        pane = self.result_tabs.current_pane()
+        if pane is not None and pane.editing:
+            pane.view.itemDelegate().commit_active()
+        if pane is not None and pane.source_model.pending and not self.controller.busy:
+            edits = tuple((row, column, value) for (row, column), value in pane.source_model.pending.items())
+            if self.controller.save_edits(pane.snapshot.id, edits):
+                self.log.emit(self.TEXT["working"])
 
     def run_result_task(self):
         pane = self.result_tabs.current_pane()
@@ -183,6 +212,14 @@ class QueryResultsSection(CdwSection):
         if operation == Operation.QUERY:
             self.result_tabs.add_snapshot(value)
             self.log.emit(self.TEXT["query_done"])
+        elif operation == Operation.SAVE_EDITS:
+            snapshot_id, updates = value
+            for index in range(self.result_tabs.count()):
+                pane = self.result_tabs.widget(index)
+                if pane.snapshot.id == snapshot_id:
+                    pane.apply_saved(updates)
+                    break
+            self.log.emit(tr("data.saved").format(count=len(updates)))
         elif operation == Operation.RELEASE_RESULT:
             self.result_tabs.remove_snapshot(value)
         elif operation == Operation.COPY:
@@ -193,5 +230,7 @@ class QueryResultsSection(CdwSection):
                 mime.setHtml(html)
             QApplication.clipboard().setMimeData(mime)
             self.log.emit(self.TEXT["copied"])
+        elif operation == Operation.SAVE_DATABASE:
+            self.log.emit(tr("dbfile.saved").format(path=value))
         elif operation == Operation.EXPORT:
             self.log.emit(self.TEXT["exported"].format(path=value))

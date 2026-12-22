@@ -26,7 +26,7 @@ from cdw.server.client import RemoteApplicationService
 from cdw.ui.controller import Controller, Operation
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import BasePage, PageId
-from helpers import stop_server
+from helpers import make_preset, stop_server
 
 
 @pytest.fixture(scope="module")
@@ -248,17 +248,18 @@ def test_pages_preserve_editor_tabs_and_memory_session_across_navigation(applica
         page.run_query()
         wait_for(application, lambda: not window.controller.busy)
         pane = page.result_tabs.current_pane()
-        assert window.controller.save_result_table(pane.snapshot.id, "saved_value", pane.row_indices())
+        preset = service.save_preset(make_preset(service.config, memory=True))
+        service.collect(preset.id)
         wait_for(application, lambda: not window.controller.busy)
         for page_id in (PageId.SETTINGS, PageId.HOME, PageId.TASKS, PageId.SQL):
             window.show_page(page_id)
         assert window.page(PageId.SQL) is page
         assert page.sql_editor.toPlainText() == "SELECT 42 AS value"
         assert page.result_tabs.current_pane() is pane
-        page.sql_editor.setPlainText("SELECT * FROM memory.saved_value")
+        page.sql_editor.setPlainText("SELECT count(*) FROM memory.source.host_inventory")
         page.run_query()
         wait_for(application, lambda: not window.controller.busy)
-        assert page.result_tabs.current_pane().current_result().rows == ((42,),)
+        assert page.result_tabs.current_pane().current_result().rows == ((5,),)
     finally:
         try:
             if window is not None:

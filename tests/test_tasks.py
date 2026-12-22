@@ -326,7 +326,7 @@ def test_task_editor_csv_input_and_invalid_settings(app, tmp_path):
         app.processEvents()
 
 
-def test_tasks_page_only_runs_input_none_tasks(app, tmp_path):
+def test_tasks_page_enables_table_and_direct_tasks(app, tmp_path):
     service = TaskService(build_config(tmp_path))
     file_task = service.save_task(definition(name="A file"))
     direct_task = service.save_task(definition(id="direct-task", name="B direct",
@@ -348,7 +348,7 @@ def test_tasks_page_only_runs_input_none_tasks(app, tmp_path):
     try:
         page.table.selectRow(next(i for i in range(page.table.rowCount())
                                   if page.table.item(i, 0).text() == file_task.name))
-        assert not page.run_button.isEnabled()
+        assert page.run_button.isEnabled()
         page.table.selectRow(next(i for i in range(page.table.rowCount())
                                   if page.table.item(i, 0).text() == direct_task.name))
         assert page.run_button.isEnabled()

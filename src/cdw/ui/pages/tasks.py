@@ -1,4 +1,4 @@
-"""External tasks, including direct execution without a table input."""
+"""External tasks, including direct execution with a live preset or a DuckDB table."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ from qtpy.QtWidgets import QDialog, QTableWidgetItem
 from cdw.application.tasks import TaskService
 from cdw.domain.contracts import CdwError, CommandMode
 from cdw.domain.tasks import TaskInputFormat
+from cdw.ui.controller import Operation
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, TextRole
 from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.database_dialogs import TaskSourceDialog
 from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwListTable
 
 
@@ -55,9 +57,12 @@ class TasksPage(BasePage):
         self.delete_button = CdwButton(TasksPage.TEXT["delete"], icon=IconName.DELETE, theme=self.theme)
         self.refresh_button = CdwButton(TasksPage.TEXT["refresh"], icon=IconName.REFRESH, theme=self.theme)
         self.run_button = CdwButton(self.TEXT["run"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY, theme=self.theme)
-        self.run_button.setObjectName("run_task_without_input")
+        self.run_button.setObjectName("run_task")
+        self.cancel_button = CdwButton(tr("common.cancel"), icon=IconName.STOP, theme=self.theme)
+        self.cancel_button.hide()
+        self.cancel_button.clicked.connect(lambda: self.controller.cancel())
         self.run_button.setAccessibleDescription(self.TEXT["run_hint"])
-        for button in (self.new_button, self.edit_button, self.delete_button, self.refresh_button, self.run_button):
+        for button in (self.new_button, self.edit_button, self.delete_button, self.refresh_button, self.cancel_button, self.run_button):
             section.header.addWidget(button)
         self.table = CdwListTable(TasksPage.HEADERS, theme=self.theme)
         self.table.setObjectName("tasks_table")
@@ -86,6 +91,11 @@ class TasksPage(BasePage):
 
     def set_busy(self, busy: bool):
         self._busy = busy
+        state = getattr(self.controller, "state", None)
+        running = busy and state is not None and state.operation == Operation.TASK
+        self.cancel_button.setVisible(running)
+        self.cancel_button.setEnabled(running and state.can_cancel)
+        self.run_button.setVisible(not running)
         self.new_button.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
         self._selection_changed()
@@ -95,7 +105,7 @@ class TasksPage(BasePage):
         enabled = not self._busy and task is not None
         self.edit_button.setEnabled(enabled)
         self.delete_button.setEnabled(enabled)
-        self.run_button.setEnabled(enabled and self.controller is not None and not task.requires_input)
+        self.run_button.setEnabled(enabled and self.controller is not None)
 
     def refresh(self):
         selected_id = self.selected_task.id if self.selected_task else None
@@ -120,9 +130,19 @@ class TasksPage(BasePage):
 
     def run_selected(self):
         task = self.selected_task
-        if self._busy or self.controller is None or task is None or task.requires_input:
+        if self._busy or self.controller is None or task is None:
             return
-        if self.controller.run_task(task.id, None):
+        if task.requires_input:
+            try:
+                dialog = TaskSourceDialog(self.controller.service, self, theme=self.theme)
+            except CdwError as exc:
+                self.status_label.setText(exc.details or str(exc))
+                return
+            launched = dialog.exec() and self.controller.run_source_task(task.id, **dialog.source)
+            dialog.deleteLater()
+        else:
+            launched = self.controller.run_task(task.id, None)
+        if launched:
             self.log_requested.emit(self.TEXT["running"].format(name=task.name))
 
     def create_task(self):

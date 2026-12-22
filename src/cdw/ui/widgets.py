@@ -973,9 +973,10 @@ class CdwFileDialog(StyledWidgetMixin, QFileDialog):
         return "", ""
 
     @classmethod
-    def getSaveFileName(cls, parent=None, caption="", directory="", filter=""):
+    def getSaveFileName(cls, parent=None, caption="", directory="", filter="", *, confirm_overwrite=True):
         dialog = cls(parent, caption, directory, filter)
         dialog.setAcceptMode(QFileDialog.AcceptSave)
+        dialog.setOption(QFileDialog.DontConfirmOverwrite, not confirm_overwrite)
         if dialog.exec() == QDialog.Accepted:
             return dialog.selectedFiles()[0], dialog.selectedNameFilter()
         return "", ""

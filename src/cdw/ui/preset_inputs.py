@@ -5,7 +5,7 @@ import os
 import shlex
 
 from cdw.config import DEFAULT_CSV_DELIMITER
-from cdw.domain.contracts import CommandMode, ExecutionPolicy, OutputFormat, Preset, StorageMode, StorageTarget, WriteMode
+from cdw.domain.contracts import CommandMode, DuplicatePolicy, KeyMatch, OutputFormat, Preset, StorageMode, StorageTarget, WriteMode
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
 
@@ -117,23 +117,21 @@ class PresetInputs:
     environment: dict[str, str]
     encoding: str
     parsing: ParsingInputs
-    storage_mode: StorageMode
-    path: str
     table: str
     write_mode: WriteMode
-    timeout: str
-    max_bytes: str
+    unique_columns: tuple[str, ...] = ()
+    key_match: KeyMatch = KeyMatch.ALL
+    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
 
     def build(self, preset_id: str, *, preview: bool = False) -> Preset:
-        execution = ExecutionPolicy(float(self.timeout), int(self.max_bytes))
         argv = split_command_line(self.command)
         parsing, delimiter = self.parsing.resolve()
-        path = self.path.strip() if self.storage_mode is StorageMode.FILE else None
         return Preset(
             id=preset_id, name=self.name.strip() or (tr("collection.preset.preview") if preview else ""),
             executable=argv[0], arguments=argv[1:], working_directory=self.directory.strip() or None,
             environment=self.environment, output_format=self.parsing.output_format,
             encoding=self.encoding.strip(), csv_delimiter=delimiter,
-            storage=StorageTarget(self.storage_mode, path), table_name=self.table.strip(),
-            write_mode=self.write_mode, execution=execution, command_mode=CommandMode.DIRECT, parsing=parsing,
+            storage=StorageTarget(StorageMode.MEMORY, None), table_name=self.table.strip(),
+            write_mode=self.write_mode, command_mode=CommandMode.DIRECT, parsing=parsing,
+            unique_columns=self.unique_columns, key_match=self.key_match, duplicate_policy=self.duplicate_policy,
         )

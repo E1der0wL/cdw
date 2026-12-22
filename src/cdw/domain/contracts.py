@@ -6,7 +6,7 @@ from cdw.i18n import tr
 
 import codecs
 import re
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -55,6 +55,17 @@ class OutputFormat(StrEnum):
 class WriteMode(StrEnum):
     REPLACE = "replace"
     APPEND = "append"
+
+
+class KeyMatch(StrEnum):
+    ALL = "all"
+    ANY = "any"
+
+
+class DuplicatePolicy(StrEnum):
+    ERROR = "error"
+    IGNORE = "ignore"
+    UPDATE = "update"
 
 
 class CommandMode(StrEnum):
@@ -165,7 +176,7 @@ class CommandSpec:
     arguments: tuple[str, ...]
     working_directory: str | None
     environment: Mapping[str, str]
-    execution: ExecutionPolicy
+    execution: ExecutionPolicy | None
     encoding: str
     mode: CommandMode = CommandMode.DIRECT
     script: str = ""
@@ -188,7 +199,7 @@ class CommandSpec:
                 raise CdwError(ErrorCode.INVALID_PRESET, tr("collection.command.invalid_script"))
         elif self.script:
             raise CdwError(ErrorCode.INVALID_PRESET, tr("collection.command.direct_script"))
-        if not isinstance(self.execution, ExecutionPolicy):
+        if self.execution is not None and not isinstance(self.execution, ExecutionPolicy):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["policies"])
         if not isinstance(self.arguments, (tuple, list)) or not isinstance(self.environment, Mapping):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["containers"])
@@ -232,12 +243,18 @@ class Preset:
     storage: StorageTarget
     table_name: str
     write_mode: WriteMode
-    execution: ExecutionPolicy
+    execution: InitVar[ExecutionPolicy | None] = None
     command_mode: CommandMode = CommandMode.DIRECT
     shell_script: str = ""
     parsing: ParseSpec = field(default_factory=ParseSpec)
+    unique_columns: tuple[str, ...] = ()
+    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
+    key_match: KeyMatch = KeyMatch.ALL
 
-    def __post_init__(self):
+    def __post_init__(self, execution):
+        # Accept legacy constructors without carrying their limits into a collection.
+        if execution is not None and not isinstance(execution, ExecutionPolicy):
+            raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["policies"])
         name = validate_definition_identity(self.id, self.name)
         command = self.command
         if any(not isinstance(value, str) or "\0" in value for value in (self.csv_delimiter, self.table_name)):
@@ -248,6 +265,14 @@ class Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["storage_type"])
         if not TABLE_NAME_PATTERN.fullmatch(self.table_name):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["table"])
+        if (not isinstance(self.unique_columns, (tuple, list))
+                or any(not isinstance(c, str) or not c.strip() or "\0" in c for c in self.unique_columns)
+                or len({c.casefold() for c in self.unique_columns}) != len(self.unique_columns)
+                or not isinstance(self.key_match, KeyMatch)
+                or not isinstance(self.duplicate_policy, DuplicatePolicy)
+                or (not self.unique_columns and self.duplicate_policy != DuplicatePolicy.ERROR)):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
+        object.__setattr__(self, "unique_columns", tuple(self.unique_columns))
         if not isinstance(self.parsing, ParseSpec):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("collection.parse.invalid_spec"))
         if self.output_format is not OutputFormat.CSV and (
@@ -265,7 +290,12 @@ class Preset:
     def command(self) -> CommandSpec:
         # A derived immutable view; preset fields remain the only stored source.
         return CommandSpec(self.executable, self.arguments, self.working_directory,
-                           self.environment, self.execution, self.encoding, self.command_mode, self.shell_script)
+                           self.environment, None, self.encoding, self.command_mode, self.shell_script)
+
+    def in_memory(self) -> Preset:
+        if self.storage.mode == StorageMode.MEMORY:
+            return self
+        return replace(self, storage=StorageTarget(StorageMode.MEMORY, None))
 
     @property
     def qualified_table(self) -> str:

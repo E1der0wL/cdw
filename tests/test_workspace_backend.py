@@ -19,7 +19,9 @@ import pytest
 from helpers import make_preset
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
-from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, StorageTarget
+from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, StorageTarget, WriteMode
+from cdw.domain.workspace import WorkspaceSource
+from cdw.infrastructure.duckdb_store import DuckDBStore
 
 
 @pytest.fixture
@@ -34,7 +36,7 @@ def collected(service, *, memory=False, name=None, database=None, payload='[{"id
                      arguments=("-c", f"print({payload!r})"))
     if database:
         preset = replace(preset, storage=StorageTarget(StorageMode.FILE, str(database)))
-    service.save_preset(preset)
+    preset = service.save_preset(preset)
     service.collect(preset.id)
     return preset
 
@@ -54,16 +56,12 @@ def test_full_snapshot_exceeds_cli_preview_and_is_not_reexecuted(service, tmp_pa
     assert len(service.copy_result(snapshot.id, "text").splitlines()) == 751
 
 
-def test_save_and_exports_use_snapshot_after_source_changes(service, tmp_path):
+def test_selection_and_exports_use_snapshot_after_source_changes(service, tmp_path):
     preset = collected(service, payload='[{"id":1,"name":"<old>&"},{"id":2,"name":"second"}]')
     snapshot = service.query_workspace(preset.id, "SELECT * FROM source.host_inventory ORDER BY id")
     service.save_preset(replace(preset, arguments=("-c", "print('[{\"id\":99,\"name\":\"new\"}]')")))
     service.collect(preset.id)
-    saved = service.save_result_table(snapshot.id, "retained", (1, 0))
-    assert saved.name == "memory.retained"
-    assert saved.display_name == "retained"
-    assert service.query_workspace(preset.id, "SELECT * FROM memory.retained").result.rows == ((2, "second"), (1, "<old>&"))
-    assert service.query_workspace(None, "SELECT count(*) FROM memory.retained").result.rows == ((2,),)
+    assert service.result_snapshot(snapshot.id, (1, 0)).rows == ((2, "second"), (1, "<old>&"))
     assert service.copy_result(snapshot.id, "text", (0,)) == "id\tname\n1\t<old>&\n"
     markup = service.copy_result(snapshot.id, "html", (0,))
     assert "&lt;old&gt;&amp;" in markup and "second" not in markup
@@ -83,11 +81,7 @@ def test_native_types_duplicate_names_and_rowid_survive_memory_and_duckdb(servic
         [1,2,NULL] AS values, {'city':'서울','count':3} AS details""")
     assert len(set(snapshot.result.columns)) == len(snapshot.result.columns)
     assert snapshot.result.rows[0][3:7] == (Decimal("1234567890123.4500"), date(2026, 11, 14), datetime(2026, 11, 14, 12, 30), None)
-    saved = service.save_result_table(snapshot.id, "typed", (0,))
-    again = service.query_workspace(None, "SELECT * FROM memory.typed")
-    assert again.result.types == snapshot.result.types
-    assert again.result.rows == snapshot.result.rows
-    assert saved.columns == tuple(zip(snapshot.result.columns, snapshot.result.types))
+    assert service.result_snapshot(snapshot.id, (0,)) == snapshot.result
     filename = service.export_result(snapshot.id, tmp_path / "typed.duckdb", "duckdb", row_indices=(0,))
     with duckdb.connect(filename, read_only=True) as exported:
         cursor = exported.execute("SELECT * FROM result")
@@ -103,8 +97,7 @@ def test_native_types_duplicate_names_and_rowid_survive_memory_and_duckdb(servic
 def test_empty_typed_results_and_empty_filter_export_keep_schema(service, tmp_path):
     snapshot = service.query_workspace(None, "SELECT 1::INTEGER AS id, DATE '2026-01-01' AS day WHERE false")
     assert snapshot.result.rows == ()
-    service.save_result_table(snapshot.id, "empty")
-    result = service.query_workspace(None, "SELECT * FROM memory.empty").result
+    result = service.result_snapshot(snapshot.id)
     assert result.columns == ("id", "day") and result.types == ("INTEGER", "DATE") and result.rows == ()
     source = service.query_workspace(None, "SELECT 1::INTEGER AS id, DATE '2026-01-01' AS day")
     filename = service.export_result(source.id, tmp_path / "empty.duckdb", "duckdb", row_indices=())
@@ -113,52 +106,45 @@ def test_empty_typed_results_and_empty_filter_export_keep_schema(service, tmp_pa
         assert [row[1] for row in exported.execute("DESCRIBE result").fetchall()] == ["INTEGER", "DATE"]
 
 
-def test_memory_name_collision_and_release_preserve_saved_table(service):
-    snapshot = service.query_workspace(None, "SELECT 1 id")
-    service.save_result_table(snapshot.id, "saved")
-    with pytest.raises(CdwError) as collision:
-        service.save_result_table(snapshot.id, "saved")
-    assert collision.value.code is ErrorCode.PRESET_CONFLICT
-    with pytest.raises(CdwError):
-        service.save_result_table(snapshot.id, 'bad; DROP TABLE memory.saved')
+def test_release_preserves_collected_table(service):
+    preset = collected(service, memory=True)
+    snapshot = service.query_workspace(preset.id, "SELECT * FROM source.host_inventory")
     service.release_result(snapshot.id)
     service.release_result(snapshot.id)
     with pytest.raises(CdwError) as gone:
         service.copy_result(snapshot.id, "text")
     assert gone.value.code is ErrorCode.NOT_FOUND
-    assert service.query_workspace(None, "SELECT * FROM memory.saved").result.rows == ((1,),)
+    assert service.query_workspace(None, "SELECT * FROM memory.source.host_inventory").result.rows == ((1,),)
 
 
-def test_catalog_lists_all_files_memory_and_cross_file_queries(service, tmp_path):
-    first = collected(service, database=tmp_path / "one.duckdb", payload='[{"id":1}]')
-    second = collected(service, database=tmp_path / "two.duckdb", payload='[{"id":2}]')
-    memory = collected(service, memory=True, payload='[{"id":3}]')
-    entries = service.workspace_tables()
-    assert len(entries) == 3
-    assert all(entry.display_name == "host_inventory" for entry in entries)
-    by_preset = {entry.preset_id: entry for entry in entries}
-    assert by_preset[first.id].storage_mode is StorageMode.FILE
-    assert by_preset[memory.id].storage_mode is StorageMode.MEMORY
-    assert all(entry.updated_at for entry in entries)
-    sql = f"SELECT a.id,b.id,c.id FROM {by_preset[first.id].name} a CROSS JOIN {by_preset[second.id].name} b CROSS JOIN {by_preset[memory.id].name} c"
-    assert service.query_workspace(None, sql).result.rows == ((1, 2, 3),)
-    # CLI context must remain isolated even after catalog and cross-file operations.
-    assert service.query(first.id, "SELECT * FROM source.host_inventory").rows == ((1,),)
-    assert service.query(second.id, "SELECT * FROM source.host_inventory").rows == ((2,),)
+def test_catalog_lists_files_and_cross_file_queries(tmp_path):
+    store = DuckDBStore()
+    sources = []
+    for number in (1, 2):
+        path = tmp_path / f"{number}.duckdb"
+        with duckdb.connect(str(path)) as database:
+            database.execute(f"CREATE TABLE host_inventory AS SELECT {number} AS id")
+        sources.append(WorkspaceSource(str(number), StorageTarget(StorageMode.FILE, str(path)), "host_inventory"))
+    try:
+        entries = store.workspace_tables(sources)
+        assert len(entries) == 2 and all(item.updated_at for item in entries)
+        names = sorted(item.name for item in entries)
+        sql = f"SELECT a.id,b.id FROM {names[0]} a CROSS JOIN {names[1]} b"
+        assert store.query_workspace(None, sql, sources).result.rows == ((1, 2),)
+    finally:
+        store.close()
 
 
-def test_catalog_discovers_existing_non_source_tables_and_skips_missing_files(service, tmp_path):
+def test_file_input_lists_existing_tables_and_rejects_missing_files(service, tmp_path):
     existing = tmp_path / "existing.duckdb"
     with duckdb.connect(str(existing)) as database:
         database.execute('CREATE TABLE "odd name" AS SELECT 7 AS value')
-    preset = service.save_preset(replace(make_preset(service.config), name="Existing", storage=StorageTarget(StorageMode.FILE, str(existing))))
-    service.save_preset(replace(make_preset(service.config), id=str(uuid4()), name="Missing", storage=StorageTarget(StorageMode.FILE, str(tmp_path / "missing.duckdb"))))
-    entries = service.workspace_tables()
-    assert len(entries) == 1
-    assert entries[0].name.endswith('.main."odd name"')
-    assert entries[0].display_name == "odd name"
-    assert service.query_workspace(preset.id, f"SELECT * FROM {entries[0].name}").result.rows == ((7,),)
-    assert not (tmp_path / "missing.duckdb").exists()
+    assert service.database_tables(existing) == [("main", "odd name")]
+    assert service.read_database(existing, "main", "odd name", None).rows == ((7,),)
+    missing = tmp_path / "missing.duckdb"
+    with pytest.raises(CdwError):
+        service.database_tables(missing)
+    assert not missing.exists()
 
 
 @pytest.mark.parametrize("sql,title", [
@@ -180,19 +166,20 @@ def test_failed_exports_leave_existing_target_and_protect_source_and_metadata(se
         with pytest.raises(CdwError):
             service.export_result(snapshot.id, target, "csv", delimiter)
         assert target.read_text(encoding="utf-8") == "keep me"
-    for path in (preset.storage.key, service.config.metadata_database):
-        with pytest.raises(CdwError):
-            service.export_result(snapshot.id, path, "duckdb")
+    with pytest.raises(CdwError):
+        service.export_result(snapshot.id, service.config.metadata_database, "duckdb")
+    with pytest.raises(CdwError):
+        service.save_database(snapshot.id, service.config.metadata_database, "test", WriteMode.REPLACE)
     assert service.query(preset.id, "SELECT count(*) FROM source.host_inventory").rows == ((1,),)
     assert service.get_preset(preset.id) == preset
     assert not list(tmp_path.glob(".cdw-export-*"))
 
 
 @pytest.mark.parametrize("indices", [(-1,), (1,), (True,), (0.5,)])
-def test_invalid_row_selections_do_not_create_memory_tables(service, indices):
+def test_invalid_row_selections_fail(service, indices):
     snapshot = service.query_workspace(None, "SELECT 1 id")
     with pytest.raises(CdwError):
-        service.save_result_table(snapshot.id, "invalid", indices)
+        service.result_snapshot(snapshot.id, indices)
     assert service.workspace_tables() == []
 
 
@@ -254,19 +241,18 @@ def test_query_does_not_create_staging_view_inside_source_file(service, tmp_path
     assert result.result.rows == ((0,),)
 
 
-def test_saved_memory_tables_disappear_after_restart_but_file_catalog_remains(tmp_path):
+def test_collected_memory_tables_disappear_after_restart_but_file_catalog_remains(tmp_path):
     config = build_config(tmp_path)
     service = ApplicationService(config)
     preset = collected(service)
-    snapshot = service.query_workspace(preset.id, "SELECT * FROM source.host_inventory")
-    service.save_result_table(snapshot.id, "session_only")
+    service.save_collection_file(preset, config.default_database, WriteMode.REPLACE)
     service.close()
     reopened = ApplicationService(config)
     try:
-        assert len(reopened.workspace_tables()) == 1
-        assert reopened.workspace_tables()[0].updated_at
+        assert reopened.workspace_tables() == []
+        assert reopened.database_tables(config.default_database) == [("main", preset.table_name)]
         with pytest.raises(CdwError):
-            reopened.query_workspace(preset.id, "SELECT * FROM memory.session_only")
+            reopened.query_workspace(preset.id, "SELECT * FROM memory.source.host_inventory")
     finally:
         reopened.close()
 
@@ -298,8 +284,7 @@ def test_fresh_qt_worker_exports_large_selection_before_any_collection(tmp_path)
                 for format in ('csv', 'json', 'duckdb'):
                     service.export_result(snapshot.id, directory / ('rows.' + format),
                                           format, ';', selected)
-                service.save_result_table(snapshot.id, 'filtered', selected)
-                assert service.query_workspace(None, 'SELECT count(*) FROM memory.filtered').result.rows == ((618,),)
+                assert len(service.result_snapshot(snapshot.id, selected).rows) == 618
             finally:
                 service.close()
 
@@ -321,3 +306,20 @@ def test_fresh_qt_worker_exports_large_selection_before_any_collection(tmp_path)
     completed = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True,
                                text=True, timeout=30)
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_database_append_preserves_rows_on_schema_failure_and_releases_file(service, tmp_path):
+    path = tmp_path / "saved file's data.duckdb"
+    first = service.query_workspace(None, "SELECT i, i * 3 AS value FROM range(4) t(i)")
+    service.save_database(first.id, path, "sample", WriteMode.APPEND, (2, 0))
+    service.save_database(first.id, path, "sample", WriteMode.APPEND, (1,))
+    bad = service.query_workspace(None, "SELECT 'bad' AS i, 'value' AS value")
+    with pytest.raises(CdwError) as failure:
+        service.save_database(bad.id, path, "sample", WriteMode.APPEND)
+    assert failure.value.code == ErrorCode.SCHEMA_MISMATCH
+    assert service.read_database(path, "main", "sample", None).rows == ((2, 6), (0, 0), (1, 3))
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("CREATE TABLE other AS SELECT 42")
+    service.save_database(first.id, path, "sample", WriteMode.REPLACE, ())
+    assert service.read_database(path, "main", "sample", None).rows == ()
+    assert service.read_database(path, "main", "other", None).rows == ((42,),)
