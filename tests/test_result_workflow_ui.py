@@ -13,7 +13,7 @@ import pytest
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QTabBar
+from qtpy.QtWidgets import QApplication, QLabel, QTabBar
 
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode, ExecutionPolicy
@@ -245,7 +245,8 @@ def test_failed_query_and_missing_task_leave_tabs_usable(application, window):
     window.show_page(PageId.SQL)
     QTest.mouseClick(window.page(PageId.SQL).result_tabs.tabBar().tabButton(0, QTabBar.RightSide), Qt.LeftButton)
     idle(application, window)
-    assert window.page(PageId.SQL).result_tabs.count() == 0 and window.page(PageId.SQL).result_empty.isVisible()
+    assert window.page(PageId.SQL).result_tabs.count() == 0
+    assert all(label.text() != "조회 결과가 없습니다." for label in window.page(PageId.SQL).findChildren(QLabel))
     assert not window.page(PageId.SQL).share_button.isEnabled() and not window.page(PageId.SQL).save_table_button.isEnabled()
 
 
@@ -253,7 +254,7 @@ def test_task_repository_error_is_reported_without_losing_result(application, wi
     pane = query(application, window, "SELECT 1")
     def unavailable():
         raise CdwError(ErrorCode.INTERNAL, "task metadata unavailable")
-    monkeypatch.setattr(window.task_service, "list_tasks", unavailable)
+    monkeypatch.setattr(window.task_service, "result_task_choices", unavailable)
     QTest.mouseClick(window.page(PageId.SQL).task_button, Qt.LeftButton)
     assert window.log_dialog.isVisible() and "task metadata unavailable" in window.log_dialog.log_view.toPlainText()
     assert window.page(PageId.SQL).result_tabs.current_pane() is pane and window.page(PageId.SQL).query_button.isEnabled()
@@ -270,3 +271,25 @@ def test_export_invalid_path_and_delimiter_keep_dialog_open(application, window,
     QTest.mouseClick(dialog.submit_button, Qt.LeftButton)
     assert dialog.isVisible() and dialog.feedback.text()
     dialog.close()
+
+
+def test_unfiltered_copy_skips_mapping_and_failed_release_keeps_tab(application, window, monkeypatch):
+    pane = query(application, window, "SELECT 12 AS n")
+    page = window.page(PageId.SQL)
+    assert pane.proxy.selection() is None
+    with monkeypatch.context() as patch:
+        patch.setattr(pane.proxy, "row_indices", lambda: pytest.fail("unnecessary mapping"))
+        page.copy_result("html")
+        idle(application, window)
+        assert "12" in application.clipboard().text()
+
+        def unavailable(identifier):
+            raise CdwError(ErrorCode.STORAGE_FAILED)
+
+        patch.setattr(window.service, "release_result", unavailable)
+        page.result_tabs.closeRequested.emit(0)
+        idle(application, window)
+        assert page.result_tabs.current_pane() is pane
+    page.result_tabs.closeRequested.emit(0)
+    idle(application, window)
+    assert page.result_tabs.count() == 0

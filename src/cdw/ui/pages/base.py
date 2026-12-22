@@ -9,7 +9,7 @@ from qtpy.QtCore import Signal
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
-from cdw.ui.widgets import CdwTitleArea, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwVBoxLayout, CdwWidget
 
 
 class PageId(StrEnum):
@@ -42,7 +42,6 @@ class PageMeta(ABCMeta, type(CdwWidget)):
 
 
 class BasePage(CdwWidget, metaclass=PageMeta):
-    APPLICATION_EYEBROW = tr("pages.eyebrow")
     SPEC: PageSpec
     navigate_requested = Signal(object)
     log_requested = Signal(str)
@@ -52,9 +51,8 @@ class BasePage(CdwWidget, metaclass=PageMeta):
     def __init__(self, parent=None, *, theme=None):
         super().__init__(parent, theme=theme, surface="window")
         self.content = CdwVBoxLayout(self, role=LayoutRole.PAGE, theme=self.theme)
-        self.title_area = CdwTitleArea(self.SPEC.title, self.SPEC.description,
-                                      eyebrow=self.APPLICATION_EYEBROW, theme=self.theme)
-        self.content.addWidget(self.title_area)
+        self.setAccessibleName(self.SPEC.title)
+        self.setAccessibleDescription(self.SPEC.description)
 
     @abstractmethod
     def build_content(self):

@@ -81,6 +81,7 @@ class DesignPreviewDialog(CdwDialog):
         for row, values in enumerate(DesignPreviewDialog.PREVIEW_ROWS):
             for column, value in enumerate(values):
                 table.setItem(row, column, QTableWidgetItem(value))
+        table.fit_columns()
         content.addWidget(table)
         close = CdwButton(DesignPreviewDialog.TEXT["close"], icon=IconName.CLOSE, theme=self.theme)
         close.clicked.connect(self.accept)

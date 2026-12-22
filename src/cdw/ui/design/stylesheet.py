@@ -73,6 +73,10 @@ QTabBar::tear {{ image: none; width: 0; border: none; }}
 QTabBar QPushButton[cdwVariant="field_action"] {{ background: transparent; margin: 0; padding: 0; }}
 QTabBar QToolButton {{ background: {secondary_surface}; color: {text}; border: none;
     border-radius: {radius}px; margin: {border_width}px; }}
+QFileDialog QToolButton {{ background: transparent; border: none;
+    border-radius: {radius}px; padding: {padding_y}px; }}
+QFileDialog QToolButton:hover, QFileDialog QToolButton:pressed {{ background: {hover}; }}
+QFileDialog QToolButton:checked {{ background: {secondary_surface}; }}
 QStatusBar {{ background: {log_surface}; border-top: {border_width}px solid {border}; }}
 QStatusBar::item {{ border: none; }}
 QStatusBar[cdwClickable="true"]:hover {{ background: {log_surface}; }}
@@ -86,7 +90,7 @@ QScrollBar:horizontal {{ background: {subtle}; height: {gap}px; margin: 0; }}
 QScrollBar::handle {{ background: {border}; border-radius: {radius}px; min-width: {gap}px; min-height: {gap}px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
-QToolTip {{ background: {tooltip_bg}; color: {tooltip_text}; border: none; border-radius: {popup_radius}px; padding: {padding_y}px; }}
+QToolTip, QToolTip[cdwSurface="popup"] {{ background: {tooltip_bg}; color: {tooltip_text}; border: none; border-radius: {popup_radius}px; padding: {padding_y}px; }}
 QMenu {{ background: {surface}; color: {text}; border: none; border-radius: {popup_radius}px; }}
 QMenu::item:selected {{ background: {selection}; color: {selection_text}; }}
 """

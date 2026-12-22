@@ -9,7 +9,6 @@ from pathlib import Path
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.serialization import migrate_preset_document_v1, preset_from_dict
 from cdw.domain.tasks import TaskDefinition, migrate_task_document_v1
-from cdw.infrastructure.schedule_repository import ScheduleRepository
 
 
 class MetadataDatabase:
@@ -34,6 +33,26 @@ class MetadataDatabase:
         id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, definition TEXT NOT NULL
     )"""
 
+    SCHEDULE_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS workflows (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, definition TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, workflow_id TEXT NOT NULL,
+        definition TEXT NOT NULL, next_run_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS schedules_due ON schedules(next_run_at);
+    CREATE TABLE IF NOT EXISTS workflow_runs (
+        id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_name TEXT NOT NULL,
+        schedule_id TEXT, scheduled_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+        state TEXT NOT NULL, collection_run_id TEXT, details TEXT NOT NULL DEFAULT '',
+        stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS workflow_runs_time ON workflow_runs(scheduled_at DESC);
+    CREATE INDEX IF NOT EXISTS workflow_runs_schedule ON workflow_runs(schedule_id, scheduled_at DESC);
+    """
+    # An additive index also works with existing v3 databases.
+    RUN_INDEX_SQL = "CREATE INDEX IF NOT EXISTS runs_by_preset ON runs(preset_id, state, started_at DESC)"
     TIMEOUT_SECONDS = 10
     SCHEMA_VERSION = 3
     VERSION_SQL = "PRAGMA user_version"
@@ -49,10 +68,12 @@ class MetadataDatabase:
         with self.connect() as connection:
             version = connection.execute(self.VERSION_SQL).fetchone()[0]
             if version == self.SCHEMA_VERSION:
+                connection.execute(self.RUN_INDEX_SQL)
                 return
             if version not in (0, 2) or (version == 0 and connection.execute(self.HAS_SCHEMA_SQL).fetchone()[0]):
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr('infrastructure.metadata_database.metadatadatabase.init'))
-            connection.executescript("BEGIN IMMEDIATE;\n" + self.SCHEMA_SQL + self.CREATE_TABLE_SQL + ";\n" + ScheduleRepository.SCHEMA_SQL)
+            connection.executescript("BEGIN IMMEDIATE;\n" + self.SCHEMA_SQL + self.CREATE_TABLE_SQL + ";\n" + self.SCHEDULE_SCHEMA_SQL)
+            connection.execute(self.RUN_INDEX_SQL)
             if version == 2:
                 self._migrate_definitions(connection, dict(os.environ))
             connection.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")

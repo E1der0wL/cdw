@@ -1,8 +1,7 @@
 """Opaque CDW window frames; native move/resize is isolated at this Qt boundary.
 
 The controller reserves host contents margins and never replaces a main
-window's central widget or a dialog's layout. Import this module lazily from
-the common window/dialog constructors after their theme has been bound.
+window's central widget or a dialog's layout. The frame uses only shared UI primitives.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from cdw.branding import APP_NAME
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
-from cdw.ui.widgets import CdwHBoxLayout, CdwIconButton, CdwLabel, CdwWidget
+from cdw.ui.primitives import CdwHBoxLayout, CdwIconButton, CdwLabel, CdwWidget
 
 
 class _FrameEdge(CdwWidget):

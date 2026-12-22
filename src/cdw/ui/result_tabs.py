@@ -60,9 +60,16 @@ class QueryResultsTabs(CdwTabWidget):
         close = ResultCloseButton(theme=self.theme)
         close.clicked.connect(lambda: self.closeRequested.emit(self.indexOf(pane)))
         self.tabBar().setTabButton(index, QTabBar.RightSide, close)
-        self.setTabToolTip(index, snapshot.created_at)
         self.setCurrentIndex(index)
         return pane
+
+    def remove_snapshot(self, snapshot_id):
+        for index in range(self.count()):
+            pane = self.widget(index)
+            if pane.snapshot.id == snapshot_id:
+                self.removeTab(index)
+                pane.deleteLater()
+                return
 
     def current_pane(self):
         return self.currentWidget()

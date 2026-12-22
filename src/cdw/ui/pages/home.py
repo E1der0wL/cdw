@@ -8,11 +8,11 @@ from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QTableWidgetItem
 
 from cdw.config import DEFAULT_HISTORY_LIMIT
-from cdw.domain.contracts import RunState
+from cdw.domain.contracts import CdwError, RunState
 from cdw.ui.controller import Operation
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, TextRole
-from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwSectionGroup, CdwTableWidget
+from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwSectionGroup, CdwListTable
 
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 
@@ -75,11 +75,7 @@ class HomePage(BasePage):
         open_button.clicked.connect(lambda: self.navigate_requested.emit(PageId.SQL))
         history = CdwSection(HomePage.TEXT["history"].format(count=DEFAULT_HISTORY_LIMIT))
         history.header.addWidget(open_button)
-        self.history_table = CdwTableWidget(0, len(HomePage.HISTORY_COLUMNS))
-        self.history_table.setHorizontalHeaderLabels(HomePage.HISTORY_COLUMNS)
-        self.history_table.setSelectionBehavior(CdwTableWidget.SelectRows)
-        self.history_table.verticalHeader().setVisible(False)
-        self.history_table.horizontalHeader().setStretchLastSection(True)
+        self.history_table = CdwListTable(HomePage.HISTORY_COLUMNS, multiple=True, theme=self.theme)
         self.history_table.cellDoubleClicked.connect(self._show_run)
         history.content.addWidget(self.history_table, 1)
         self.history_hint = CdwLabel(HomePage.TEXT["empty_history"], role=TextRole.MUTED)
@@ -89,25 +85,29 @@ class HomePage(BasePage):
 
 
     def refresh(self) -> None:
-        self._history_runs = self.service.list_runs()
-        self.metric_labels[0].setText(str(len(self.service.list_presets())))
+        count, self._history_runs = self.service.home_summary()
+        self.metric_labels[0].setText(str(count))
         self.metric_labels[1].setText(str(len(self._history_runs)))
-        self.metric_labels[2].setText(HomePage.STAGE_LABELS[self._history_runs[0].state] if self._history_runs else EMPTY_VALUE)
+        self.metric_labels[2].setText(HomePage.STAGE_LABELS[self._history_runs[0]["state"]] if self._history_runs else EMPTY_VALUE)
         self.history_hint.setVisible(not self._history_runs)
         self.history_table.setRowCount(len(self._history_runs))
         for row, run in enumerate(self._history_runs):
-            values = (run.preset_name, HomePage.STAGE_LABELS[run.state], format_time(run.started_at),
-                      str(run.row_count) if run.row_count is not None else EMPTY_VALUE,
-                      f"{run.elapsed_seconds:.2f}s" if run.elapsed_seconds is not None else EMPTY_VALUE, run.id)
+            values = (run['preset_name'], HomePage.STAGE_LABELS[run['state']], format_time(run['started_at']),
+                      str(run['row_count']) if run['row_count'] is not None else EMPTY_VALUE,
+                      f"{run['elapsed_seconds']:.2f}s" if run['elapsed_seconds'] is not None else EMPTY_VALUE, run['id'])
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setToolTip(run.details or value)
+                item.setData(Qt.AccessibleDescriptionRole, run['details'])
                 self.history_table.setItem(row, column, item)
-        self.history_table.resizeColumnsToContents()
+        self.history_table.fit_columns()
 
 
     def _show_run(self, row, column) -> None:
-        run = self._history_runs[row]
+        try:
+            run = self.service.run_details(self._history_runs[row]["id"])
+        except CdwError as error:
+            self.error_requested.emit(error)
+            return
         message = CdwMessageBox(self)
         message.setWindowTitle(HomePage.TEXT["details"])
         message.setTextFormat(Qt.PlainText)

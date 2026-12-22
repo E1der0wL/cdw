@@ -3,6 +3,7 @@ from __future__ import annotations
 from cdw.i18n import tr
 
 import argparse
+import gc
 import os
 import sys
 from pathlib import Path
@@ -19,9 +20,10 @@ GUI_DESCRIPTION = APP_FULL_NAME
 
 def run_gui(data_directory: Path | None = None) -> int:
     os.environ["QT_API"] = QT_BINDING
-    from qtpy.QtWidgets import QApplication, QMessageBox
+    from qtpy.QtWidgets import QApplication
     from cdw.server.client import RemoteApplicationService
     from cdw.ui.main_window import MainWindow
+    from cdw.ui.widgets import CdwMessageBox
 
     application = QApplication.instance() or QApplication(sys.argv[:1])
     application.setApplicationName(APP_NAME)
@@ -32,10 +34,14 @@ def run_gui(data_directory: Path | None = None) -> int:
         service = RemoteApplicationService(config)
         window = MainWindow(service)
         window.show()
-        return application.exec()
+        exit_code = application.exec()
+        # Release cycles containing Qt widgets and pixmaps while Qt is still alive.
+        del window
+        gc.collect()
+        return exit_code
     except (CdwError, OSError) as exc:
         details = exc.details if isinstance(exc, CdwError) else ""
-        QMessageBox.critical(None, STARTUP_ERROR_TITLE, f"{exc}\n{details}".strip())
+        CdwMessageBox.warning(None, STARTUP_ERROR_TITLE, f"{exc}\n{details}".strip())
         return 1
 
 

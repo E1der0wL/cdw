@@ -6,6 +6,8 @@ import shutil
 import sys
 import threading
 from dataclasses import replace
+from datetime import date, datetime, time, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import polars as pl
@@ -19,6 +21,7 @@ from cdw.domain.contracts import (
 )
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.domain.serialization import migrate_preset_document_v1, preset_from_dict, preset_to_dict
+from cdw.domain.unit_rules import UnitRules
 from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.runner import SubprocessRunner
 
@@ -57,6 +60,144 @@ def test_string_policy_preserves_identifiers_and_date_text():
     frame = OutputParser().parse(raw.encode(), preset)
     assert frame.dtypes == [pl.String, pl.String, pl.String]
     assert tuple(frame.iter_rows()) == (("0012", "1.50", "2026-11-17"),)
+
+
+EXAMPLE_RULES = Path(__file__).resolve().parents[1] / "docs" / "units.example.json"
+
+
+def parse_default(raw, **changes):
+    preset = collection_preset(raw, parsing=ParseSpec(default_rules=True, **changes))
+    return OutputParser().parse(raw.encode(), preset)
+
+
+def test_default_numbers_dates_and_times_are_typed_only_for_complete_columns():
+    raw = ("seq,price,code,day,clock,event,invalid,zone\n"
+           "001,-1,2,2026-01-02,08:03,2026-04-05 15:04:03,2026-02-30,2026-01-02T10:00:00+09:00\n"
+           "002,2.5e2,text,2026/02/10,12:31:29.500,2026-05-06T00:00:00,2026-01-01,2026-01-02T01:00:00Z\n")
+    frame = parse_default(raw)
+    assert frame.dtypes == [pl.Int64, pl.Float64, pl.String, pl.Date, pl.Time, pl.Datetime("us"),
+                            pl.String, pl.Datetime("us", "UTC")]
+    assert frame.row(0) == (1, -1., "2", date(2026, 1, 2), time(8, 3), datetime(2026, 4, 5, 15, 4, 3),
+                            "2026-02-30", datetime(2026, 1, 2, 1, tzinfo=timezone.utc))
+    assert frame.row(1)[1] == 250.0 and frame.row(1)[4] == time(12, 31, 29, 500000)
+
+
+def test_threshold_counts_all_eligible_cells_and_respects_failure_policy():
+    raw = "size\n" + "1MB\n" * 9 + "bad\nN/A\n-\n"
+    assert parse_default(raw, null_on_mismatch=True)["size"].to_list() == [1000.] * 9 + [None, None, 0.]
+    assert parse_default(raw)["size"].to_list() == raw.splitlines()[1:]
+    assert parse_default(raw, min_match_ratio=.91, null_on_mismatch=True)["size"].dtype == pl.String
+    assert parse_default("size\n1MB\n" + "bad\n" * 99, null_on_mismatch=True)["size"].dtype == pl.String
+    assert parse_default(raw, min_match_ratio=1, null_on_mismatch=True,
+                         column_types={"size": "unit:data"})["size"].dtype == pl.Float64
+
+
+def test_builtin_categories_and_per_column_overrides():
+    raw = ("tag,cpu,rate,frequency,weight,capacity,speed,power,energy,voltage,current,pressure,duration\n"
+           "001,30%,8Mbps,2MHz,5g,500mL,36km/h,2kW,1kWh,50mV,7mA,3bar,1m\n")
+    frame = parse_default(raw, column_types={"tag": "string", "weight": "unit:mass", "duration": "unit:time"})
+    assert frame.row(0)[0] == "001"
+    assert frame.row(0)[1:] == pytest.approx((30, 1, 2e6, .005, .5, 10, 2000, 1000, .05, .007, 3e5, 60))
+    assert parse_default("n\n01\n02\n", column_types={"n": "float"}).dtypes == [pl.Float64]
+    assert parse_default("n\n1\n2.1\n", column_types={"n": "integer"}, null_on_mismatch=True).rows() == [(1,), (None,)]
+
+
+def test_threshold_and_override_validation():
+    for invalid in (-.01, 1.01, True, "90%"):
+        with pytest.raises(ValueError):
+            ParseSpec(min_match_ratio=invalid)
+        with pytest.raises(ValueError):
+            UnitRules.from_json(json.dumps({"min_match_ratio": invalid, "x": [{"units":["m"], "typical": True}]}))
+    with pytest.raises(ValueError):
+        ParseSpec(column_types={"id": "not-a-type"})
+    with pytest.raises(CdwError):
+        parse_default("v\n2m\n", column_types={"v": "unit:invalid"})
+
+
+def test_units_vote_per_column_and_preserve_plain_text():
+    policy = ParseSpec(unit_rules_path=str(EXAMPLE_RULES))
+    raw = ("id,space,elapsed,length,tie\n"
+           "001,1m,1m,1m,1m\n"
+           "002,10 MB,3s,2km,2m\n"
+           "003,-1.5e2 Kbyte,500ms,25cm,.5m\n"
+           "004,N/A,-,0,None\n")
+    frame = OutputParser().parse(raw.encode(), collection_preset(parsing=policy))
+    assert frame.rows() == [
+        (1, 1000, 60, 1, 1000), (2, 10000, 3, 2000, 2000),
+        (3, -150, .5, .25, 500), (4, None, 0, 0, None)]
+
+
+@pytest.mark.parametrize("as_null", [False, True])
+def test_units_mismatch_policy_and_case_sensitive_aliases(as_null, tmp_path):
+    raw = "value\n2m\n1 kb\n1 KB\n10 kbyte\n3s\nN/A\n-\n"
+    rules = json.loads(EXAMPLE_RULES.read_text(encoding="utf-8"))
+    path = tmp_path / "units.json"
+    path.write_text(json.dumps(dict(rules, min_match_ratio=0.6)), encoding="utf-8")
+    policy = ParseSpec(unit_rules_path=str(path), null_on_mismatch=as_null)
+    preset = collection_preset(raw, parsing=policy)
+    assert preset_from_dict(preset_to_dict(preset)) == preset
+    frame = OutputParser().parse(raw.encode(), preset)
+    assert frame["value"].to_list() == ([2000, 1, 1, None, None, None, 0] if as_null else raw.splitlines()[1:])
+
+
+def test_units_priority_beats_file_order_and_votes_count_repeated_cells(tmp_path):
+    data = json.loads(EXAMPLE_RULES.read_text(encoding="utf-8"))
+    data["time"]["priority"] = 100
+    data["min_match_ratio"] = 0.6
+    data["zero_values"].append("30s")
+    path = tmp_path / "rules.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    raw = "tie,most,skip\n1m,1kb,1m\n2m,1kb,1kb\n3m,10s,30s\n"
+    policy = ParseSpec(unit_rules_path=str(path), null_on_mismatch=True)
+    frame = OutputParser().parse(raw.encode(), collection_preset(parsing=policy))
+    assert frame.rows() == [(60, 1, 1000), (120, 1, 1), (180, None, 0)]
+
+
+@pytest.mark.parametrize("document", [
+    '{}', '{"data":[{"units":["k"]}]}',
+    '{"data":[{"units":["k"],"typical":true},{"units":["b"],"typical":true}]}',
+    '{"data":{"priority":"1","units":[]}}',
+    '{"data":[{"units":["k"],"typical":true,"factor":0}]}',
+    '{"data":[{"units":["k"],"typical":true},{"units":["k"],"factor":2}]}',
+    '{"data":[{"units":["k"],"typical":true,"ignorecase":"true"}]}',
+    '{"null_values":["-"],"zero_values":["-"],"data":[{"units":["k"],"typical":true}]}',
+    '{"data":[],"data":[]}', 'not JSON',
+])
+def test_invalid_unit_definitions_are_rejected(document):
+    with pytest.raises(ValueError):
+        UnitRules.from_json(document)
+
+
+def test_preview_votes_beyond_limit_and_append_rejects_changed_unit(tmp_path):
+    service = ApplicationService(build_config(tmp_path))
+    path = tmp_path / "units.json"
+    path.write_bytes(EXAMPLE_RULES.read_bytes())
+    policy = ParseSpec(unit_rules_path=str(path), null_on_mismatch=True)
+    raw = "value\n" + "1m\n" * 500 + "2s\n"
+    storage = StorageTarget(StorageMode.FILE, str(service.config.default_database))
+    preset = collection_preset(raw, parsing=policy, write_mode=WriteMode.APPEND, storage=storage)
+    try:
+        service.save_preset(preset)
+        preview = service.preview(preset)
+        assert len(preview.rows) == 500 and preview.total_rows == 501
+        assert preview.units[0].category == "time" and preview.rows[0] == (60,)
+        service.collect(preset.id)
+        service.close()
+        service = ApplicationService(build_config(tmp_path))
+        service.collect(preset.id)
+        other = collection_preset("value\n2km\n", id=preset.id, storage=storage,
+                                  parsing=policy, write_mode=WriteMode.APPEND)
+        service.save_preset(other)
+        with pytest.raises(CdwError) as err:
+            service.collect(other.id)
+        assert err.value.code == ErrorCode.SCHEMA_MISMATCH
+        path.write_text("{}", encoding="utf-8")
+        with pytest.raises(CdwError) as err:
+            service.collect(other.id)
+        assert err.value.code == ErrorCode.INVALID_PRESET
+        assert service.query(other.id, "SELECT count(*), max(value) FROM source.collected_data").rows == ((1002, 60),)
+    finally:
+        service.close()
 
 
 @pytest.mark.parametrize("raw", ["name,count\nalpha\n", "name,count\nalpha,2,extra\n", "name,count\nalpha,2\nbeta\n"])

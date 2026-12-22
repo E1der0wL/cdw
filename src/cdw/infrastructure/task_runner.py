@@ -25,8 +25,8 @@ class TableTaskRunner:
     TRUNCATED_RESULT = tr('infrastructure.task_runner.truncated_result')
     INPUT_REQUIRED = tr("tasks.runner.input_required")
 
-    def __init__(self):
-        self._runner = SubprocessRunner()
+    def __init__(self, *, runner=None):
+        self._runner = runner if runner is not None else SubprocessRunner()
 
     def run(self, task: TaskDefinition, result: QueryResult | None = None,
             cancel: threading.Event | None = None, *, context: TaskInputContext | None = None) -> TaskRunResult:

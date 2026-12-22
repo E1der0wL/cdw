@@ -1,0 +1,197 @@
+"""Table catalog and actions belonging to a query result tab."""
+
+from datetime import datetime
+
+from qtpy.QtCore import QMimeData, Qt, Signal
+from qtpy.QtGui import QFontMetrics
+from qtpy.QtWidgets import QApplication, QHeaderView, QTreeWidgetItem
+
+from cdw.domain.contracts import CdwError, StorageMode
+from cdw.domain.workspace import CopyFormat, ExportFormat
+from cdw.i18n import tr
+from cdw.ui.controller import Operation
+from cdw.ui.design.icons import IconName
+from cdw.ui.formatting import EMPTY_VALUE, format_time
+from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog, SaveMemoryDialog
+from cdw.ui.result_tabs import QueryResultsTabs
+from cdw.ui.widgets import CdwButton, CdwMenu, CdwSection, CdwTreeWidget
+
+
+class CatalogTree(CdwTreeWidget):
+    CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
+    CATALOG_TYPE_LABELS = {StorageMode.FILE: tr('storage.file'), StorageMode.MEMORY: tr('storage.memory')}
+
+    def __init__(self, *, theme):
+        super().__init__(theme=theme)
+        self.setHeaderLabels(self.CATALOG_COLUMNS)
+        self.setRootIsDecorated(True)
+        self.setTreePosition(1)
+        self.setProperty("cdwInsetTree", True)
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.theme.changed.connect(self._style_catalog)
+        self._style_catalog(self.theme.current)
+
+    def _style_catalog(self, style):
+        metrics = QFontMetrics(self.font())
+        padding = 2 * style.metric("padding_y")
+        type_width = max(metrics.horizontalAdvance(text) for text in self.CATALOG_TYPE_LABELS.values())
+        time_width = metrics.horizontalAdvance(format_time(datetime.now().isoformat()))
+        self.setColumnWidth(0, max(style.metric("catalog_type_width"), type_width + padding))
+        self.setColumnWidth(2, max(style.metric("catalog_time_width"), time_width + padding))
+
+    def show_tables(self, tables) -> None:
+        self.clear()
+        for table in tables:
+            kind = self.CATALOG_TYPE_LABELS[table.storage_mode]
+            item = QTreeWidgetItem([kind, table.display_name, format_time(table.updated_at) if table.updated_at else EMPTY_VALUE])
+            item.setData(0, Qt.UserRole, table.name)
+            item.setData(1, Qt.AccessibleDescriptionRole, f"{table.name}\n{table.storage_key}")
+            for name, dtype in table.columns:
+                child = QTreeWidgetItem([dtype, name, ""])
+                item.addChild(child)
+            self.addTopLevelItem(item)
+            item.setExpanded(False)
+
+
+class QueryResultsSection(CdwSection):
+    log = Signal(str)
+    error = Signal(object)
+    tasks_requested = Signal()
+
+    SHARE_ACTIONS = ((tr('share.copy_text'), CopyFormat.TEXT), (tr('share.copy_html'), CopyFormat.HTML),
+                     (tr('share.export_csv'), ExportFormat.CSV), (tr('share.export_json'), ExportFormat.JSON),
+                     (tr('share.export_duckdb'), ExportFormat.DUCKDB))
+    TEXT = {
+        'copied': tr('ui.pages.sql.text.copied'),
+        'exported': tr('ui.pages.sql.text.exported'),
+        'no_tasks': tr('ui.pages.sql.text.no_tasks'),
+        'query_done': tr('ui.pages.sql.text.query_done'),
+        'result_section': tr('ui.pages.sql.text.result_section'),
+        'run_task': tr('pages.tasks.title'),
+        'save_table': tr('ui.pages.sql.text.save_table'),
+        'share': tr('ui.pages.sql.text.share'),
+        'working': tr('ui.pages.sql.text.working'),
+    }
+
+    def __init__(self, controller, task_service, directory, *, theme):
+        super().__init__(self.TEXT["result_section"], theme=theme)
+        self.controller = controller
+        self.task_service = task_service
+        self.directory = directory
+        self.share_button = CdwButton(self.TEXT["share"], icon=IconName.DOCUMENT)
+        self.task_button = CdwButton(self.TEXT["run_task"], icon=IconName.TASKS)
+        self.save_table_button = CdwButton(self.TEXT["save_table"], icon=IconName.DATABASE)
+        self.share_button.clicked.connect(self.share_result)
+        self.task_button.clicked.connect(self.run_result_task)
+        self.save_table_button.clicked.connect(self.save_result_table)
+        for button in (self.share_button, self.task_button, self.save_table_button):
+            self.header.addWidget(button)
+        self.result_tabs = QueryResultsTabs(theme=self.theme)
+        self.result_tabs.setObjectName("query_results_tabs")
+        self.result_tabs.currentChanged.connect(self._set_busy)
+        self.result_tabs.closeRequested.connect(self.close_result_tab)
+        self.content.addWidget(self.result_tabs, 1)
+        self.controller.state_changed.connect(self._set_busy)
+        self.controller.completed.connect(self._completed)
+        self._set_busy()
+
+    def _set_busy(self, *_):
+        available = self.result_tabs.current_pane() is not None and not self.controller.busy
+        for button in (self.share_button, self.task_button, self.save_table_button):
+            button.setEnabled(available)
+
+    def close_result_tab(self, index):
+        if self.controller.busy or index < 0:
+            return
+        pane = self.result_tabs.widget(index)
+        if pane is not None:
+            self.controller.release_result(pane.snapshot.id)
+
+    def share_result(self):
+        if self.controller.busy or self.result_tabs.current_pane() is None:
+            return
+        menu = CdwMenu(self, theme=self.theme)
+        choices = {}
+        for index, (title, kind) in enumerate(self.SHARE_ACTIONS):
+            if index == 2:
+                menu.addSeparator()
+            choices[menu.addAction(title)] = kind
+        action = menu.exec(self.share_button.mapToGlobal(self.share_button.rect().bottomLeft()))
+        kind = choices.get(action)
+        menu.deleteLater()
+        if kind in (CopyFormat.TEXT, CopyFormat.HTML):
+            self.copy_result(kind)
+        elif kind is not None:
+            self.export_result(kind)
+
+    def copy_result(self, format):
+        pane = self.result_tabs.current_pane()
+        if pane is not None and not self.controller.busy:
+            if self.controller.copy_result(pane.snapshot.id, format, pane.proxy.selection()):
+                self.log.emit(self.TEXT["working"])
+
+    def export_result(self, format):
+        pane = self.result_tabs.current_pane()
+        if pane is None or self.controller.busy:
+            return
+        dialog = ExportResultDialog(format, self.result_tabs.tabText(self.result_tabs.currentIndex()),
+                                    self.directory, self, theme=self.theme)
+        if dialog.exec():
+            if self.controller.export_result(pane.snapshot.id, dialog.path, dialog.format,
+                                             dialog.delimiter, pane.proxy.selection()):
+                self.log.emit(self.TEXT["working"])
+        dialog.deleteLater()
+
+    def save_result_table(self):
+        pane = self.result_tabs.current_pane()
+        if pane is None or self.controller.busy:
+            return
+        dialog = SaveMemoryDialog(self.result_tabs.tabText(self.result_tabs.currentIndex()), self, theme=self.theme)
+        if dialog.exec():
+            if self.controller.save_result_table(pane.snapshot.id, dialog.table_name, pane.proxy.selection()):
+                self.log.emit(self.TEXT["working"])
+        dialog.deleteLater()
+
+    def run_result_task(self):
+        pane = self.result_tabs.current_pane()
+        if pane is None or self.controller.busy:
+            return
+        try:
+            tasks = self.task_service.result_task_choices()
+        except CdwError as error:
+            self.error.emit(error)
+            return
+        if not tasks:
+            self.tasks_requested.emit()
+            self.log.emit(self.TEXT["no_tasks"])
+            return
+        dialog = ChooseTaskDialog(tasks, self, theme=self.theme)
+        if dialog.exec():
+            requires_input = next(required for key, _, required in tasks if key == dialog.task_id)
+            if requires_input:
+                started = self.controller.run_result_task(dialog.task_id, pane.snapshot.id, pane.proxy.selection())
+            else:
+                started = self.controller.run_task(dialog.task_id)
+            if started:
+                self.log.emit(self.TEXT["working"])
+        dialog.deleteLater()
+
+    def _completed(self, operation, value):
+        if not self.controller.accepting:
+            return
+        if operation == Operation.QUERY:
+            self.result_tabs.add_snapshot(value)
+            self.log.emit(self.TEXT["query_done"])
+        elif operation == Operation.RELEASE_RESULT:
+            self.result_tabs.remove_snapshot(value)
+        elif operation == Operation.COPY:
+            text, html = value
+            mime = QMimeData()
+            mime.setText(text)
+            if html is not None:
+                mime.setHtml(html)
+            QApplication.clipboard().setMimeData(mime)
+            self.log.emit(self.TEXT["copied"])
+        elif operation == Operation.EXPORT:
+            self.log.emit(self.TEXT["exported"].format(path=value))

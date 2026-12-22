@@ -41,7 +41,7 @@ class ResultTableModel(QAbstractTableModel):
         value = self.result.rows[index.row()][index.column()]
         if role == ResultTableModel.RAW_VALUE_ROLE:
             return value
-        if role in (Qt.DisplayRole, Qt.ToolTipRole):
+        if role == Qt.DisplayRole:
             text = ResultTableModel.NULL_TEXT if value is None else str(value)
             return text if len(text) <= ResultTableModel.MAX_CELL_CHARACTERS else text[:ResultTableModel.MAX_CELL_CHARACTERS] + ResultTableModel.ELLIPSIS
         if role == Qt.ForegroundRole and value is None:
@@ -56,7 +56,7 @@ class ResultTableModel(QAbstractTableModel):
         if orientation == Qt.Horizontal:
             if role == Qt.DisplayRole:
                 return self.result.columns[section]
-            if role == Qt.ToolTipRole:
+            if role == Qt.AccessibleDescriptionRole:
                 return self.result.types[section]
         elif role == Qt.DisplayRole:
             return str(section + 1)

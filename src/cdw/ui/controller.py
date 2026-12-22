@@ -57,10 +57,12 @@ class Controller(QObject):
     _finished = Signal(object, object, object)
     _progress_received = Signal(object)
 
-    def __init__(self, service: ApplicationService, task_service: TaskService):
+    def __init__(self, service: ApplicationService, task_service: TaskService, *,
+                 run_result_task: Callable | None = None):
         super().__init__()
         self.service = service
         self.task_service = task_service
+        self._run_result_task = run_result_task if run_result_task is not None else self._run_local_result_task
         self._executor = ThreadPoolExecutor(max_workers=self.WORKER_COUNT, thread_name_prefix=self.WORKER_NAME)
         self._cancel = threading.Event()
         self._state = ExecutionState()
@@ -143,9 +145,9 @@ class Controller(QObject):
 
     def copy_result(self, snapshot_id, format, row_indices):
         def work():
-            text = self.service.copy_result(snapshot_id, CopyFormat.TEXT, row_indices=row_indices)
-            html = self.service.copy_result(snapshot_id, CopyFormat.HTML, row_indices=row_indices) if format == CopyFormat.HTML else None
-            return text, html
+            if format == CopyFormat.HTML:
+                return self.service.clipboard(snapshot_id, row_indices)
+            return self.service.copy_result(snapshot_id, CopyFormat.TEXT, row_indices=row_indices), None
         return self.submit(Operation.COPY, work)
 
     def export_result(self, snapshot_id, path, format, delimiter, row_indices):
@@ -161,8 +163,19 @@ class Controller(QObject):
     def run_task(self, task_id, result=None):
         return self.submit(Operation.TASK, lambda: self.task_service.run_task(task_id, result, self._cancel))
 
+    def _run_local_result_task(self, task_id, snapshot_id, row_indices, cancel):
+        result = self.service.result_snapshot(snapshot_id, row_indices)
+        return self.task_service.run_task(task_id, result, cancel)
+
+    def run_result_task(self, task_id, snapshot_id, row_indices):
+        return self.submit(Operation.TASK, lambda: self._run_result_task(
+            task_id, snapshot_id, row_indices, self._cancel))
+
     def release_result(self, snapshot_id):
-        return self.submit(Operation.RELEASE_RESULT, lambda: self.service.release_result(snapshot_id))
+        def release():
+            self.service.release_result(snapshot_id)
+            return snapshot_id
+        return self.submit(Operation.RELEASE_RESULT, release)
 
     def cancel(self):
         self._assert_owner()
@@ -171,7 +184,7 @@ class Controller(QObject):
         self._cancel.set()
         self._set_state(replace(self.state, cancellation_requested=True))
         if self.state.operation == Operation.QUERY:
-            self.service.interrupt_query()
+            self.service.interrupt_query(self._cancel)
         return True
 
     def stop_accepting(self):

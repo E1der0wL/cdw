@@ -57,6 +57,7 @@ class LayoutRole(StrEnum):
     PAGE = "page"
     TITLE = "title"
     SECTION = "section"
+    SUBSECTION = "subsection"
     SECTIONS = "sections"
     CARD = "card"
     FORM = "form"
@@ -181,6 +182,7 @@ METRICS = MappingProxyType({
     "minimum_width": MetricRule(960),
     "minimum_height": MetricRule(640),
     "dialog_width": MetricRule(700, MetricMode.SCALED),
+    "rules_dialog_width": MetricRule(460, MetricMode.SCALED),
     "dialog_height": MetricRule(660, MetricMode.SCALED),
     "preview_width": MetricRule(880, MetricMode.SCALED),
     "preview_height": MetricRule(700, MetricMode.SCALED),
@@ -193,6 +195,7 @@ LAYOUTS = MappingProxyType({
     LayoutRole.PAGE: LayoutRecipe(("page_margin",) * 4, "section_gap"),
     LayoutRole.TITLE: LayoutRecipe(("section_padding",) * 4, "gap_small"),
     LayoutRole.SECTION: LayoutRecipe(("section_padding",) * 4, "gap"),
+    LayoutRole.SUBSECTION: LayoutRecipe(("zero", "gap_small", "zero", "zero"), "gap"),
     LayoutRole.SECTIONS: LayoutRecipe(("zero",) * 4, "section_gap"),
     LayoutRole.CARD: LayoutRecipe(("card_margin",) * 4, "gap"),
     LayoutRole.FORM: LayoutRecipe(("zero",) * 4, "gap"),
@@ -242,7 +245,7 @@ COLOR_BLEND_WEIGHTS = MappingProxyType({
     "muted": 0.7, "border": 0.23, "hover": 0.08, "disabled_text": 0.4,
     "sidebar_hover": 0.08, "selection": 0.22, "accent_hover": 0.12,
 })
-BACKGROUND_ROLES = ("window", "surface", "disabled_bg", "tooltip_bg")
+BACKGROUND_ROLES = ("window", "surface", "disabled_bg")
 
 
 def _recipes(normal, hover, selected, disabled):
@@ -322,7 +325,7 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC)
     colors.update({role: background for role in BACKGROUND_ROLES})
     secondary = custom.secondary_background or colors["secondary_surface"]
     colors.update(secondary_surface=secondary, subtle=secondary)
-    colors.update(text=foreground, tooltip_text=foreground, accent=accent)
+    colors.update(text=foreground, tooltip_bg=secondary, tooltip_text=legible_text(foreground, secondary), accent=accent)
     for role in ("muted", "border", "hover", "disabled_text"):
         colors[role] = blend(background, foreground, COLOR_BLEND_WEIGHTS[role])
     colors["sidebar_hover"] = blend(colors["sidebar"], foreground, COLOR_BLEND_WEIGHTS["sidebar_hover"])

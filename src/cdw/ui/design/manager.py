@@ -120,6 +120,7 @@ class ThemeManager(QObject):
         app.setStyle(ThemeManager.QT_STYLE) if app.style().objectName().lower() != ThemeManager.QT_STYLE.lower() else None
         app.setPalette(palette)
         app.setFont(self.font())
+        QToolTip.setPalette(palette)
         QToolTip.setFont(self.font())
         app.setStyleSheet(build_stylesheet(self.current))
         self.changed.emit(self.current)

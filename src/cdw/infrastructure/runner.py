@@ -10,12 +10,54 @@ import subprocess
 import threading
 import time
 
-from cdw.domain.contracts import CdwError, CommandMode, CommandOutput, ErrorCode, CommandSpec
+from cdw.domain.contracts import CdwError, CommandOutput, ErrorCode, CommandSpec
+
+
+class _OutputCapture:
+    """Drain both pipes concurrently, sharing one byte budget for the process."""
+
+    READ_CHUNK_BYTES = 64 * 1024
+
+    def __init__(self, limit: int):
+        self.remaining = limit
+        self.buffers = (bytearray(), bytearray())
+        self.overflow = threading.Event()
+        self.errors = []
+        self._lock = threading.Lock()
+        self._readers = []
+
+    def start(self, process):
+        for stream, buffer in zip((process.stdout, process.stderr), self.buffers):
+            thread = threading.Thread(target=self._drain, args=(stream, buffer), daemon=True)
+            thread.start()
+            self._readers.append((thread, stream))
+
+    def _drain(self, stream, buffer):
+        try:
+            while chunk := stream.read1(self.READ_CHUNK_BYTES):
+                with self._lock:
+                    if self.overflow.is_set():
+                        return
+                    buffer.extend(chunk[:self.remaining])
+                    self.remaining -= len(chunk)
+                    if self.remaining < 0:
+                        self.overflow.set()
+                        return
+        except (OSError, ValueError) as exc:
+            self.errors.append(exc)
+
+    def active(self):
+        return any(thread.is_alive() for thread, _ in self._readers)
+
+    def join(self, timeout):
+        for thread, stream in self._readers:
+            thread.join(timeout)
+            if not thread.is_alive():
+                stream.close()
 
 
 class SubprocessRunner:
 
-    READ_CHUNK_BYTES = 64 * 1024
     POLL_SECONDS = 0.03
     TERMINATE_GRACE_SECONDS = 0.5
     READER_JOIN_SECONDS = 2.0
@@ -24,7 +66,6 @@ class SubprocessRunner:
     WINDOWS_KILL_COMMAND = "taskkill"
     INVALID_DIRECTORY_MESSAGE = tr('infrastructure.runner.invalid_directory_message')
     EXIT_CODE_MESSAGE = tr('infrastructure.runner.exit_code_message')
-    SHELL_ARGUMENTS = ("-o", "pipefail", "-c")
 
     def run(self, command: CommandSpec, cancel: threading.Event, *, allow_nonzero: bool = False) -> CommandOutput:
         if cancel.is_set():
@@ -32,11 +73,9 @@ class SubprocessRunner:
         if command.working_directory and not os.path.isdir(command.working_directory):
             raise CdwError(ErrorCode.COMMAND_FAILED, SubprocessRunner.INVALID_DIRECTORY_MESSAGE)
         environment = dict(command.environment)
-        arguments = ([command.executable, *self.SHELL_ARGUMENTS, command.script]
-                     if command.mode is CommandMode.SHELL else [command.executable, *command.arguments])
         try:
             process = subprocess.Popen(
-                arguments, cwd=command.working_directory,
+                command.argv, cwd=command.working_directory,
                 env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, shell=False, start_new_session=os.name != "nt",
                 creationflags=SubprocessRunner.WINDOWS_PROCESS_FLAGS if os.name == "nt" else 0,
@@ -44,66 +83,49 @@ class SubprocessRunner:
         except (OSError, ValueError) as exc:
             raise CdwError(ErrorCode.COMMAND_FAILED, str(exc)) from exc
 
-        buffers = [bytearray(), bytearray()]
-        overflow = threading.Event()
-        reader_errors: list[Exception] = []
-        counter_lock = threading.Lock()
-        total_bytes = 0
-
-        def drain(stream, channel: int) -> None:
-            nonlocal total_bytes
-            try:
-                while chunk := stream.read1(SubprocessRunner.READ_CHUNK_BYTES):
-                    with counter_lock:
-                        remaining = max(0, command.execution.max_output_bytes - total_bytes)
-                        buffers[channel].extend(chunk[:remaining])
-                        total_bytes += len(chunk)
-                        if total_bytes > command.execution.max_output_bytes:
-                            overflow.set()
-                            return
-            except (OSError, ValueError) as exc:
-                reader_errors.append(exc)
-
-        readers = [threading.Thread(target=drain, args=(stream, index), daemon=True)
-                   for index, stream in enumerate((process.stdout, process.stderr))]
-        started = time.monotonic()
-        failure: ErrorCode | None = None
+        capture = _OutputCapture(command.execution.max_output_bytes)
+        deadline = time.monotonic() + command.execution.timeout_seconds
         try:
-            for reader in readers:
-                reader.start()
-            while process.poll() is None or any(reader.is_alive() for reader in readers):
-                if cancel.is_set():
-                    failure = ErrorCode.CANCELLED
-                elif overflow.is_set():
-                    failure = ErrorCode.OUTPUT_LIMIT
-                elif time.monotonic() - started >= command.execution.timeout_seconds:
-                    failure = ErrorCode.TIMEOUT
-                if failure:
-                    self._terminate(process)
-                    break
-                time.sleep(SubprocessRunner.POLL_SECONDS)
+            capture.start(process)
+            failure = self._wait(process, capture, cancel, deadline)
+            if failure:
+                self._terminate(process)
         finally:
             if process.poll() is None:
                 self._terminate(process)
-            for reader in readers:
-                reader.join(SubprocessRunner.READER_JOIN_SECONDS)
-            for stream, reader in zip((process.stdout, process.stderr), readers):
-                if not reader.is_alive():
-                    stream.close()
-        stderr = bytes(buffers[1])
-        diagnostic = stderr.decode(command.encoding, errors="replace")
-        if failure:
-            raise CdwError(failure, diagnostic)
-        if overflow.is_set():
-            raise CdwError(ErrorCode.OUTPUT_LIMIT, diagnostic)
-        if cancel.is_set():
-            raise CdwError(ErrorCode.CANCELLED, diagnostic)
-        if reader_errors:
-            raise CdwError(ErrorCode.COMMAND_FAILED, str(reader_errors[0]))
+            capture.join(self.READER_JOIN_SECONDS)
+
+        stderr = bytes(capture.buffers[1])
+        if failure or capture.overflow.is_set() or cancel.is_set():
+            code = failure or (ErrorCode.OUTPUT_LIMIT if capture.overflow.is_set() else ErrorCode.CANCELLED)
+            raise CdwError(code, stderr.decode(command.encoding, errors="replace"))
+        if capture.errors:
+            raise CdwError(ErrorCode.COMMAND_FAILED, str(capture.errors[0]))
         if process.returncode != 0 and not allow_nonzero:
+            diagnostic = stderr.decode(command.encoding, errors="replace")
             raise CdwError(ErrorCode.COMMAND_FAILED,
-                           SubprocessRunner.EXIT_CODE_MESSAGE.format(code=process.returncode) + "\n" + diagnostic)
-        return CommandOutput(bytes(buffers[0]), stderr, process.returncode)
+                           self.EXIT_CODE_MESSAGE.format(code=process.returncode) + "\n" + diagnostic)
+        return CommandOutput(bytes(capture.buffers[0]), stderr, process.returncode)
+
+    def _wait(self, process, capture, cancel, deadline):
+        while process.poll() is None or capture.active():
+            if cancel.is_set():
+                return ErrorCode.CANCELLED
+            if capture.overflow.is_set():
+                return ErrorCode.OUTPUT_LIMIT
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ErrorCode.TIMEOUT
+            interval = min(self.POLL_SECONDS, remaining)
+            if process.returncode is None:
+                try:
+                    process.wait(timeout=interval)
+                except subprocess.TimeoutExpired:
+                    continue
+            else:
+                # A descendant can retain a pipe after the parent has exited.
+                capture.join(interval)
+        return None
 
     @staticmethod
     def _terminate(process: subprocess.Popen) -> None:

@@ -72,6 +72,7 @@ class SettingsPage(BasePage):
         self.color_edits = {}
         for name, _ in SettingsPage.COLOR_FIELDS:
             control = CdwColorEdit(SettingsPage.TEXT[name], theme=self.theme)
+            control.setAccessibleDescription(SettingsPage.TEXT["color_help"])
             control.setObjectName(f"appearance_{name}")
             self.color_edits[name] = control
         self.font_combo = self._font_combo("appearance_font")
@@ -92,12 +93,7 @@ class SettingsPage(BasePage):
                           self.font_combo, self.code_font_combo, self.font_size_spin, self.scale_spin)
         for key, control in zip(("mode", *(name for name, _ in SettingsPage.COLOR_FIELDS), "font", "code_font", "font_size", "scale"), self._controls):
             form.addRow(SettingsPage.TEXT[key], control)
-        color_help = CdwLabel(SettingsPage.TEXT["color_help"], role=TextRole.MUTED, theme=self.theme)
-        color_help.setWordWrap(True)
-        form.addRow(color_help)
-        help_text = CdwLabel(SettingsPage.TEXT["font_help"], role=TextRole.MUTED, theme=self.theme)
-        help_text.setWordWrap(True)
-        form.addRow(help_text)
+        self.scale_spin.setAccessibleDescription(SettingsPage.TEXT["font_help"])
         sections.add_section(card)
         actions = CdwHBoxLayout(theme=self.theme)
         self.preview_button = CdwButton(SettingsPage.TEXT["preview"], icon=IconName.TABLE, theme=self.theme)

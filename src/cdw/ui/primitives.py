@@ -1,0 +1,175 @@
+"""Themed building blocks shared by window frames and application widgets."""
+
+from qtpy.QtCore import QEvent, QSize, Qt
+from qtpy.QtGui import QFontMetrics
+from qtpy.QtWidgets import QFormLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from cdw.ui.design.icons import IconName, IconVariant
+from cdw.ui.design.manager import ThemeManager
+from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole, VisualState
+
+ICON_EVENTS = frozenset((QEvent.Enter, QEvent.Leave, QEvent.EnabledChange, QEvent.FocusIn, QEvent.FocusOut))
+CONTENT_HORIZONTAL_ALIGNMENT = Qt.AlignLeft
+CONTENT_ALIGNMENT = CONTENT_HORIZONTAL_ALIGNMENT | Qt.AlignVCenter
+
+
+class StyledWidgetMixin:
+    TEXT_ROLE = TextRole.BODY
+    CONTROL = False
+
+    def _bind_theme(self, theme=None):
+        self.theme = theme or ThemeManager.current_manager()
+        self.setProperty("cdwManaged", True)
+        self.theme.changed.connect(self.apply_style)
+        self.apply_style(self.theme.current)
+
+    def apply_style(self, style):
+        self.setFont(self.theme.font(self.TEXT_ROLE, style))
+        if self.CONTROL:
+            content = QFontMetrics(self.font()).height()
+            self.setMinimumHeight(max(style.metric("control_height"), content + 2 * style.metric("padding_y") + 2 * style.metric("border")))
+        self.updateGeometry()
+
+
+class CdwWidget(StyledWidgetMixin, QWidget):
+    def __init__(self, *args, theme=None, surface=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if surface:
+            self.setProperty("cdwSurface", surface)
+            self.setAttribute(Qt.WA_StyledBackground, True)
+        self._bind_theme(theme)
+
+
+class CdwLabel(StyledWidgetMixin, QLabel):
+    def __init__(self, text="", parent=None, *, role=TextRole.BODY, padding_role=None, theme=None):
+        super().__init__(text, parent)
+        self.TEXT_ROLE = TextRole(role)
+        self._padding_role = LayoutRole(padding_role) if padding_role is not None else None
+        self.setProperty("cdwTextRole", self.TEXT_ROLE.value)
+        self.setTextFormat(Qt.PlainText)
+        self.setAlignment(CONTENT_ALIGNMENT)
+        if self.TEXT_ROLE is TextRole.CAPTION:
+            self.setWordWrap(True)
+        self._bind_theme(theme)
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        if self._padding_role is not None:
+            margins, _ = style.layout(self._padding_role)
+            self.setContentsMargins(*margins)
+
+
+class CdwButton(StyledWidgetMixin, QPushButton):
+    CONTROL = True
+
+    def __init__(self, text="", parent=None, *, variant=ButtonVariant.SECONDARY, icon=None, icon_rotation=0, theme=None):
+        super().__init__(text, parent)
+        self.variant = ButtonVariant(variant)
+        self.icon_name = IconName(icon) if icon else None
+        self.icon_rotation = icon_rotation
+        self.setProperty("cdwVariant", self.variant.value)
+        self.setCursor(Qt.PointingHandCursor)
+        if self.variant is ButtonVariant.NAVIGATION:
+            self.setCheckable(True)
+        self._bind_theme(theme)
+        self.toggled.connect(self._refresh_icon)
+
+    @property
+    def visual_state(self):
+        if not self.isEnabled():
+            return VisualState.DISABLED
+        if self.isChecked():
+            return VisualState.SELECTED_HOVER if self.underMouse() else VisualState.SELECTED
+        return VisualState.HOVER if self.underMouse() else VisualState.NORMAL
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        metric = "nav_icon" if self.variant is ButtonVariant.NAVIGATION else "icon"
+        self.setIconSize(QSize(style.metric(metric), style.metric(metric)))
+        self._refresh_icon()
+
+    def _refresh_icon(self, *_):
+        if self.icon_name is None:
+            return
+        color = self.theme.current.button_colors(self.variant, self.visual_state)[1]
+        variant = IconVariant.SOLID if self.isChecked() else IconVariant.OUTLINE
+        self.setIcon(self.theme.icons.icon(self.icon_name, color, variant, rotation=self.icon_rotation))
+
+    def set_icon_rotation(self, rotation):
+        self.icon_rotation = rotation
+        self._refresh_icon()
+
+    def square_extent(self, style):
+        return max(self.minimumHeight(), self.iconSize().height() + 2 * style.metric("border"))
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() in ICON_EVENTS and hasattr(self, "theme"):
+            self._refresh_icon()
+        return result
+
+
+class CdwIconButton(CdwButton):
+    """A square icon-only control using the shared font and control metrics."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setProperty("cdwCompact", True)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        extent = self.square_extent(style)
+        self.setFixedSize(extent, extent)
+
+
+class StyledLayoutMixin:
+    def set_role(self, role):
+        self.role = LayoutRole(role)
+        self.apply_style(self.theme.current)
+
+    def _bind_layout(self, role, theme=None):
+        self.role = LayoutRole(role)
+        self.theme = theme or ThemeManager.current_manager()
+        self.theme.changed.connect(self.apply_style)
+        self.apply_style(self.theme.current)
+
+    def apply_style(self, style):
+        margins, spacing = style.layout(self.role)
+        self.setContentsMargins(*margins)
+        self.setSpacing(spacing)
+        self.invalidate()
+
+
+class CdwVBoxLayout(StyledLayoutMixin, QVBoxLayout):
+    def __init__(self, *args, role=LayoutRole.CONTENT, theme=None):
+        super().__init__(*args)
+        # Keep compact content at its natural height. Expanding children and
+        # explicit stretches still consume the available height through Qt.
+        self.setAlignment(Qt.AlignTop)
+        self._bind_layout(role, theme)
+
+
+class CdwHBoxLayout(StyledLayoutMixin, QHBoxLayout):
+    def __init__(self, *args, role=LayoutRole.ROW, theme=None):
+        super().__init__(*args)
+        # Pack ordinary controls to the left; explicit stretches still reserve
+        # the remaining width for header titles and right-side actions.
+        self.setAlignment(CONTENT_HORIZONTAL_ALIGNMENT)
+        self._bind_layout(role, theme)
+
+
+class CdwFormLayout(StyledLayoutMixin, QFormLayout):
+    def __init__(self, *args, role=LayoutRole.FORM, theme=None):
+        super().__init__(*args)
+        self.setFormAlignment(CONTENT_HORIZONTAL_ALIGNMENT | Qt.AlignTop)
+        self.setLabelAlignment(CONTENT_ALIGNMENT)
+        self.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        self.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        self._bind_layout(role, theme)
+
+    def addRow(self, *args):
+        if args and isinstance(args[0], str):
+            args = (CdwLabel(args[0], theme=self.theme), *args[1:])
+        return super().addRow(*args)

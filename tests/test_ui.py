@@ -1,7 +1,11 @@
 """Exercise actual registration/collection/query widgets, not mocked handlers."""
 
+import json
 import os
+import shlex
+import subprocess
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -10,17 +14,19 @@ import pytest
 from qtpy.QtCore import QPoint, Qt, QTimer
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QLineEdit
 
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
-from cdw.domain.contracts import ExecutionPolicy, OutputFormat, StorageMode
+from cdw.domain.contracts import CommandMode, ExecutionPolicy, OutputFormat, StorageMode
+from cdw.i18n import tr
 from cdw.server.client import RemoteApplicationService
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.log_dialog import LogDialog
 from cdw.ui.preset_dialog import PresetDialog
-from cdw.ui.widgets import CdwFileDialog
+from cdw.ui.rules_dialog import RulesDialog, RulesJsonDialog
+from cdw.ui.widgets import CdwComboBox, CdwFileDialog, CdwLabel, CdwMenu, CdwTabWidget
 from helpers import make_preset, stop_server
 
 
@@ -67,6 +73,98 @@ def test_edit_preserves_exact_execution_limits(application, tmp_path):
         service.close()
 
 
+def test_exit_after_closing_preset_editor(tmp_path):
+    """Exercise Python/Qt teardown in its own process, beyond the pytest Qt fixture."""
+    program = """
+from qtpy.QtCore import QTimer
+from qtpy.QtWidgets import QApplication
+from cdw.__main__ import main
+from cdw.ui.main_window import MainWindow
+from cdw.ui.pages.base import PageId
+from cdw.ui.preset_dialog import PresetDialog
+from cdw.ui.rules_dialog import RulesDialog, RulesJsonDialog
+
+app = QApplication([])
+opened = []
+def close_editor():
+    dialog = app.activeModalWidget()
+    opened.append(isinstance(dialog, PresetDialog))
+    if dialog:
+        dialog.reject()
+
+def open_editor():
+    window = next(w for w in app.topLevelWidgets() if isinstance(w, MainWindow))
+    if window.controller.busy:
+        QTimer.singleShot(50, open_editor)
+        return
+    window.show_page(PageId.SQL)
+    QTimer.singleShot(100, close_editor)
+    window.page(PageId.SQL).create_preset()
+    QTimer.singleShot(200, window.close)
+
+QTimer.singleShot(0, open_editor)
+exit_code = main()
+assert exit_code == 0 and opened == [True], (exit_code, opened)
+"""
+    try:
+        result = subprocess.run([sys.executable, "-c", program, "--data-dir", str(tmp_path)],
+                                capture_output=True, timeout=45, env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        assert result.returncode == 0, result.stderr
+    finally:
+        stop_server(build_config(tmp_path))
+
+
+@pytest.mark.parametrize("line", ["", '  "" --flag', 'tool "unfinished'])
+def test_invalid_command_returns_to_command_tab_without_saving(application, tmp_path, line):
+    service = ApplicationService(build_config(tmp_path))
+    dialog = PresetDialog(service)
+    try:
+        dialog.show()
+        dialog.name_edit.setText("invalid")
+        dialog.command_edit.setText(line)
+        dialog.tabs.setCurrentIndex(2)
+        dialog.save_button.click()
+        assert dialog.feedback.isVisible() and dialog.feedback.text()
+        assert dialog.tabs.currentWidget() is dialog.command_page
+        assert not service.list_presets()
+    finally:
+        dialog.close()
+        service.close()
+
+
+def test_command_line_quotes_and_literal_arguments_survive_edit(application, tmp_path):
+    service = ApplicationService(build_config(tmp_path))
+    dialog = PresetDialog(service)
+    try:
+        dialog.name_edit.setText("quoted command")
+        dialog.cwd_edit.setText(str(tmp_path))
+        dialog.command_edit.setText(r'''"C:\Program Files\tool.exe" --label "two words" '한 글' "" #tag | $HOME''')
+        dialog.save_button.click()
+        preset = dialog.saved_preset
+        assert preset.command.argv == (r"C:\Program Files\tool.exe", "--label", "two words", "한 글", "", "#tag", "|", "$HOME")
+        assert preset.working_directory == str(tmp_path)
+        reopened = PresetDialog(service, service.get_preset(preset.id))
+        reopened.save_button.click()
+        assert reopened.saved_preset == preset
+    finally:
+        dialog.close()
+        service.close()
+
+
+def test_shell_preset_edit_preserves_exact_argv_as_direct_command(application, tmp_path):
+    service = ApplicationService(build_config(tmp_path))
+    preset = replace(make_preset(service.config), executable="/bin/bash", arguments=(),
+                     command_mode=CommandMode.SHELL, shell_script="printf 'a b' | cat\necho \"ok\"")
+    try:
+        dialog = PresetDialog(service, preset)
+        dialog.save_button.click()
+        assert dialog.saved_preset.command_mode is CommandMode.DIRECT
+        assert not dialog.saved_preset.shell_script
+        assert dialog.saved_preset.command.argv == ("/bin/bash", "-o", "pipefail", "-c", preset.shell_script)
+    finally:
+        service.close()
+
+
 def test_registration_previews_real_output_and_saves_the_edited_environment(application, tmp_path, monkeypatch):
     monkeypatch.setenv("CDW_REMOVE_IN_DIALOG", "removed before collection")
     service = ApplicationService(build_config(tmp_path))
@@ -74,14 +172,29 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
     dialog.show()
     try:
         dialog.name_edit.setText("CSV collection")
-        dialog.command_editor.executable_edit.setText(sys.executable)
-        dialog.command_editor.arguments_edit.setPlainText("-c\nprint('host,count\\nalpha,2\\nbeta,3')")
-        dialog.command_editor.cwd_edit.clear()
+        dialog.infer_types_combo.setCurrentIndex(dialog.infer_types_combo.findData("strings"))
+        assert dialog.findChildren(CdwTabWidget) == [dialog.tabs]
+        assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == [
+            tr("collection.preset.command_tab"), tr("collection.preset.parsing_tab"), tr("collection.preset.storage_tab")]
+        assert not dialog.command_page.findChildren(CdwComboBox)
+        assert all(widget.isVisible() for widget in (dialog.command_edit, dialog.cwd_edit, dialog.environment_editor))
+        dialog.command_edit.setText(f'''"{sys.executable}" -c "print('host,count\\nalpha,2\\nbeta,3')"''')
+        dialog.cwd_edit.clear()
         dialog.table_edit.setText("parsed_commands")
         environment = dialog.environment_editor
+        assert not environment.findChildren(QLineEdit)
+        headings = [label for label in dialog.command_page.findChildren(CdwLabel) if label.text() == "환경변수"]
+        assert len(headings) == 1
+        buttons = (environment.capture_button, environment.add_button, environment.remove_button)
+        assert [button.text() for button in buttons] == ["새로고침", "추가", "삭제"]
+        assert headings[0].geometry().center().y() == environment.capture_button.geometry().center().y()
+        count = environment.table.rowCount()
+        QTest.mouseClick(environment.add_button, Qt.LeftButton)
+        assert environment.table.rowCount() == count + 1
+        QTest.mouseClick(environment.capture_button, Qt.LeftButton)
+        assert environment.table.rowCount() == count
         removed = next(row for row in range(environment.table.rowCount())
                        if environment.table.item(row, environment.NAME_COLUMN).text() == "CDW_REMOVE_IN_DIALOG")
-        dialog.tabs.setCurrentIndex(1)
         application.processEvents()
         environment.table.selectRow(removed)
         QTest.mouseClick(environment.remove_button, Qt.LeftButton)
@@ -94,21 +207,215 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
             QTest.qWait(10)
         application.processEvents()
         assert not dialog._preview_busy
+        assert dialog.tabs.currentWidget() is dialog.parsing_page
+        assert dialog.preview_table.isVisible()
         assert dialog.preview_table.rowCount() == 2, dialog.feedback.text()
         assert dialog.preview_table.horizontalHeaderItem(0).text() == "host"
+        dialog.preview_format.setCurrentIndex(dialog.preview_views.indexOf(dialog.raw_output))
+        assert dialog.preview_views.currentWidget() is dialog.raw_output
         assert dialog.raw_output.toPlainText() == "host,count\nalpha,2\nbeta,3\n"
         assert service.list_presets() == [] and service.list_runs() == []
         QTest.mouseClick(dialog.save_button, Qt.LeftButton)
         preset = dialog.saved_preset
         assert preset is not None, dialog.feedback.text()
+        assert preset.command_mode is CommandMode.DIRECT and not preset.shell_script
+        assert preset.executable == sys.executable
+        assert preset.arguments == ("-c", "print('host,count\\nalpha,2\\nbeta,3')")
         assert "CDW_REMOVE_IN_DIALOG" not in preset.environment
         assert service.get_preset(preset.id) == preset
         service.collect(preset.id)
-        assert service.query(preset.id, "SELECT * FROM source.parsed_commands").rows == (("alpha", 2), ("beta", 3))
+        assert service.query(preset.id, "SELECT * FROM source.parsed_commands").rows == (("alpha", "2"), ("beta", "3"))
     finally:
         dialog.close()
         application.processEvents()
         service.close()
+
+
+def edit_rules(application, dialog, action):
+    failures = []
+
+    def edit():
+        editor = application.activeModalWidget()
+        try:
+            assert isinstance(editor, RulesDialog)
+            action(editor)
+        except Exception as error:
+            failures.append(error)
+        finally:
+            if isinstance(editor, RulesDialog) and editor.isVisible():
+                editor.reject()
+
+    QTimer.singleShot(80, edit)
+    dialog.edit_rules_button.click()
+    assert not failures, failures
+
+
+def test_rules_json_editor_validates_and_saves_a_copy(application, tmp_path, monkeypatch):
+    service = ApplicationService(build_config(tmp_path))
+    dialog = PresetDialog(service)
+    dialog.command_edit.setText("example")
+    path = tmp_path / "rules.json"
+    monkeypatch.setattr(CdwFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+    try:
+        rules = RulesDialog(dialog, None, .9, False)
+        original = rules._read()
+        rules.threshold.setValue(75)
+        assert json.loads(rules._read())["min_match_ratio"] == .75
+        rules.threshold.setValue(90)
+        editor = RulesJsonDialog(rules, original)
+        editor.editor.setPlainText("{")
+        editor._save_as()
+        assert not path.exists() and editor.feedback.text()
+        editor.editor.setPlainText(original.replace('"priority": 30', '"priority": 31'))
+        editor._save_as()
+        assert editor.path == str(path) and '"priority": 31' in path.read_text(encoding="utf-8")
+        assert rules._read() == original
+        rules.close()
+
+        def cancel(editor):
+            editor.threshold.setValue(75)
+            editor.reject()
+
+        edit_rules(application, dialog, cancel)
+        assert dialog._candidate(preview=True).parsing.min_match_ratio == .9
+    finally:
+        dialog.close()
+        service.close()
+
+
+def test_json_unit_rules_preview_and_collect_over_server(application, remote_service):
+    dialog = PresetDialog(remote_service)
+    path = str(Path(__file__).resolve().parents[1] / "docs" / "units.example.json")
+    dialog.name_edit.setText("unit rules")
+    dialog.command_edit.setText(f'''"{sys.executable}" -c "print('size\\n1m\\n10 MB\\n-\\nN/A\\nunknown' + '\\n2kb'*7)"''')
+    dialog.show()
+    try:
+        dialog.tabs.setCurrentWidget(dialog.parsing_page)
+        assert dialog.tabs.tabText(1) == tr("collection.preset.parsing_tab")
+        assert dialog.infer_types_combo.count() == 2
+        assert dialog.infer_types_combo.currentText() == "규칙 적용"
+        assert dialog.edit_rules_button.text() == "규칙 수정"
+        dialog.infer_types_combo.setCurrentIndex(1)
+        assert dialog.infer_types_combo.currentText() == "문자열"
+        assert not dialog.edit_rules_button.isEnabled()
+        dialog.infer_types_combo.setCurrentIndex(0)
+        assert dialog.edit_rules_button.isEnabled()
+
+        def choose_file():
+            picker = application.activeModalWidget()
+            if isinstance(picker, CdwFileDialog):
+                QTimer.singleShot(2000, picker, picker.reject)
+                picker.setDirectory(str(Path(path).parent))
+                picker.findChild(QLineEdit, "fileNameEdit").setText(Path(path).name)
+                picker.accept()
+
+        def set_file(editor):
+            assert editor.threshold.isVisible() and not editor.rules_path_edit.isVisible()
+            editor.source_combo.setCurrentIndex(1)
+            assert editor.rules_path_edit.isVisible() and not editor.threshold.isVisible()
+            editor.apply_button.click()
+            assert editor.feedback.text() and editor.isVisible()
+            QTimer.singleShot(100, choose_file)
+            editor.rules_path_edit.action_button.click()
+            assert Path(editor.rules_path_edit.text()) == Path(path)
+            editor.mismatch_combo.setCurrentIndex(1)
+            editor.apply_button.click()
+
+        edit_rules(application, dialog, set_file)
+        dialog.preview_button.click()
+        deadline = time.monotonic() + 10
+        while dialog._preview_busy and time.monotonic() < deadline:
+            application.processEvents()
+            time.sleep(.01)
+        assert not dialog._preview_busy
+        assert dialog.preview_table.rowCount() == 12, dialog.feedback.text()
+        assert dialog.preview_table.horizontalHeaderItem(0).text() == tr("units.type_header").format(column="size", type="kb")
+        assert dialog.preview_table.item(2, 0).text() == "0.0"
+        assert dialog.preview_table.item(3, 0).text() == "NULL"
+        assert dialog.preview_table.item(4, 0).text() == "NULL"
+        assert not dialog.preview_table.horizontalHeaderItem(0).toolTip()
+        assert not dialog.preview_table.horizontalHeader().toolTip()
+        assert tr("units.unmatched").format(count=1) in dialog.preview_status.text()
+        dialog.save_button.click()
+        saved = remote_service.get_preset(dialog.saved_preset.id)
+        assert saved.parsing.null_on_mismatch and Path(saved.parsing.unit_rules_path) == Path(path)
+        remote_service.collect(saved.id)
+        assert remote_service.query(saved.id, "SELECT * FROM source.command_result").rows == (
+            (1000,), (10000,), (0,), (None,), (None,)) + ((2,),) * 7
+        reopened = PresetDialog(remote_service, saved)
+        assert reopened._candidate() == saved
+        reopened.infer_types_combo.setCurrentIndex(1)
+        assert reopened._candidate().parsing.unit_rules_path is None
+        reopened.close()
+    finally:
+        dialog.close()
+        application.processEvents()
+
+
+def test_click_preview_header_retypes_cached_output_and_persists_by_name(application, remote_service, tmp_path):
+    dialog = PresetDialog(remote_service)
+    dialog.name_edit.setText("manual")
+    marker = tmp_path / "invocations.txt"
+    dialog.cwd_edit.setText(str(tmp_path))
+    program = "open('invocations.txt','a').write('x');print('id,duration\\n001,1m\\n003,2m')"
+    dialog.command_edit.setText(shlex.join((sys.executable, "-c", program)))
+    dialog.show()
+
+    def wait_preview():
+        deadline = time.monotonic() + 10
+        while dialog._preview_busy and time.monotonic() < deadline:
+            application.processEvents()
+            time.sleep(.01)
+        QTest.qWait(260)
+        assert not dialog._preview_busy and not dialog.feedback.text()
+
+    def select_string():
+        menu = application.activePopupWidget()
+        if isinstance(menu, CdwMenu):
+            QTimer.singleShot(1500, menu, menu.close)
+            action = next(a for a in menu.actions() if a.data() == "string")
+            QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+
+    try:
+        dialog.preview_button.click()
+        wait_preview()
+        assert dialog._preview_result.rows == ((1, 1000), (3, 2000))
+        def change_ratio(editor):
+            assert editor.threshold.value() == 90
+            editor.threshold.setValue(75)
+            editor.apply_button.click()
+
+        edit_rules(application, dialog, change_ratio)
+        wait_preview()
+        assert dialog._preview_result.rows == ((1, 1000), (3, 2000))
+        header = dialog.preview_table.horizontalHeader()
+        QTimer.singleShot(100, select_string)
+        QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=QPoint(header.sectionSize(0) // 2, header.height() // 2))
+        wait_preview()
+        assert dialog._preview_result.rows[0] == ("001", 1000)
+        dialog._set_column_type("duration", "unit:time")
+        wait_preview()
+        assert dialog._preview_result.rows == (("001", 60), ("003", 120))
+        dialog.infer_types_combo.setCurrentIndex(1)
+        wait_preview()
+        assert dialog._preview_result.rows[0] == ("001", "1m")
+        dialog.infer_types_combo.setCurrentIndex(0)
+        wait_preview()
+        assert dialog._preview_result.rows[0] == ("001", 60)
+        assert marker.read_text() == "x"
+        dialog.save_button.click()
+        preset = remote_service.get_preset(dialog.saved_preset.id)
+        assert preset.parsing.column_types == {"id": "string", "duration": "unit:time"}
+        assert preset.parsing.min_match_ratio == .75
+        reopened = PresetDialog(remote_service, preset)
+        assert reopened._candidate() == preset
+        reopened.close()
+        remote_service.collect(preset.id)
+        assert remote_service.query(preset.id, "SELECT * FROM source.command_result").rows == (("001", 60), ("003", 120))
+        assert marker.read_text() == "xx"
+    finally:
+        dialog.close()
+        application.processEvents()
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -125,9 +432,8 @@ def test_user_registers_collects_and_queries(application, remote_service, memory
             assert isinstance(dialog, PresetDialog)
             preset = make_preset(dialog.service.config, memory=memory)
             dialog.name_edit.setText(preset.name)
-            dialog.command_editor.executable_edit.setText(preset.executable)
-            dialog.command_editor.arguments_edit.setPlainText("\n".join(preset.arguments))
-            dialog.command_editor.cwd_edit.clear()
+            dialog.command_edit.setText(shlex.join(preset.command.argv))
+            dialog.cwd_edit.clear()
             dialog.environment_editor.load_environment(preset.environment)
             dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(OutputFormat.JSON))
             dialog.storage_combo.setCurrentIndex(dialog.storage_combo.findData(preset.storage.mode))
@@ -151,7 +457,8 @@ def test_user_registers_collects_and_queries(application, remote_service, memory
         selected = window.service.get_preset(window.page(PageId.SQL).selected_preset_id)
         assert window.page(PageId.SQL).preset_combo.currentText() == selected.name
         assert not window.page(PageId.SQL).preset_combo.itemIcon(window.page(PageId.SQL).preset_combo.currentIndex()).isNull()
-        assert window.page(PageId.SQL).preset_combo.toolTip() == selected.name
+        assert window.page(PageId.SQL).preset_combo.currentText() == selected.name
+        assert not window.page(PageId.SQL).preset_combo.toolTip()
         QTest.mouseClick(window.page(PageId.SQL).collect_button, Qt.LeftButton)
         wait_idle(application, window)
         assert "5행 저장" in window.log_bar.message_label.text(), window.log_dialog.log_view.toPlainText()
@@ -235,7 +542,7 @@ def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(appl
     service = ApplicationService(build_config(tmp_path))
     dialog = PresetDialog(service)
     dialog.show()
-    dialog.tabs.setCurrentIndex(3)
+    dialog.tabs.setCurrentIndex(2)
     dialog.storage_combo.setCurrentIndex(dialog.storage_combo.findData(StorageMode.FILE))
     application.processEvents()
     original = dialog.path_edit.text()
@@ -266,6 +573,46 @@ def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(appl
         dialog.storage_combo.setCurrentIndex(dialog.storage_combo.findData(StorageMode.FILE))
         assert button.isEnabled()
     finally:
+        dialog.close()
+        application.processEvents()
+        service.close()
+
+
+@pytest.mark.parametrize("close_window", [False, True])
+def test_preview_cancel_ignores_late_success_and_waits_for_worker(application, tmp_path, monkeypatch, close_window):
+    service = ApplicationService(build_config(tmp_path))
+    dialog = PresetDialog(service, make_preset(service.config, memory=True))
+    started, cancelled, release = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_preview(candidate, cancel):
+        started.set()
+        if cancel.wait(5):
+            cancelled.set()
+        release.wait(5)
+        return object()  # A late result must never reach the preview renderer.
+
+    monkeypatch.setattr(service, "preview", slow_preview)
+    dialog.show()
+    try:
+        dialog.preview_button.click()
+        assert started.wait(3)
+        if close_window:
+            dialog.close()
+        else:
+            dialog.stop_preview_button.click()
+        assert cancelled.wait(3)
+        assert dialog.isVisible() and dialog._preview_busy and not dialog.save_button.isEnabled()
+        release.set()
+        deadline = time.monotonic() + 5
+        while dialog._preview_busy and time.monotonic() < deadline:
+            QTest.qWait(10)
+        assert not dialog._preview_busy and dialog._preview_result is None
+        assert dialog.isVisible() is (not close_window)
+        if not close_window:
+            assert dialog.save_button.isEnabled() and dialog.preview_button.isVisible()
+            assert dialog.feedback.text()
+    finally:
+        release.set()
         dialog.close()
         application.processEvents()
         service.close()

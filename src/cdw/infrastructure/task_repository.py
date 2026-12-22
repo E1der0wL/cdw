@@ -8,7 +8,7 @@ import json
 import sqlite3
 
 from cdw.domain.contracts import CdwError, ErrorCode
-from cdw.domain.tasks import TaskDefinition
+from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.infrastructure.metadata_database import MetadataDatabase
 
 
@@ -36,6 +36,21 @@ class TaskRepository:
     def list_tasks(self) -> list[TaskDefinition]:
         with self.database.connect() as connection:
             return [self._decode(row[0]) for row in connection.execute(TaskRepository.LIST_SQL)]
+
+    def task_choices(self) -> list[tuple[str, str]]:
+        with self.database.connect() as connection:
+            return [tuple(row) for row in connection.execute(
+                "SELECT id,name FROM workspace_tasks ORDER BY name COLLATE NOCASE")]
+
+    def result_task_choices(self) -> list[tuple[str, str, bool]]:
+        sql = """SELECT id, name, json_extract(definition, '$.input_format')
+                 FROM workspace_tasks ORDER BY name COLLATE NOCASE"""
+        with self.database.connect() as connection:
+            try:
+                return [(key, name, TaskInputFormat(fmt) is not TaskInputFormat.NONE)
+                        for key, name, fmt in connection.execute(sql)]
+            except (sqlite3.Error, ValueError) as exc:
+                raise CdwError(ErrorCode.STORAGE_FAILED, self.INVALID_SAVED_TASK) from exc
 
     def get_task(self, task_id: str) -> TaskDefinition:
         with self.database.connect() as connection:

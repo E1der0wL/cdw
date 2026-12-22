@@ -5,12 +5,17 @@ from __future__ import annotations
 import csv
 import io
 import json
+from itertools import chain
+from importlib.resources import files
+from pathlib import Path
 
 import polars as pl
 
 from cdw.domain.contracts import CdwError, ErrorCode, OutputFormat, Preset
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode
+from cdw.domain.unit_rules import UnitRules
 from cdw.i18n import tr
+from cdw.infrastructure.column_types import convert_columns
 
 
 class OutputParser:
@@ -18,64 +23,112 @@ class OutputParser:
     TEXT_VALUE_COLUMN = "text"
     CSV_LINE_TERMINATOR = "\n"
 
+    def __init__(self, *, readers=None):
+        self._readers = {
+            OutputFormat.JSON: self._json,
+            OutputFormat.NDJSON: self._ndjson,
+            OutputFormat.CSV: self._delimited,
+            OutputFormat.TEXT: self._text,
+        }
+        if readers:
+            self._readers.update(readers)
+
+    @staticmethod
+    def load_rules(preset: Preset) -> UnitRules | None:
+        policy = preset.parsing
+        if not (policy.default_rules or policy.unit_rules_path):
+            return None
+        path = (Path(policy.unit_rules_path) if policy.unit_rules_path
+                else files("cdw").joinpath("assets/units.json"))
+        try:
+            rules = UnitRules.from_json(path.read_text(encoding="utf-8-sig"))
+            for kind in policy.column_types.values():
+                if kind.startswith("unit:") and kind[5:] not in rules.typical:
+                    raise ValueError(tr("units.unknown_category").format(category=kind[5:]))
+            return rules
+        except (OSError, ValueError, RecursionError) as error:
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("units.file_error").format(
+                path=path, error=error)) from error
+
     def parse(self, raw: bytes, preset: Preset) -> pl.DataFrame:
+        return self.parse_with_units(raw, preset, self.load_rules(preset))[0]
+
+    def parse_with_units(self, raw: bytes | str, preset: Preset, rules: UnitRules | None):
         if not raw.strip():
             raise CdwError(ErrorCode.EMPTY_OUTPUT)
         try:
-            text = raw.decode(preset.encoding).removeprefix("\ufeff")
-            match preset.output_format:
-                case OutputFormat.JSON:
-                    records = json.loads(text)
-                    if isinstance(records, dict):
-                        records = [records]
-                    if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
-                        raise ValueError(tr("infrastructure.parsers.json_shape_message"))
-                    frame = pl.DataFrame(records, infer_schema_length=None)
-                case OutputFormat.NDJSON:
-                    records = [json.loads(line) for line in text.splitlines() if line.strip()]
-                    if any(not isinstance(row, dict) for row in records):
-                        raise ValueError(tr("infrastructure.parsers.ndjson_shape_message"))
-                    frame = pl.DataFrame(records, infer_schema_length=None)
-                case OutputFormat.CSV:
-                    frame = self._delimited(text, preset)
-                case OutputFormat.TEXT:
-                    lines = text.splitlines()
-                    frame = pl.DataFrame({self.TEXT_LINE_COLUMN: range(1, len(lines) + 1), self.TEXT_VALUE_COLUMN: lines})
-                case _:
-                    raise ValueError(tr("infrastructure.parsers.unsupported_format_message"))
+            text = (raw if isinstance(raw, str) else raw.decode(preset.encoding)).removeprefix("\ufeff")
+            reader = self._readers.get(preset.output_format)
+            if reader is None:
+                raise ValueError(tr("infrastructure.parsers.unsupported_format_message"))
+            frame = reader(text, preset)
+            if frame.height == 0 or frame.width == 0:
+                raise CdwError(ErrorCode.EMPTY_OUTPUT)
+            if preset.output_format is OutputFormat.CSV and rules is not None:
+                return convert_columns(frame, rules, preset.parsing)
+            return frame, ()
         except (ValueError, UnicodeError, pl.exceptions.PolarsError, StopIteration, csv.Error) as exc:
             raise CdwError(ErrorCode.PARSE_FAILED, str(exc)) from exc
-        if frame.height == 0 or frame.width == 0:
-            raise CdwError(ErrorCode.EMPTY_OUTPUT)
-        return frame
+
+    @staticmethod
+    def _records(records):
+        if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
+            raise ValueError(tr("infrastructure.parsers.json_shape_message"))
+        return pl.DataFrame(records, infer_schema_length=None)
+
+    def _json(self, text, preset):
+        records = json.loads(text)
+        return self._records([records] if isinstance(records, dict) else records)
+
+    def _ndjson(self, text, preset):
+        return self._records([json.loads(line) for line in text.splitlines() if line.strip()])
+
+    def _text(self, text, preset):
+        lines = text.splitlines()
+        return pl.DataFrame({self.TEXT_LINE_COLUMN: range(1, len(lines) + 1), self.TEXT_VALUE_COLUMN: lines})
+
+    @staticmethod
+    def _rows(text, preset):
+        if preset.parsing.delimiter_mode is DelimiterMode.WHITESPACE:
+            for number, line in enumerate(io.StringIO(text, newline=None), 1):
+                if row := line.split():
+                    yield number, row
+        else:
+            reader = csv.reader(io.StringIO(text, newline=""), delimiter=preset.csv_delimiter, strict=True)
+            for row in reader:
+                if row:
+                    yield reader.line_num, row
+
+    @staticmethod
+    def _validated_rows(rows, width):
+        for number, row in rows:
+            if len(row) != width:
+                raise ValueError(tr("collection.parse.ragged_row").format(
+                    line=number, expected=width, actual=len(row)))
+            yield row
 
     def _delimited(self, text: str, preset: Preset) -> pl.DataFrame:
         policy = preset.parsing
-        if policy.delimiter_mode is DelimiterMode.WHITESPACE:
-            numbered = [(number, line.split()) for number, line in enumerate(text.splitlines(), 1) if line.strip()]
-        else:
-            reader = csv.reader(io.StringIO(text), delimiter=preset.csv_delimiter, strict=True)
-            numbered = [(reader.line_num, row) for row in reader if row]
-        if not numbered:
-            raise CdwError(ErrorCode.EMPTY_OUTPUT)
-        header = numbered.pop(0)[1] if policy.has_header else None
-        if not numbered:
+        rows = self._rows(text, preset)
+        header = next(rows, (None, None))[1] if policy.has_header else None
+        first = next(rows, None)
+        if first is None:
             raise CdwError(ErrorCode.EMPTY_OUTPUT)
         width = (policy.column_count if policy.column_mode is ColumnCountMode.FIXED
-                 else len(header) if header is not None else len(numbered[0][1]))
+                 else len(header) if header is not None else len(first[1]))
         if header is not None and len(header) != width:
             raise ValueError(tr("collection.parse.header_count").format(expected=width, actual=len(header)))
-        for line_number, row in numbered:
-            if len(row) != width:
-                raise ValueError(tr("collection.parse.ragged_row").format(
-                    line=line_number, expected=width, actual=len(row)))
         names = policy.resolve_column_names(width, header)
-        # Re-encode already validated fields so Polars owns type inference rather
-        # than duplicating CSV and numeric conversion rules in the application.
+        validated = self._validated_rows(chain((first,), rows), width)
+        if not policy.infer_types:
+            # Preserve legacy CSV nulls: a quoted single empty field is a string.
+            data = [row if width == 1 or "" not in row else [value or None for value in row]
+                    for row in validated]
+            return pl.DataFrame(data, schema=dict.fromkeys(names, pl.String), orient="row")
+        # Only legacy automatic inference needs Polars' CSV reader.
         normalized = io.StringIO()
         writer = csv.writer(normalized, lineterminator=self.CSV_LINE_TERMINATOR)
-        writer.writerows(row for _, row in numbered)
+        writer.writerows(validated)
         normalized.seek(0)
         return pl.read_csv(normalized, has_header=False, new_columns=list(names),
-                           infer_schema=policy.infer_types, infer_schema_length=None,
-                           try_parse_dates=False, truncate_ragged_lines=False)
+                           infer_schema_length=None, try_parse_dates=False, truncate_ragged_lines=False)

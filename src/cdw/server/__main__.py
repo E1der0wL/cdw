@@ -127,7 +127,12 @@ class LocalServer:
                 else:
                     result = self.runtime.dispatch(request["method"], request.get("arguments", ()),
                                                    request.get("keywords", {}), request["session"])
-                self.codec.send(connection, {"ok": True, "result": result})
+                try:
+                    self.codec.send(connection, {"ok": True, "result": result})
+                except Exception:
+                    if request["method"] == "job" and result.finished:
+                        self.runtime.delivery_failed(result, request["session"])
+                    raise
                 if request["method"] == "stop":
                     self.stop_requested.set()
             except Exception as error:

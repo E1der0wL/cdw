@@ -6,9 +6,11 @@ import json
 import sqlite3
 from cdw.infrastructure.metadata_database import MetadataDatabase
 
-from cdw.domain.contracts import CdwError, ErrorCode, Preset, RunRecord, RunState
+from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY, SOURCE_SCHEMA, Preset, RunRecord, RunState, StorageMode, StorageTarget
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.appearance import AppearanceSettings
+from cdw.domain.workspace import WorkspaceSource
+
 
 class MetadataRepository:
 
@@ -21,15 +23,21 @@ class MetadataRepository:
     table_name=excluded.table_name, definition=excluded.definition"""
     PRESET_LIST_SQL = "SELECT definition FROM presets ORDER BY name COLLATE NOCASE"
     PRESET_GET_SQL = "SELECT definition FROM presets WHERE id=?"
+    SOURCES_SQL = "SELECT id, storage_key, table_name, NULL FROM presets ORDER BY name COLLATE NOCASE"
+    CATALOG_SQL = """SELECT p.id, p.storage_key, p.table_name, (
+        SELECT finished_at FROM runs WHERE preset_id=p.id AND state=?
+        ORDER BY started_at DESC, rowid ASC LIMIT 1
+    ) FROM presets AS p ORDER BY p.name COLLATE NOCASE"""
     INSERT_RUN_SQL = """INSERT INTO runs
     (id,preset_id,preset_name,state,started_at,storage_key,table_name,preset_snapshot)
     VALUES (?,?,?,?,?,?,?,?)"""
     UPDATE_STAGE_SQL = "UPDATE runs SET state=? WHERE id=?"
     FINISH_RUN_SQL = """UPDATE runs SET state=?,finished_at=?,row_count=?,elapsed_seconds=?,
     error_code=?,details=?,stderr=? WHERE id=?"""
-    HISTORY_SQL = "SELECT * FROM runs ORDER BY started_at DESC LIMIT ?"
-    PENDING_SQL = "SELECT * FROM runs WHERE state IN (?, ?, ?)"
-    LAST_SUCCESS_SQL = "SELECT * FROM runs WHERE preset_id=? AND state=? ORDER BY started_at DESC LIMIT 1"
+    RUN_FIELDS = "id,preset_id,preset_name,state,started_at,finished_at,row_count,elapsed_seconds,error_code,details,stderr,storage_key,table_name"
+    HISTORY_SQL = f"SELECT {RUN_FIELDS} FROM runs ORDER BY started_at DESC LIMIT ?"
+    PENDING_SQL = f"SELECT {RUN_FIELDS} FROM runs WHERE state IN (?, ?, ?)"
+    LAST_SUCCESS_SQL = f"SELECT {RUN_FIELDS} FROM runs WHERE preset_id=? AND state=? ORDER BY started_at DESC LIMIT 1"
 
     def __init__(self, database: MetadataDatabase):
         self.database = database
@@ -62,6 +70,38 @@ class MetadataRepository:
         with self.database.connect() as connection:
             return [preset_from_dict(json.loads(row[0])) for row in connection.execute(MetadataRepository.PRESET_LIST_SQL)]
 
+    def preset_choices(self):
+        with self.database.connect() as connection:
+            rows = connection.execute("SELECT id,name,storage_key,table_name FROM presets ORDER BY name COLLATE NOCASE")
+            return [(identifier, name, StorageMode.MEMORY if key == MEMORY_STORAGE_KEY else StorageMode.FILE,
+                     f"{SOURCE_SCHEMA}.{table}") for identifier, name, key, table in rows]
+
+    def home_summary(self, limit):
+        with self.database.connect() as connection:
+            count = connection.execute("SELECT count(*) FROM presets").fetchone()[0]
+            rows = connection.execute("""SELECT id,preset_name,state,started_at,row_count,elapsed_seconds,
+                substr(details,1,512) AS details FROM runs ORDER BY started_at DESC LIMIT ?""", (limit,))
+            return count, [dict(row) for row in rows]
+
+    def run_details(self, run_id):
+        with self.database.connect() as connection:
+            row = connection.execute(f"SELECT {self.RUN_FIELDS} FROM runs WHERE id=?", (run_id,)).fetchone()
+        if row is None:
+            raise CdwError(ErrorCode.NOT_FOUND, run_id)
+        return self._run(row)
+
+    def workspace_sources(self, *, include_updates=False) -> list[WorkspaceSource]:
+        sql, parameters = ((self.CATALOG_SQL, (RunState.SUCCEEDED.value,)) if include_updates
+                           else (self.SOURCES_SQL, ()))
+        targets = {MEMORY_STORAGE_KEY: StorageTarget(StorageMode.MEMORY, None)}
+        sources = []
+        with self.database.connect() as connection:
+            for preset_id, key, table_name, updated_at in connection.execute(sql, parameters):
+                if key not in targets:
+                    targets[key] = StorageTarget(StorageMode.FILE, key)
+                sources.append(WorkspaceSource(preset_id, targets[key], table_name, updated_at))
+        return sources
+
     def get_preset(self, preset_id: str) -> Preset:
         with self.database.connect() as connection:
             row = connection.execute(MetadataRepository.PRESET_GET_SQL, (preset_id,)).fetchone()
@@ -93,6 +133,11 @@ class MetadataRepository:
         with self.database.connect() as connection:
             return [self._run(row) for row in connection.execute(MetadataRepository.HISTORY_SQL, (limit,))]
 
+    def defer_recovery(self, run_id: str, details: str) -> None:
+        with self.database.connect() as connection:
+            connection.execute("UPDATE runs SET error_code=?,details=? WHERE id=? AND state=?",
+                               (ErrorCode.STORAGE_FAILED.value, details, run_id, RunState.SAVING.value))
+
     def pending_runs(self) -> list[RunRecord]:
         with self.database.connect() as connection:
             return [self._run(row) for row in connection.execute(MetadataRepository.PENDING_SQL, (
@@ -107,6 +152,5 @@ class MetadataRepository:
     @staticmethod
     def _run(row: sqlite3.Row) -> RunRecord:
         fields = dict(row)
-        fields.pop("preset_snapshot")
         fields["state"] = RunState(fields["state"])
         return RunRecord(**fields)

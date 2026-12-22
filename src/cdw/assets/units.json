@@ -1,0 +1,143 @@
+{
+  "min_match_ratio": 0.9,
+  "null_values": ["N/A", "NULL", "None", "null"],
+  "zero_values": ["-"],
+  "data": {
+    "priority": 30,
+    "units": [
+      {"units": ["kb", "k"], "ignorecase": true, "typical": true, "factor": 1},
+      {"units": ["Kilobyte", "Kbyte"], "ignorecase": false, "typical": false, "factor": 1},
+      {"units": ["mb", "m"], "ignorecase": true, "factor": 1000},
+      {"units": ["gb", "g"], "ignorecase": true, "factor": 1000000},
+      {"units": ["B", "byte", "bytes"], "factor": 0.001},
+      {"units": ["tb", "t"], "factor": 1000000000.0, "ignorecase": true},
+      {"units": ["pb"], "factor": 1000000000000.0, "ignorecase": true},
+      {"units": ["KiB"], "factor": 1.024, "ignorecase": true},
+      {"units": ["MiB"], "factor": 1048.576, "ignorecase": true},
+      {"units": ["GiB"], "factor": 1073741.824, "ignorecase": true},
+      {"units": ["TiB"], "factor": 1099511627.776, "ignorecase": true}
+    ]
+  },
+  "time": {
+    "priority": 20,
+    "units": [
+      {"units": ["s", "sec", "초"], "typical": true, "factor": 1},
+      {"units": ["ms"], "factor": 0.001},
+      {"units": ["m", "min", "분"], "factor": 60},
+      {"units": ["h", "hr", "시간"], "factor": 3600},
+      {"units": ["ns"], "factor": 1e-09},
+      {"units": ["us", "µs", "μs"], "factor": 1e-06},
+      {"units": ["d", "day", "일"], "factor": 86400}
+    ]
+  },
+  "distance": {
+    "priority": 10,
+    "units": [
+      {"units": ["m", "미터"], "typical": true, "factor": 1},
+      {"units": ["km"], "factor": 1000},
+      {"units": ["cm"], "factor": 0.01},
+      {"units": ["mm"], "factor": 0.001},
+      {"units": ["ft"], "factor": 0.3048},
+      {"units": ["in"], "factor": 0.0254},
+      {"units": ["mi"], "factor": 1609.344}
+    ]
+  },
+  "percentage": {
+    "priority": 10,
+    "units": [
+      {"units": ["%", "percent", "퍼센트"], "factor": 1, "ignorecase": true, "typical": true},
+      {"units": ["‰"], "factor": 0.1}
+    ]
+  },
+  "rate": {
+    "priority": 10,
+    "units": [
+      {"units": ["MB/s", "MBps"], "factor": 1, "typical": true},
+      {"units": ["kB/s", "KB/s", "KBps"], "factor": 0.001},
+      {"units": ["GB/s", "GBps"], "factor": 1000.0},
+      {"units": ["B/s"], "factor": 1e-06},
+      {"units": ["Mbps", "Mbit/s"], "factor": 0.125},
+      {"units": ["Gbps", "Gbit/s"], "factor": 125},
+      {"units": ["kbps", "Kbps", "kbit/s"], "factor": 0.000125}
+    ]
+  },
+  "frequency": {
+    "priority": 10,
+    "units": [
+      {"units": ["Hz"], "factor": 1, "ignorecase": true, "typical": true},
+      {"units": ["kHz"], "factor": 1000.0, "ignorecase": true},
+      {"units": ["MHz"], "factor": 1000000.0, "ignorecase": true},
+      {"units": ["GHz"], "factor": 1000000000.0, "ignorecase": true}
+    ]
+  },
+  "mass": {
+    "priority": 10,
+    "units": [
+      {"units": ["kg", "킬로그램"], "factor": 1, "typical": true},
+      {"units": ["g", "그램"], "factor": 0.001},
+      {"units": ["mg"], "factor": 1e-06},
+      {"units": ["t", "톤"], "factor": 1000.0},
+      {"units": ["lb", "lbs"], "factor": 0.45359237}
+    ]
+  },
+  "volume": {
+    "priority": 10,
+    "units": [
+      {"units": ["L", "리터"], "factor": 1, "ignorecase": true, "typical": true},
+      {"units": ["mL", "cm³"], "factor": 0.001, "ignorecase": true},
+      {"units": ["m³", "m3"], "factor": 1000.0}
+    ]
+  },
+  "speed": {
+    "priority": 10,
+    "units": [
+      {"units": ["m/s"], "factor": 1, "typical": true},
+      {"units": ["km/h", "kph"], "factor": 0.2777777777777778},
+      {"units": ["mph"], "factor": 0.44704}
+    ]
+  },
+  "power": {
+    "priority": 10,
+    "units": [
+      {"units": ["W"], "factor": 1, "typical": true},
+      {"units": ["kW"], "factor": 1000.0},
+      {"units": ["MW"], "factor": 1000000.0},
+      {"units": ["mW"], "factor": 0.001}
+    ]
+  },
+  "energy": {
+    "priority": 10,
+    "units": [
+      {"units": ["Wh"], "factor": 1, "typical": true},
+      {"units": ["kWh"], "factor": 1000.0},
+      {"units": ["MWh"], "factor": 1000000.0},
+      {"units": ["J"], "factor": 0.0002777777777777778}
+    ]
+  },
+  "voltage": {
+    "priority": 10,
+    "units": [
+      {"units": ["V"], "factor": 1, "typical": true},
+      {"units": ["mV"], "factor": 0.001},
+      {"units": ["kV"], "factor": 1000.0}
+    ]
+  },
+  "current": {
+    "priority": 10,
+    "units": [
+      {"units": ["A"], "factor": 1, "typical": true},
+      {"units": ["mA"], "factor": 0.001},
+      {"units": ["µA", "uA"], "factor": 1e-06}
+    ]
+  },
+  "pressure": {
+    "priority": 10,
+    "units": [
+      {"units": ["Pa"], "factor": 1, "typical": true},
+      {"units": ["kPa"], "factor": 1000},
+      {"units": ["hPa", "mbar"], "factor": 100},
+      {"units": ["bar"], "factor": 100000.0},
+      {"units": ["MPa"], "factor": 1000000.0}
+    ]
+  }
+}

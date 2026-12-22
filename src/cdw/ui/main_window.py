@@ -36,7 +36,7 @@ class MainWindow(CdwMainWindow):
         super().__init__(theme=ThemeManager.for_service(service))
         self.service = service
         self.task_service = service.tasks
-        self.controller = Controller(service, self.task_service)
+        self.controller = Controller(service, self.task_service, run_result_task=service.run_result_task)
         self._closing = False
         self._closed = False
         self._current_page = None
@@ -100,7 +100,7 @@ class MainWindow(CdwMainWindow):
         self.setCentralWidget(root)
         self.log_dialog = LogDialog(self, theme=self.theme)
         self.log_bar = CdwLogBar(MainWindow.TEXT["ready"], self, theme=self.theme)
-        self.log_bar.setToolTip(MainWindow.TEXT["log_hint"])
+        self.log_bar.setAccessibleDescription(MainWindow.TEXT["log_hint"])
         self.log_bar.setAccessibleName(MainWindow.TEXT["log_hint"])
         self.log_bar.activated.connect(self.log_dialog.reveal)
         self.setStatusBar(self.log_bar)
@@ -144,7 +144,7 @@ class MainWindow(CdwMainWindow):
     def log(self, message):
         first_line = message.splitlines()[0] if message else ""
         self.log_bar.message_label.setText(first_line)
-        self.log_bar.message_label.setToolTip(message)
+        self.log_bar.message_label.setAccessibleDescription(message)
         self.log_dialog.log_view.appendPlainText(f"[{datetime.now().strftime(self.STATUS_TIME_FORMAT)}] {message}")
 
     def append_log_details(self, message):

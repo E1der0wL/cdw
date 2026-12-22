@@ -14,7 +14,7 @@ from cdw.domain.tasks import TaskInputFormat
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, TextRole
 from cdw.ui.task_dialog import TaskDialog
-from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwTableWidget
+from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwListTable
 
 
 class TasksPage(BasePage):
@@ -28,7 +28,6 @@ class TasksPage(BasePage):
     TEXT = {
         "title": tr('pages.tasks.title'), "subtitle": tr('tasks.page.subtitle'),
         "section": tr('ui.pages.tasks.text.section'), "new": tr('ui.pages.tasks.text.new'), "edit": tr('common.edit'), "delete": tr('common.delete'), "refresh": tr('ui.pages.tasks.text.refresh'),
-        "help": tr('tasks.page.help'),
         "empty": tr('tasks.page.empty'),
         "count": tr('ui.pages.tasks.text.count'), "seconds": tr('ui.pages.tasks.text.seconds'), "delete_title": tr('ui.pages.tasks.text.delete_title'),
         "delete_question": tr('ui.pages.tasks.text.delete_question'), "error": tr('ui.pages.tasks.text.error'),
@@ -57,22 +56,15 @@ class TasksPage(BasePage):
         self.refresh_button = CdwButton(TasksPage.TEXT["refresh"], icon=IconName.REFRESH, theme=self.theme)
         self.run_button = CdwButton(self.TEXT["run"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY, theme=self.theme)
         self.run_button.setObjectName("run_task_without_input")
-        self.run_button.setToolTip(self.TEXT["run_hint"])
+        self.run_button.setAccessibleDescription(self.TEXT["run_hint"])
         for button in (self.new_button, self.edit_button, self.delete_button, self.refresh_button, self.run_button):
             section.header.addWidget(button)
-        self.table = CdwTableWidget(0, len(TasksPage.HEADERS), theme=self.theme)
+        self.table = CdwListTable(TasksPage.HEADERS, theme=self.theme)
         self.table.setObjectName("tasks_table")
-        self.table.setHorizontalHeaderLabels(TasksPage.HEADERS)
-        self.table.setSelectionBehavior(CdwTableWidget.SelectRows)
-        self.table.setSelectionMode(CdwTableWidget.SingleSelection)
-        self.table.verticalHeader().setVisible(False)
         section.content.addWidget(self.table, 1)
         self.status_label = CdwLabel(role=TextRole.MUTED, theme=self.theme)
         self.status_label.setWordWrap(True)
         section.content.addWidget(self.status_label)
-        hint = CdwLabel(TasksPage.TEXT["help"], role=TextRole.MUTED, theme=self.theme)
-        hint.setWordWrap(True)
-        section.content.addWidget(hint)
         self.content.addWidget(section, 1)
         self.new_button.clicked.connect(self.create_task)
         self.edit_button.clicked.connect(self.edit_task)
@@ -119,11 +111,10 @@ class TasksPage(BasePage):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(TasksPage.TASK_ID_ROLE, task.id)
-                item.setToolTip(value)
                 self.table.setItem(row, column, item)
             if task.id == selected_id:
                 self.table.selectRow(row)
-        self.table.resizeColumnsToContents()
+        self.table.fit_columns()
         self.status_label.setText(TasksPage.TEXT["count"].format(count=len(self._tasks)) if self._tasks else TasksPage.TEXT["empty"])
         self._selection_changed()
 

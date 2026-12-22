@@ -36,7 +36,6 @@ class TaskDialog(CdwDialog):
         "input_mode": tr("tasks.dialog.input_mode"), "delimiter": tr("ui.preset_dialog.labels.delimiter"),
         "timeout": tr("ui.preset_dialog.labels.timeout"), "output_limit": tr("ui.preset_dialog.labels.output"),
         "placeholder_help": tr("tasks.dialog.input_placeholder_help"),
-        "environment_help": tr("tasks.dialog.environment_help"),
         "save": tr("ui.preset_dialog.labels.save"), "update": tr("ui.preset_dialog.labels.update"),
         "cancel": tr("common.cancel"), "error": tr("ui.task_dialog.text.error"),
     }
@@ -65,9 +64,6 @@ class TaskDialog(CdwDialog):
         environment_layout = CdwVBoxLayout(environment_page, role=LayoutRole.SECTION, theme=self.theme)
         self.environment_editor = EnvironmentEditor(theme=self.theme)
         environment_layout.addWidget(self.environment_editor, 1)
-        environment_help = CdwLabel(self.TEXT["environment_help"], role=TextRole.MUTED, theme=self.theme)
-        environment_help.setWordWrap(True)
-        environment_layout.addWidget(environment_help)
         self._add_tab(environment_page, self.TEXT["environment_tab"])
 
         input_page = CdwWidget(theme=self.theme)
@@ -87,9 +83,7 @@ class TaskDialog(CdwDialog):
         for key, field in (("input_mode", self.format_combo), ("delimiter", self.delimiter_edit),
                            ("timeout", self.timeout_edit), ("output_limit", self.output_edit)):
             inputs.addRow(self.TEXT[key], field)
-        self.input_hint = CdwLabel(role=TextRole.MUTED, theme=self.theme)
-        self.input_hint.setWordWrap(True)
-        inputs.addRow(self.input_hint)
+        self.input_mode_label = inputs.labelForField(self.format_combo)
         self.placeholder_hint = CdwLabel(self.TEXT["placeholder_help"], role=TextRole.MUTED, theme=self.theme)
         self.placeholder_hint.setWordWrap(True)
         inputs.addRow(self.placeholder_hint)
@@ -129,7 +123,7 @@ class TaskDialog(CdwDialog):
     def _format_changed(self):
         selected = TaskInputFormat(self.format_combo.currentData())
         self.delimiter_edit.setEnabled(selected is TaskInputFormat.CSV)
-        self.input_hint.setText(self.INPUT_HELP[selected])
+        self.input_mode_label.setAccessibleDescription(self.INPUT_HELP[selected])
         self.placeholder_hint.setVisible(selected is not TaskInputFormat.NONE)
 
     def _save(self):

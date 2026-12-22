@@ -5,23 +5,23 @@ from __future__ import annotations
 from cdw.i18n import tr
 
 from dataclasses import replace
-from datetime import date, datetime
 
 from qtpy.QtCore import QPoint, QRect, QSortFilterProxyModel, Qt, Signal
 from qtpy.QtGui import QFontMetrics
-from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader, QTreeWidgetItem
+from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader
 
 from cdw.domain.contracts import QueryResult
 from cdw.domain.filtering import (
     ColumnFilter, ColumnKind, FilterOperator, OPERAND_FREE_OPERATORS,
-    compile_filter, distinct_values, is_unordered, operators_for, sort_key, typed_value,
+    compile_filter, distinct_values, operators_for, sort_key, typed_value,
 )
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
+from cdw.ui.filter_values import GroupedValues, VirtualValues
 from cdw.ui.models import ResultTableModel
 from cdw.ui.widgets import (
     CdwButton, CdwComboBox, CdwDialog, CdwFormLayout, CdwHBoxLayout,
-    CdwLabel, CdwLineEdit, CdwScrollArea, CdwTableView, CdwTreeWidget,
+    CdwLabel, CdwLineEdit, CdwScrollArea, CdwTableView,
     CdwVBoxLayout, CdwWidget, StyledWidgetMixin,
 )
 
@@ -48,6 +48,8 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
         self._filters: dict[int, ColumnFilter] = {}
         self._predicates = {}
         self._choices = {}
+        self._sort_keys = ()
+        self._sort_column = -1
         self._sort_order = Qt.AscendingOrder
         self.setDynamicSortFilter(False)
         self.setSourceModel(source)
@@ -89,22 +91,32 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
         return result is not None and all(predicate(result.rows[source_row][column]) for column, predicate in self._predicates.items())
 
     def lessThan(self, left, right):
-        first = self.result.rows[left.row()][left.column()]
-        second = self.result.rows[right.row()][right.column()]
-        first_unordered, second_unordered = is_unordered(first), is_unordered(second)
-        if first_unordered != second_unordered:
-            # Qt reverses comparisons for descending sort; keep NULL/NaN last in both directions.
-            return first_unordered if self._sort_order == Qt.DescendingOrder else second_unordered
-        first_key = sort_key(first, self.kind(left.column()))
-        second_key = sort_key(second, self.kind(right.column()))
+        first_key, second_key = self._sort_keys[left.row()], self._sort_keys[right.row()]
+        if first_key[0] != second_key[0]:
+            # Qt reverses comparisons for descending sort. NULL/NaN stay last.
+            return first_key[0] > second_key[0] if self._sort_order == Qt.DescendingOrder else first_key < second_key
         if first_key == second_key:
             return left.row() > right.row() if self._sort_order == Qt.DescendingOrder else left.row() < right.row()
         return first_key < second_key
 
     def sort(self, column, order=Qt.AscendingOrder):
+        # Rows in a result snapshot are immutable. Cache only the active column.
+        if column != self._sort_column:
+            if 0 <= column < self.sourceModel().columnCount():
+                kind = self.kind(column)
+                self._sort_keys = tuple(sort_key(row[column], kind) for row in self.result.rows)
+            else:
+                self._sort_keys = ()
+            self._sort_column = column
         self._sort_order = order
         super().sort(column, order)
         self.changed.emit()
+
+    def selection(self) -> tuple[int, ...] | None:
+        # None requests the original order. An empty tuple means zero matching rows.
+        if not self._filters and self._sort_column == -1:
+            return None
+        return self.row_indices()
 
     def row_indices(self) -> tuple[int, ...]:
         return tuple(self.mapToSource(self.index(row, 0)).row() for row in range(self.rowCount()))
@@ -134,7 +146,7 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         self.setSectionsClickable(True)
         self.setMouseTracking(True)
         self.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.setToolTip(TEXT["tip"])
+        self.setAccessibleDescription(TEXT["tip"])
         self._bind_theme(theme)
         proxy.changed.connect(self.viewport().update)
 
@@ -254,6 +266,7 @@ class CdwResultTableView(CdwTableView):
 class ColumnFilterPopup(CdwDialog):
     """Edits a pending filter; only Apply changes the result table."""
 
+    TREE_VALUE_LIMIT = 256
     OPERATOR_LABELS = {
         FilterOperator.ANY: tr('ui.result_table.operator_labels'), FilterOperator.EQUAL: tr('ui.result_table.operator_labels_2'), FilterOperator.NOT_EQUAL: tr('ui.result_table.operator_labels_3'),
         FilterOperator.GREATER_EQUAL: tr('ui.result_table.operator_labels_4'), FilterOperator.LESS_EQUAL: tr('ui.result_table.operator_labels_5'),
@@ -300,10 +313,6 @@ class ColumnFilterPopup(CdwDialog):
         self.kind = proxy.kind(column)
         self.initial_filter = proxy.filter_for(column)
         self.values = proxy.choices(column)
-        self.value_items = {}
-        self._leaves = []
-        self._all_keys = frozenset(value.key for value in self.values)
-        self._initial_keys = self._all_keys if self.initial_filter.selected_keys is None else self.initial_filter.selected_keys
         self.setWindowTitle(TEXT["title"].format(name=proxy.result.columns[column], kind=ColumnFilterPopup.KIND_LABELS[self.kind]))
         outer = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
         heading = CdwLabel(self.windowTitle(), role=TextRole.SECTION_HEADING, theme=self.theme)
@@ -311,6 +320,7 @@ class ColumnFilterPopup(CdwDialog):
         outer.addWidget(heading)
         self.type_label = CdwLabel(TEXT["type"].format(type=proxy.result.types[column]),
                                    role=TextRole.MUTED, theme=self.theme)
+        self.type_label.setAccessibleDescription(self.KIND_HELP[self.kind])
         outer.addWidget(self.type_label)
         order = CdwHBoxLayout(theme=self.theme)
         self.ascending_button = CdwButton(TEXT["ascending"], theme=self.theme)
@@ -328,9 +338,6 @@ class ColumnFilterPopup(CdwDialog):
         content = CdwVBoxLayout(body, role=LayoutRole.CONTENT, theme=self.theme)
         self.scroll.setWidget(body)
         outer.addWidget(self.scroll, 1)
-        self.condition_help = CdwLabel(ColumnFilterPopup.KIND_HELP[self.kind], role=TextRole.MUTED, theme=self.theme)
-        self.condition_help.setWordWrap(True)
-        content.addWidget(self.condition_help)
         self.form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
         self.operator_combo = CdwComboBox(theme=self.theme)
         for operator in operators_for(self.kind):
@@ -356,17 +363,19 @@ class ColumnFilterPopup(CdwDialog):
         selection.addWidget(self.select_button)
         selection.addWidget(self.deselect_button)
         content.addLayout(selection)
-        self.values_tree = CdwTreeWidget(theme=self.theme)
-        self.values_tree.setHeaderHidden(True)
-        self.values_tree.setUniformRowHeights(True)
-        self.values_tree.setSelectionMode(CdwTreeWidget.NoSelection)
+        selected = self.initial_filter.selected_keys
+        if len(self.values) > self.TREE_VALUE_LIMIT and self.kind not in (ColumnKind.DATE, ColumnKind.DATETIME):
+            self.values_tree = VirtualValues(self.values, selected, TEXT, self.theme)
+        else:
+            self.values_tree = GroupedValues(self.values, self.kind, selected, TEXT, self.theme)
+            self.value_items = self.values_tree.value_items
+            self.all_item = self.values_tree.all_item
         self.values_tree.setMinimumHeight(self.theme.current.metric("filter_values_height"))
         content.addWidget(self.values_tree, 1)
         self.error_label = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.error_label.setWordWrap(True)
         self.error_label.hide()
         content.addWidget(self.error_label)
-        self._build_values()
         actions = CdwHBoxLayout(theme=self.theme)
         self.reset_button = CdwButton(TEXT["reset"], icon=IconName.RESET, theme=self.theme)
         self.cancel_button = CdwButton(TEXT["cancel"], theme=self.theme)
@@ -383,9 +392,9 @@ class ColumnFilterPopup(CdwDialog):
         self.cancel_button.clicked.connect(self.reject)
         self.apply_button.clicked.connect(self.apply)
         self.reset_button.clicked.connect(self._clear)
-        self.select_button.clicked.connect(lambda: self._select_visible(True))
-        self.deselect_button.clicked.connect(lambda: self._select_visible(False))
-        self.search_edit.textChanged.connect(self._search)
+        self.select_button.clicked.connect(lambda: self.values_tree.select_visible(True))
+        self.deselect_button.clicked.connect(lambda: self.values_tree.select_visible(False))
+        self.search_edit.textChanged.connect(self.values_tree.search)
         self.operator_combo.currentIndexChanged.connect(self._condition_changed)
         self.lower_edit.setText(self.initial_filter.first)
         self.upper_edit.setText(self.initial_filter.second)
@@ -395,49 +404,6 @@ class ColumnFilterPopup(CdwDialog):
         self.operator_combo.setCurrentIndex(self.operator_combo.findData(self.initial_filter.operator.value))
         self._condition_changed()
         self.resize(self.theme.current.metric("filter_popup_width"), self.theme.current.metric("filter_popup_height"))
-
-    def _branch(self, parent, text):
-        item = QTreeWidgetItem(parent, [text])
-        item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
-        item.setCheckState(0, Qt.Unchecked)
-        return item
-
-    def _leaf(self, parent, text, values, search):
-        keys = frozenset(value.key for value in values)
-        item = QTreeWidgetItem(parent, [text])
-        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-        selected = keys & self._initial_keys
-        item.setCheckState(0, Qt.Checked if selected == keys else Qt.PartiallyChecked if selected else Qt.Unchecked)
-        self._leaves.append((item, keys, search.casefold()))
-        for key in keys:
-            self.value_items[key] = item
-        return item
-
-    def _build_values(self):
-        self.all_item = self._branch(self.values_tree, TEXT["all"])
-        years, months, days = {}, {}, {}
-        for value in self.values:
-            if self.kind in (ColumnKind.DATE, ColumnKind.DATETIME) and isinstance(value.value, date):
-                day = value.value.date() if isinstance(value.value, datetime) else value.value
-                days.setdefault(day, []).append(value)
-            else:
-                self._leaf(self.all_item, value.label, [value], value.label)
-        for day, values in sorted(days.items()):
-            if day.year not in years:
-                years[day.year] = self._branch(self.all_item, TEXT["year"].format(year=day.year))
-            month_key = (day.year, day.month)
-            if month_key not in months:
-                months[month_key] = self._branch(years[day.year], TEXT["month"].format(month=day.month))
-            search = " ".join([str(day.year), TEXT["month"].format(month=day.month), *(value.label for value in values)])
-            self._leaf(months[month_key], TEXT["day"].format(day=day.day), values, search)
-        self.all_item.setExpanded(True)
-        for year in years.values():
-            year.setExpanded(True)
-        for month in months.values():
-            month.setExpanded(True)
-        if not self.values:
-            self.all_item.setText(0, TEXT["empty"])
-            self.all_item.setDisabled(True)
 
     def _condition_changed(self, *_):
         operator = FilterOperator(self.operator_combo.currentData())
@@ -454,33 +420,8 @@ class ColumnFilterPopup(CdwDialog):
         self.lower_edit.setPlaceholderText(placeholder)
         self.upper_edit.setPlaceholderText(placeholder)
 
-    def _search(self, text):
-        needle = text.casefold()
-        for item, _, search in self._leaves:
-            item.setHidden(bool(needle and needle not in search))
-
-        def update_branch(item):
-            if not item.childCount():
-                return not item.isHidden()
-            visible = any([update_branch(item.child(index)) for index in range(item.childCount())])
-            item.setHidden(not visible)
-            return visible
-
-        update_branch(self.all_item)
-
-    def _select_visible(self, selected):
-        for item, _, _ in self._leaves:
-            if not item.isHidden():
-                item.setCheckState(0, Qt.Checked if selected else Qt.Unchecked)
-
     def selected_keys(self):
-        keys = set()
-        for item, values, _ in self._leaves:
-            if item.checkState(0) == Qt.Checked:
-                keys.update(values)
-            elif item.checkState(0) == Qt.PartiallyChecked:
-                keys.update(values & self._initial_keys)
-        return None if keys == self._all_keys else frozenset(keys)
+        return self.values_tree.selected_keys()
 
     def apply(self):
         first = self.boolean_combo.currentData() if self.kind is ColumnKind.BOOLEAN else self.lower_edit.text()
@@ -524,7 +465,6 @@ class ResultTablePane(CdwWidget):
         self.header = CdwFilterHeader(self.proxy, self.view, theme=self.theme)
         self.view.setHorizontalHeader(self.header)
         self.header.setSectionResizeMode(QHeaderView.Interactive)
-        self.header.setStretchLastSection(True)
         self.header.filterRequested.connect(self.open_filter)
         self.view.filterRequested.connect(self.open_filter)
         self.header.sectionClicked.connect(self._sort_header)
@@ -532,13 +472,15 @@ class ResultTablePane(CdwWidget):
         layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
         layout.addWidget(self.view)
         self.proxy.changed.connect(self.changed)
-        self.view.resizeColumnsToContents()
+        self.view.fit_columns()
 
     def row_indices(self) -> tuple[int, ...]:
         return self.proxy.row_indices()
 
     def current_result(self) -> QueryResult:
-        return replace(self.source_model.result, rows=tuple(self.source_model.result.rows[index] for index in self.row_indices()))
+        indices = self.proxy.selection()
+        result = self.source_model.result
+        return result if indices is None else replace(result, rows=tuple(result.rows[index] for index in indices))
 
     def _sort_header(self, column):
         order = (Qt.DescendingOrder if self.proxy.sortColumn() == column and self.proxy.sortOrder() == Qt.AscendingOrder

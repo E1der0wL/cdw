@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 from cdw.branding import APP_NAME
 from cdw.domain.filtering import ColumnKind
-from cdw.domain.parsing import ParseSpec, validate_csv_delimiter
+from cdw.domain.parsing import ColumnUnit, ParseSpec, validate_csv_delimiter
 
 TABLE_NAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 MEMORY_STORAGE_KEY = ":memory:"
@@ -170,6 +170,12 @@ class CommandSpec:
     mode: CommandMode = CommandMode.DIRECT
     script: str = ""
 
+    @property
+    def argv(self) -> tuple[str, ...]:
+        if self.mode is CommandMode.SHELL:
+            return (self.executable, "-o", "pipefail", "-c", self.script)
+        return (self.executable, *self.arguments)
+
     def __post_init__(self):
         if any(not isinstance(value, str) or "\0" in value for value in (self.executable, self.encoding)):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["strings"])
@@ -244,6 +250,9 @@ class Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["table"])
         if not isinstance(self.parsing, ParseSpec):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("collection.parse.invalid_spec"))
+        if self.output_format is not OutputFormat.CSV and (
+                self.parsing.unit_rules_path or self.parsing.default_rules or self.parsing.column_types):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("units.delimited_only"))
         try:
             validate_csv_delimiter(self.csv_delimiter)
         except ValueError as exc:
@@ -297,6 +306,8 @@ class CollectionPreview:
     total_rows: int
     elapsed_seconds: float
     parse_error: str = ""
+    units: tuple[ColumnUnit, ...] = ()
+    categories: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

@@ -1,19 +1,66 @@
 """Scheduling use cases; the server supplies the timer and execution worker."""
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
+from typing import Protocol
 
-from cdw.domain.schedules import WorkflowRunState
-from cdw.infrastructure.schedule_clock import ScheduleClock
-from cdw.infrastructure.schedule_repository import ScheduleRepository
+from cdw.domain.schedules import (
+    RunRequest, ScheduleDefinition, ScheduleEntry, TriggerSpec, WorkflowDefinition, WorkflowRun, WorkflowRunState,
+)
+from cdw.application.schedule_defaults import default_clock, default_repository
+from cdw.config import DEFAULT_HISTORY_LIMIT
 from cdw.i18n import tr
 
 
-class SchedulingService:
-    DEFAULT_HISTORY_LIMIT = ScheduleRepository.DEFAULT_HISTORY_LIMIT
+class RecurrenceClock(Protocol):
+    def zone(self, name: str) -> tzinfo: ...
+    def local_datetime(self, value: str, zone_name: str) -> datetime: ...
+    def next_after(self, trigger: TriggerSpec, after: datetime, *, inclusive: bool = False) -> datetime | None: ...
+    def latest_due(self, trigger: TriggerSpec, first_due: datetime, now: datetime) -> datetime | None: ...
 
-    def __init__(self, database, *, get_preset, get_task):
-        self._repository = ScheduleRepository(database)
+
+class ScheduleStore(Protocol):
+    def list_workflows(self) -> list[WorkflowDefinition]: ...
+    def get_workflow(self, workflow_id: str) -> WorkflowDefinition: ...
+    def save_workflow(self, workflow: WorkflowDefinition) -> WorkflowDefinition: ...
+    def delete_workflow(self, workflow_id: str) -> None: ...
+    def dashboard(self, limit: int) -> tuple: ...
+    def list_schedules(self) -> list[ScheduleEntry]: ...
+    def get_schedule(self, schedule_id: str) -> ScheduleEntry: ...
+    def save_schedule(self, schedule: ScheduleDefinition, next_run_at: str | None) -> ScheduleEntry: ...
+    def save_bundle(self, workflow: WorkflowDefinition, schedule: ScheduleDefinition,
+                    next_run_at: str | None) -> ScheduleEntry: ...
+    def delete_schedule(self, schedule_id: str, *, delete_unused_workflow: bool = False) -> None: ...
+    def claim_due(self, now: datetime) -> list[RunRequest]: ...
+    def create_manual_run(self, workflow_id: str, now: datetime) -> RunRequest: ...
+    def start_run(self, request: RunRequest, now: datetime) -> WorkflowRun: ...
+    def finish_run(self, run_id, state, *, collection_run_id=None, details="", stdout="", stderr="", now) -> WorkflowRun: ...
+    def recover_interrupted(self, now: datetime) -> int: ...
+    def list_runs(self, limit: int, schedule_id: str | None) -> list[WorkflowRun]: ...
+    def get_run(self, run_id: str) -> WorkflowRun: ...
+
+
+class ScheduleTimes:
+    """Translate between UI wall times and the UTC instants stored by schedules."""
+
+    def __init__(self, clock: RecurrenceClock = default_clock):
+        self._clock = clock
+
+    def to_local(self, instant: datetime, zone_name: str) -> datetime:
+        return instant.astimezone(self._clock.zone(zone_name))
+
+    def to_utc(self, text: str, zone_name: str) -> datetime:
+        return self._clock.local_datetime(text, zone_name)
+
+
+class SchedulingService:
+
+    def __init__(self, database=None, *, get_preset, get_task, clock: RecurrenceClock = default_clock,
+                 repository: ScheduleStore | None = None):
+        if repository is None and database is None:
+            raise TypeError("SchedulingService requires a repository or a database")
+        self._repository = repository if repository is not None else default_repository(database, clock)
+        self._clock = clock
         self._get_preset = get_preset
         self._get_task = get_task
 
@@ -29,12 +76,11 @@ class SchedulingService:
         if workflow.task_id is not None:
             self._get_task(workflow.task_id)
 
-    @staticmethod
-    def _next_run(schedule, now):
-        ScheduleClock.zone(schedule.trigger.timezone)
+    def _next_run(self, schedule, now):
+        self._clock.zone(schedule.trigger.timezone)
         if not schedule.enabled:
             return None
-        upcoming = ScheduleClock.next_after(schedule.trigger, now, inclusive=True)
+        upcoming = self._clock.next_after(schedule.trigger, now, inclusive=True)
         if upcoming is None:
             raise ValueError(tr("schedule.once_in_past"))
         return upcoming.isoformat()
@@ -51,6 +97,9 @@ class SchedulingService:
 
     def delete_workflow(self, workflow_id):
         self._repository.delete_workflow(workflow_id)
+
+    def dashboard(self, limit):
+        return self._repository.dashboard(limit)
 
     def list_schedules(self):
         return self._repository.list_schedules()

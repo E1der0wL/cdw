@@ -5,7 +5,7 @@ from cdw.i18n import tr
 from dataclasses import dataclass
 from enum import StrEnum
 
-from cdw.domain.contracts import QueryResult, StorageMode
+from cdw.domain.contracts import QueryResult, StorageMode, StorageTarget
 
 DEFAULT_EXPORT_DELIMITER = ","
 INVALID_DELIMITER = tr('domain.workspace.invalid_delimiter')
@@ -34,6 +34,15 @@ class QuerySnapshot:
     title: str
     result: QueryResult
     created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceSource:
+    """A catalog entry never needs command arguments or an environment."""
+    id: str
+    storage: StorageTarget
+    table_name: str
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True)

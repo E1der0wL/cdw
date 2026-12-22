@@ -343,3 +343,51 @@ def test_boolean_choice_apply_and_reopen(pane_factory):
     assert not popup.boolean_combo.isVisible()
     QTest.mouseClick(popup.apply_button, Qt.LeftButton)
     assert pane.row_indices() == (2,)
+
+
+def test_sort_keys_change_with_column_and_new_result(pane_factory):
+    pane = pane_factory([(2, "a"), (1, "b")])
+    pane.proxy.sort(0, Qt.AscendingOrder)
+    assert pane.row_indices() == (1, 0)
+    pane.proxy.sort(1, Qt.AscendingOrder)
+    assert pane.row_indices() == (0, 1)
+    pane.source_model.set_result(QueryResult(("n",), ("INTEGER",), ((2,), (3,), (1,)), False, 0,
+                                            (ColumnKind.NUMBER,)))
+    pane.proxy.sort(0, Qt.AscendingOrder)
+    assert pane.row_indices() == (2, 0, 1)
+
+
+def test_large_value_list_keeps_hidden_selections_across_search_and_reopen(pane_factory):
+    pane = pane_factory([(i, f"row-{i:04}") for i in range(1000)])
+    popup = pane.open_filter(1)
+    model = popup.values_tree.model()
+    assert model.rowCount() == 1001 and popup.selected_keys() is None
+    popup.search_edit.setText("ROW-000")
+    assert model.rowCount() == 11
+    QTest.mouseClick(popup.deselect_button, Qt.LeftButton)
+    assert model.index(0).data(Qt.CheckStateRole) == Qt.PartiallyChecked
+    assert model.setData(model.index(1), Qt.Checked, Qt.CheckStateRole)
+    popup.search_edit.setText("no match")
+    assert model.rowCount() == 0
+    popup.search_edit.clear()
+    assert model.index(1).data(Qt.CheckStateRole) == Qt.Checked
+    assert model.index(2).data(Qt.CheckStateRole) == Qt.Unchecked
+    QTest.mouseClick(popup.apply_button, Qt.LeftButton)
+    assert pane.row_indices() == (0, *range(10, 1000))
+    popup = pane.open_filter(1)
+    model = popup.values_tree.model()
+    assert model.index(2).data(Qt.CheckStateRole) == Qt.Unchecked
+    assert model.setData(model.index(0), Qt.Unchecked, Qt.CheckStateRole)
+    assert popup.selected_keys() == frozenset()
+    assert model.setData(model.index(0), Qt.Checked, Qt.CheckStateRole)
+    assert popup.selected_keys() is None
+
+
+def test_date_tree_keeps_partial_selection_of_timestamps_on_the_same_day(pane_factory):
+    a, b = datetime(2026, 1, 2, 9), datetime(2026, 1, 2, 18)
+    pane = pane_factory([(a,), (b,)], types=("TIMESTAMP",))
+    pane.proxy.apply_filter(0, ColumnFilter(selected_keys=frozenset([value_key(a)])))
+    popup = pane.open_filter(0)
+    assert popup.value_items[value_key(a)].checkState(0) == Qt.PartiallyChecked
+    QTest.mouseClick(popup.apply_button, Qt.LeftButton)
+    assert pane.row_indices() == (0,)

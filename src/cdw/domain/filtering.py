@@ -9,6 +9,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 import math
+import operator as op
 import re
 from typing import Any, Callable
 
@@ -118,6 +119,8 @@ def value_label(value: Any) -> str:
 
 
 def value_key(value: Any) -> ValueKey:
+    if type(value) is str:
+        return ("str", value)
     if value is None:
         return ("null", "")
     if isinstance(value, bool):
@@ -191,12 +194,15 @@ def sort_key(value: Any, kind: ColumnKind) -> tuple:
 
 
 def distinct_values(values, kind: ColumnKind) -> tuple[FilterValue, ...]:
-    choices: dict[ValueKey, FilterValue] = {}
+    counts = {}
+    representatives = {}
     for value in values:
         key = value_key(value)
-        previous = choices.get(key)
-        choices[key] = FilterValue(key, value, value_label(value), (previous.count if previous else 0) + 1)
-    return tuple(sorted(choices.values(), key=lambda item: sort_key(item.value, kind)))
+        counts[key] = counts.get(key, 0) + 1
+        representatives[key] = value
+    choices = (FilterValue(key, value, value_label(value), counts[key])
+               for key, value in representatives.items())
+    return tuple(sorted(choices, key=lambda item: sort_key(item.value, kind)))
 
 
 def _operand(text: str, kind: ColumnKind) -> Any:
@@ -209,67 +215,71 @@ def _operand(text: str, kind: ColumnKind) -> Any:
         raise ValueError(ERRORS.get(kind.value, ERRORS["operator"])) from exc
 
 
-def compile_filter(kind: ColumnKind, specification: ColumnFilter) -> Callable[[Any], bool]:
-    """Validate before publishing a filter, then reuse its parsed operands."""
+_UNARY = {
+    FilterOperator.ANY: lambda value: True,
+    FilterOperator.IS_NULL: lambda value: value is None,
+    FilterOperator.NOT_NULL: lambda value: value is not None,
+    FilterOperator.IS_EMPTY: lambda value: isinstance(value, str) and value == "",
+}
+_COMPARISONS = {
+    FilterOperator.EQUAL: op.eq, FilterOperator.NOT_EQUAL: op.ne,
+    FilterOperator.GREATER_EQUAL: op.ge, FilterOperator.LESS_EQUAL: op.le,
+    FilterOperator.GREATER: op.gt, FilterOperator.LESS: op.lt,
+}
+_TEXT_MATCHES = {
+    FilterOperator.CONTAINS: op.contains,
+    FilterOperator.STARTS_WITH: str.startswith,
+    FilterOperator.ENDS_WITH: str.endswith,
+}
+
+
+def _comparison(kind, specification):
     operator = specification.operator
-    if operator not in operators_for(kind):
-        raise ValueError(ERRORS["operator"])
-    expression = None
+    first = _operand(specification.first, kind)
+    if operator is FilterOperator.BETWEEN:
+        second = _operand(specification.second, kind)
+        if first > second:
+            raise ValueError(ERRORS["range"])
+        def compare(value, lower):
+            return lower <= value <= second
+    else:
+        compare = _COMPARISONS[operator]
+    ordered = operator in RANGE_OPERATORS
+
+    def matches(value):
+        if value is None or (ordered and is_unordered(value)):
+            return False
+        try:
+            return compare(typed_value(value, kind), first)
+        except (ValueError, TypeError, InvalidOperation):
+            return False
+
+    return matches
+
+
+def _condition(kind, specification):
+    operator = specification.operator
+    if operator in _UNARY:
+        return _UNARY[operator]
+    if operator in _TEXT_MATCHES:
+        part = specification.first.casefold()
+        matches = _TEXT_MATCHES[operator]
+        return lambda value: value is not None and matches(str(value).casefold(), part)
     if operator is FilterOperator.REGEX:
         try:
             expression = re.compile(specification.first)
         except re.error as exc:
             raise ValueError(ERRORS["regex"].format(details=str(exc))) from exc
-    first = second = None
-    if operator not in OPERAND_FREE_OPERATORS and operator is not FilterOperator.REGEX:
-        first = _operand(specification.first, kind)
-    if operator is FilterOperator.BETWEEN:
-        second = _operand(specification.second, kind)
-        if first > second:
-            raise ValueError(ERRORS["range"])
+        return lambda value: value is not None and expression.search(str(value)) is not None
+    return _comparison(kind, specification)
 
-    def matches(value: Any) -> bool:
-        if specification.selected_keys is not None and value_key(value) not in specification.selected_keys:
-            return False
-        if operator is FilterOperator.ANY:
-            return True
-        if operator is FilterOperator.IS_NULL:
-            return value is None
-        if operator is FilterOperator.NOT_NULL:
-            return value is not None
-        if operator is FilterOperator.IS_EMPTY:
-            return isinstance(value, str) and value == ""
-        if value is None:
-            return False
-        if expression is not None:
-            return expression.search(str(value)) is not None
-        try:
-            actual = typed_value(value, kind)
-            if operator is FilterOperator.EQUAL:
-                return actual == first
-            if operator is FilterOperator.NOT_EQUAL:
-                return actual != first
-            if is_unordered(value):
-                return False
-            if operator is FilterOperator.GREATER_EQUAL:
-                return actual >= first
-            if operator is FilterOperator.LESS_EQUAL:
-                return actual <= first
-            if operator is FilterOperator.GREATER:
-                return actual > first
-            if operator is FilterOperator.LESS:
-                return actual < first
-            if operator is FilterOperator.BETWEEN:
-                return first <= actual <= second
-            text, part = str(actual).casefold(), str(first).casefold()
-            if operator is FilterOperator.CONTAINS:
-                return part in text
-            if operator is FilterOperator.STARTS_WITH:
-                return text.startswith(part)
-            if operator is FilterOperator.ENDS_WITH:
-                return text.endswith(part)
-        except (ValueError, TypeError, InvalidOperation):
-            return False
-        return False
 
-    return matches
+def compile_filter(kind: ColumnKind, specification: ColumnFilter) -> Callable[[Any], bool]:
+    """Resolve the strategy, operands and selection once per filter change."""
+    if specification.operator not in operators_for(kind):
+        raise ValueError(ERRORS["operator"])
+    predicate = _condition(kind, specification)
+    selected = specification.selected_keys
+    if selected is None:
+        return predicate
+    return lambda value: value_key(value) in selected and predicate(value)

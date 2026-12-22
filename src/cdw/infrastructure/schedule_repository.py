@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import timezone
 import json
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from cdw.domain.contracts import CdwError, ErrorCode
@@ -12,32 +11,13 @@ from cdw.domain.schedules import (
     RunRequest, ScheduleDefinition, ScheduleEntry, WorkflowDefinition, WorkflowRun,
     WorkflowRunState, aware_datetime,
 )
+from cdw.config import DEFAULT_HISTORY_LIMIT
 from cdw.infrastructure.schedule_clock import ScheduleClock
+from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.i18n import tr
-
-if TYPE_CHECKING:
-    from cdw.infrastructure.metadata_database import MetadataDatabase
 
 
 class ScheduleRepository:
-    SCHEMA_SQL = """
-    CREATE TABLE IF NOT EXISTS workflows (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, definition TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS schedules (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, workflow_id TEXT NOT NULL,
-        definition TEXT NOT NULL, next_run_at TEXT
-    );
-    CREATE INDEX IF NOT EXISTS schedules_due ON schedules(next_run_at);
-    CREATE TABLE IF NOT EXISTS workflow_runs (
-        id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_name TEXT NOT NULL,
-        schedule_id TEXT, scheduled_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
-        state TEXT NOT NULL, collection_run_id TEXT, details TEXT NOT NULL DEFAULT '',
-        stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT ''
-    );
-    CREATE INDEX IF NOT EXISTS workflow_runs_time ON workflow_runs(scheduled_at DESC);
-    CREATE INDEX IF NOT EXISTS workflow_runs_schedule ON workflow_runs(schedule_id, scheduled_at DESC);
-    """
     BEGIN_WRITE_SQL = "BEGIN IMMEDIATE"
     SAVE_WORKFLOW_SQL = """INSERT INTO workflows VALUES (?,?,?) ON CONFLICT(id)
         DO UPDATE SET name=excluded.name, definition=excluded.definition"""
@@ -48,8 +28,14 @@ class ScheduleRepository:
     LIST_WORKFLOWS_SQL = "SELECT definition FROM workflows ORDER BY name COLLATE NOCASE"
     DELETE_WORKFLOW_SQL = "DELETE FROM workflows WHERE id=?"
     WORKFLOW_REFERENCED_SQL = "SELECT EXISTS(SELECT 1 FROM schedules WHERE workflow_id=?)"
-    GET_SCHEDULE_SQL = "SELECT * FROM schedules WHERE id=?"
-    LIST_SCHEDULES_SQL = "SELECT * FROM schedules ORDER BY name COLLATE NOCASE"
+    SCHEDULE_ENTRY_SQL = """
+        SELECT s.definition, s.next_run_at, r.*
+        FROM schedules AS s LEFT JOIN workflow_runs AS r ON r.rowid = (
+            SELECT rowid FROM workflow_runs WHERE schedule_id=s.id
+            ORDER BY scheduled_at DESC, rowid DESC LIMIT 1
+        )"""
+    GET_SCHEDULE_SQL = SCHEDULE_ENTRY_SQL + " WHERE s.id=?"
+    LIST_SCHEDULES_SQL = SCHEDULE_ENTRY_SQL + " ORDER BY s.name COLLATE NOCASE"
     DELETE_SCHEDULE_SQL = "DELETE FROM schedules WHERE id=?"
     SCHEDULE_WORKFLOW_SQL = "SELECT workflow_id FROM schedules WHERE id=?"
     DUE_SQL = "SELECT * FROM schedules WHERE next_run_at IS NOT NULL AND next_run_at<=? ORDER BY next_run_at,id"
@@ -63,12 +49,11 @@ class ScheduleRepository:
     GET_RUN_SQL = "SELECT * FROM workflow_runs WHERE id=?"
     LIST_RUNS_SQL = "SELECT * FROM workflow_runs ORDER BY scheduled_at DESC,rowid DESC LIMIT ?"
     LIST_SCHEDULE_RUNS_SQL = "SELECT * FROM workflow_runs WHERE schedule_id=? ORDER BY scheduled_at DESC,rowid DESC LIMIT ?"
-    LAST_RUN_SQL = "SELECT * FROM workflow_runs WHERE schedule_id=? ORDER BY scheduled_at DESC,rowid DESC LIMIT 1"
     RECOVER_SQL = "UPDATE workflow_runs SET state=?,finished_at=?,details=? WHERE state IN (?,?)"
     MAX_HISTORY_LIMIT = 1000
-    DEFAULT_HISTORY_LIMIT = 200
 
-    def __init__(self, database: MetadataDatabase):
+    def __init__(self, database: MetadataDatabase, *, clock=ScheduleClock):
+        self._clock = clock
         self.database = database
 
     @staticmethod
@@ -86,10 +71,11 @@ class ScheduleRepository:
     def _run(row):
         return WorkflowRun.from_dict(dict(row))
 
-    def _entry(self, connection, row):
-        latest = connection.execute(self.LAST_RUN_SQL, (row["id"],)).fetchone()
-        return ScheduleEntry(self._decode(ScheduleDefinition, row["definition"]), row["next_run_at"],
-                             self._run(latest) if latest else None)
+    def _entry(self, row):
+        fields = dict(row)
+        definition = self._decode(ScheduleDefinition, fields.pop("definition"))
+        next_run_at = fields.pop("next_run_at")
+        return ScheduleEntry(definition, next_run_at, WorkflowRun.from_dict(fields) if fields["id"] else None)
 
     def save_workflow(self, workflow):
         with self.database.connect() as connection:
@@ -128,16 +114,41 @@ class ScheduleRepository:
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr("schedule.workflow_in_use"))
             connection.execute(self.DELETE_WORKFLOW_SQL, (workflow_id,))
 
+    def dashboard(self, limit):
+        """Read both grids in one SQLite snapshot, excluding command data and full logs."""
+        if type(limit) is not int or not 1 <= limit <= self.MAX_HISTORY_LIMIT:
+            raise ValueError(tr("schedule.invalid_history_limit"))
+        with self.database.connect() as connection:
+            connection.execute("BEGIN")
+            rows = connection.execute("""
+                SELECT s.definition, s.next_run_at, r.id, r.workflow_id, r.workflow_name, r.schedule_id,
+                       r.scheduled_at, r.started_at, r.finished_at, r.state
+                FROM schedules s LEFT JOIN workflow_runs r ON r.rowid = (
+                    SELECT rowid FROM workflow_runs WHERE schedule_id=s.id
+                    ORDER BY scheduled_at DESC, rowid DESC LIMIT 1
+                ) ORDER BY s.name COLLATE NOCASE""")
+            entries = [self._entry(row) for row in rows]
+            rows = connection.execute("""
+                SELECT id,workflow_id,workflow_name,schedule_id,scheduled_at,started_at,finished_at,
+                       state,substr(details,1,512) AS details
+                FROM workflow_runs ORDER BY scheduled_at DESC,rowid DESC LIMIT ?""", (limit,))
+            history = [self._run(row) for row in rows]
+            workflows = {item.id: item for item in
+                         (self._decode(WorkflowDefinition, row[0]) for row in connection.execute(self.LIST_WORKFLOWS_SQL))}
+            presets = dict(connection.execute("SELECT id,name FROM presets"))
+            tasks = dict(connection.execute("SELECT id,name FROM workspace_tasks"))
+        return entries, history, workflows, presets, tasks
+
     def list_schedules(self):
         with self.database.connect() as connection:
-            return [self._entry(connection, row) for row in connection.execute(self.LIST_SCHEDULES_SQL).fetchall()]
+            return [self._entry(row) for row in connection.execute(self.LIST_SCHEDULES_SQL)]
 
     def get_schedule(self, schedule_id):
         with self.database.connect() as connection:
             row = connection.execute(self.GET_SCHEDULE_SQL, (schedule_id,)).fetchone()
             if row is None:
                 raise CdwError(ErrorCode.NOT_FOUND, tr("schedule.schedule_missing"))
-            return self._entry(connection, row)
+            return self._entry(row)
 
     def delete_schedule(self, schedule_id, *, delete_unused_workflow=False):
         with self.database.connect() as connection:
@@ -162,16 +173,20 @@ class ScheduleRepository:
         timestamp = now.astimezone(timezone.utc).isoformat()
         requests = []
         with self.database.connect() as connection:
+            # Avoid reserving SQLite's writer lock on every idle timer tick.
+            if connection.execute("SELECT 1 FROM schedules WHERE next_run_at<=? LIMIT 1",
+                                  (timestamp,)).fetchone() is None:
+                return requests
             connection.execute(self.BEGIN_WRITE_SQL)
             for row in connection.execute(self.DUE_SQL, (timestamp,)).fetchall():
                 schedule = self._decode(ScheduleDefinition, row["definition"])
                 if not schedule.enabled:
                     connection.execute(self.ADVANCE_SQL, (None, schedule.id))
                     continue
-                due = ScheduleClock.latest_due(schedule.trigger, aware_datetime(row["next_run_at"]), now)
+                due = self._clock.latest_due(schedule.trigger, aware_datetime(row["next_run_at"]), now)
                 if due is None:
                     continue
-                following = ScheduleClock.next_after(schedule.trigger, now)
+                following = self._clock.next_after(schedule.trigger, now)
                 connection.execute(self.ADVANCE_SQL, (following.isoformat() if following else None, schedule.id))
                 request = RunRequest(str(uuid4()), schedule.workflow_id, schedule.id, due.isoformat())
                 if (now - due).total_seconds() <= schedule.misfire_grace_seconds:

@@ -81,7 +81,7 @@ class ExportResultDialog(ResultActionDialog):
         self.path_edit.action_button.clicked.connect(self._browse)
         self.form.addRow(TEXT["file"], self.path_edit)
         self.delimiter_edit = CdwLineEdit(DEFAULT_EXPORT_DELIMITER, self, theme=self.theme)
-        self.delimiter_edit.setToolTip(TEXT["delimiter_help"])
+        self.delimiter_edit.setAccessibleDescription(TEXT["delimiter_help"])
         if self.format is ExportFormat.CSV:
             self.form.addRow(TEXT["delimiter"], self.delimiter_edit)
         else:
@@ -145,8 +145,8 @@ class ChooseTaskDialog(ResultActionDialog):
     def __init__(self, tasks, parent=None, *, theme=None):
         super().__init__(TEXT["task_title"], parent, theme=theme)
         self.task_combo = CdwComboBox(theme=self.theme)
-        for task in tasks:
-            self.task_combo.addItem(task.name, task.id)
+        for key, name, _ in tasks:
+            self.task_combo.addItem(name, key)
         self.form.addRow(TEXT["task"], self.task_combo)
         self.add_help(TEXT["task_help"])
         self.finish(TEXT["run"], self.accept)

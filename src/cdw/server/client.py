@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cached_property
 import threading
 import time
 from uuid import uuid4
@@ -78,6 +79,7 @@ class ServerClient:
             raise CdwError(ErrorCode.CANCELLED, tr("server.disconnected"))
         identifier = self.call("submit", operation, arguments, keywords)
         previous = None
+        received = False
         cancel_sent = False
         try:
             while not self.detached.is_set():
@@ -89,6 +91,7 @@ class ServerClient:
                     if on_progress and previous is not None:
                         on_progress(previous)
                 if view.finished:
+                    received = True
                     if view.state is JobState.SUCCEEDED:
                         return view.result
                     raise CdwError(ErrorCode(view.error_code), view.error_details)
@@ -97,7 +100,7 @@ class ServerClient:
         finally:
             if not self.detached.is_set():
                 try:
-                    self.call("forget_job", identifier)
+                    self.call("forget_job", identifier, received=received)
                 except CdwError:
                     pass
 
@@ -130,6 +133,12 @@ class RemoteTaskService:
     def list_tasks(self):
         return self.client.call("tasks.list_tasks")
 
+    def result_task_choices(self):
+        return self.client.call("tasks.result_task_choices")
+
+    def task_choices(self):
+        return self.client.call("tasks.task_choices")
+
     def get_task(self, task_id):
         return self.client.call("tasks.get_task", task_id)
 
@@ -153,6 +162,15 @@ class RemoteSchedulingService:
             raise AttributeError(name)
         return lambda *args, **kwargs: self.client.call(f"schedules.{name}", *args, **kwargs)
 
+    def dashboard(self, limit):
+        try:
+            return self.client.call("schedule_dashboard", limit)
+        except CdwError:
+            status = self.client.status()
+            if status["running"]:
+                raise
+            return status, None
+
     def server_status(self):
         return self.client.status()
 
@@ -172,6 +190,8 @@ class RemoteApplicationService:
     def __init__(self, config, *, start=True):
         self.config = config
         self.client = ServerClient(config)
+        self._query_lock = threading.Lock()
+        self._queries = []
         self.tasks = RemoteTaskService(config, self.client)
         self.schedules = RemoteSchedulingService(self.client)
         if start:
@@ -194,11 +214,46 @@ class RemoteApplicationService:
     def preview(self, preset, cancel=None):
         return self.client.run("preview", preset, cancel=cancel)
 
+    @cached_property
+    def _preview_reader(self):
+        # Cached stdout already resides on the client. No second RPC or command.
+        from cdw.application.preview import PreviewReader
+        from cdw.infrastructure.parsers import OutputParser
+        return PreviewReader(OutputParser(), self.config.query_policy.preview_rows)
+
+    def reinterpret(self, preset, previous):
+        return self._preview_reader.reinterpret(preset, previous)
+
+    def _query(self, operation, preset_id, sql, cancel):
+        token = cancel if cancel is not None else threading.Event()
+        with self._query_lock:
+            self._queries.append(token)
+        try:
+            if token.is_set():
+                raise CdwError(ErrorCode.CANCELLED)
+            return self.client.run(operation, preset_id, sql, cancel=token)
+        finally:
+            with self._query_lock:
+                self._queries.remove(token)
+
     def query(self, preset_id, sql, cancel=None):
-        return self.client.run("query", preset_id, sql, cancel=cancel)
+        return self._query("query", preset_id, sql, cancel)
 
     def query_workspace(self, preset_id, sql, cancel=None):
-        return self.client.run("query_workspace", preset_id, sql, cancel=cancel)
+        return self._query("query_workspace", preset_id, sql, cancel)
+
+    def clipboard(self, snapshot_id, row_indices=None):
+        try:
+            return self.client.run("clipboard", snapshot_id, row_indices=row_indices)
+        except CdwError as error:
+            if error.details != WireCodec.RESULT_LIMIT:
+                raise
+            # Each representation can still fit separately.
+            return (self.copy_result(snapshot_id, "text", row_indices),
+                    self.copy_result(snapshot_id, "html", row_indices))
+
+    def run_result_task(self, task_id, snapshot_id, row_indices, cancel):
+        return self.client.run("run_result_task", snapshot_id, task_id, row_indices, cancel=cancel)
 
     def copy_result(self, snapshot_id, format, row_indices=None):
         return self.client.run("copy_result", snapshot_id, format, row_indices=row_indices)
@@ -209,9 +264,13 @@ class RemoteApplicationService:
     def save_result_table(self, snapshot_id, name, row_indices=None):
         return self.client.run("save_result_table", snapshot_id, name, row_indices=row_indices)
 
-    def interrupt_query(self):
-        # The wait loop propagates the controller's cancellation Event to its job.
-        pass
+    def interrupt_query(self, cancel=None):
+        # Only this client's wait loop sends cancellation for its own server job.
+        with self._query_lock:
+            if cancel is None and self._queries:
+                self._queries[0].set()
+            elif cancel in self._queries:
+                cancel.set()
 
     def detach(self):
         self.client.detached.set()

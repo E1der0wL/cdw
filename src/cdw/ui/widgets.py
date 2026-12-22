@@ -9,45 +9,26 @@ from cdw.i18n import tr
 from qtpy.QtCore import QAbstractAnimation, QEvent, QRect, QRectF, QSize, Qt, Signal, QVariantAnimation
 from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QRegion, QTransform
 from qtpy.QtWidgets import (
-    QAbstractItemView, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QSplitterHandle,
-    QStackedWidget, QStatusBar, QTableView, QTableWidget, QTabWidget, QTreeWidget,
-    QVBoxLayout, QWidget, QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
+    QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QFileDialog, QFrame, QLineEdit, QMainWindow,
+    QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QSplitter, QSplitterHandle,
+    QStackedWidget, QStatusBar, QTabWidget,
+    QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
 )
 
-from cdw.ui.design.icons import IconName, IconVariant
-from cdw.ui.design.manager import ThemeManager
+from cdw.ui.design.icons import IconName
+from cdw.ui.design.dialog_buttons import ROLE_ICONS
 from cdw.ui.design.motion import ContentTransition, QtMotion
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, MotionRole, TextRole, VisualState
 
-ICON_EVENTS = frozenset((QEvent.Enter, QEvent.Leave, QEvent.EnabledChange, QEvent.FocusIn, QEvent.FocusOut))
-TABLE_MINIMUM_ROWS = 4
-CONTENT_HORIZONTAL_ALIGNMENT = Qt.AlignLeft
-CONTENT_ALIGNMENT = CONTENT_HORIZONTAL_ALIGNMENT | Qt.AlignVCenter
-
-
-class StyledWidgetMixin:
-    TEXT_ROLE = TextRole.BODY
-    CONTROL = False
-
-    def _bind_theme(self, theme=None):
-        self.theme = theme or ThemeManager.current_manager()
-        self.setProperty("cdwManaged", True)
-        self.theme.changed.connect(self.apply_style)
-        self.apply_style(self.theme.current)
-
-    def _install_window_chrome(self, *, dialog=False):
-        from cdw.ui.window_chrome import install_window_chrome
-
-        self.window_chrome = install_window_chrome(self, self.theme, dialog=dialog)
-
-    def apply_style(self, style):
-        self.setFont(self.theme.font(self.TEXT_ROLE, style))
-        if self.CONTROL:
-            content = QFontMetrics(self.font()).height()
-            self.setMinimumHeight(max(style.metric("control_height"), content + 2 * style.metric("padding_y") + 2 * style.metric("border")))
-        self.updateGeometry()
+from cdw.ui.primitives import (
+    CONTENT_ALIGNMENT, CONTENT_HORIZONTAL_ALIGNMENT, ICON_EVENTS, CdwButton, CdwFormLayout,
+    CdwHBoxLayout, CdwIconButton, CdwLabel, CdwVBoxLayout, CdwWidget, StyledLayoutMixin, StyledWidgetMixin,
+)
+from cdw.ui.table_widgets import (
+    TABLE_MINIMUM_ROWS, CdwListTable, CdwTableView, CdwTableWidget, CdwTreeWidget, TableStyleMixin,
+)
+from cdw.ui.window_chrome import install_window_chrome
 
 
 def _paint_field_icon(painter, widget, area, state, *, metric="icon", rotation=0):
@@ -68,15 +49,6 @@ def _paint_divider(painter, rect, orientation, style, *, padding_metric="section
     painter.fillRect(line, style.colors["accent" if active else "border"])
 
 
-class CdwWidget(StyledWidgetMixin, QWidget):
-    def __init__(self, *args, theme=None, surface=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        if surface:
-            self.setProperty("cdwSurface", surface)
-            self.setAttribute(Qt.WA_StyledBackground, True)
-        self._bind_theme(theme)
-
-
 class CdwMainWindow(StyledWidgetMixin, QMainWindow):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -85,7 +57,7 @@ class CdwMainWindow(StyledWidgetMixin, QMainWindow):
         self.resize(style.metric("window_width"), style.metric("window_height"))
         self.setMinimumSize(style.metric("minimum_width"), style.metric("minimum_height"))
         self.setStatusBar(CdwStatusBar(self, theme=self.theme))
-        self._install_window_chrome()
+        self.window_chrome = install_window_chrome(self, self.theme)
 
 
 class CdwDialog(StyledWidgetMixin, QDialog):
@@ -94,91 +66,7 @@ class CdwDialog(StyledWidgetMixin, QDialog):
         self._bind_theme(theme)
         style = self.theme.current
         self.resize(style.metric("dialog_width"), style.metric("dialog_height"))
-        self._install_window_chrome(dialog=True)
-
-
-class CdwLabel(StyledWidgetMixin, QLabel):
-    def __init__(self, text="", parent=None, *, role=TextRole.BODY, padding_role=None, theme=None):
-        super().__init__(text, parent)
-        self.TEXT_ROLE = TextRole(role)
-        self._padding_role = LayoutRole(padding_role) if padding_role is not None else None
-        self.setProperty("cdwTextRole", self.TEXT_ROLE.value)
-        self.setTextFormat(Qt.PlainText)
-        self.setAlignment(CONTENT_ALIGNMENT)
-        if self.TEXT_ROLE is TextRole.CAPTION:
-            self.setWordWrap(True)
-        self._bind_theme(theme)
-
-    def apply_style(self, style):
-        super().apply_style(style)
-        if self._padding_role is not None:
-            margins, _ = style.layout(self._padding_role)
-            self.setContentsMargins(*margins)
-
-
-class CdwButton(StyledWidgetMixin, QPushButton):
-    CONTROL = True
-
-    def __init__(self, text="", parent=None, *, variant=ButtonVariant.SECONDARY, icon=None, icon_rotation=0, theme=None):
-        super().__init__(text, parent)
-        self.variant = ButtonVariant(variant)
-        self.icon_name = IconName(icon) if icon else None
-        self.icon_rotation = icon_rotation
-        self.setProperty("cdwVariant", self.variant.value)
-        self.setCursor(Qt.PointingHandCursor)
-        if self.variant is ButtonVariant.NAVIGATION:
-            self.setCheckable(True)
-        self._bind_theme(theme)
-        self.toggled.connect(self._refresh_icon)
-
-    @property
-    def visual_state(self):
-        if not self.isEnabled():
-            return VisualState.DISABLED
-        if self.isChecked():
-            return VisualState.SELECTED_HOVER if self.underMouse() else VisualState.SELECTED
-        return VisualState.HOVER if self.underMouse() else VisualState.NORMAL
-
-    def apply_style(self, style):
-        super().apply_style(style)
-        metric = "nav_icon" if self.variant is ButtonVariant.NAVIGATION else "icon"
-        self.setIconSize(QSize(style.metric(metric), style.metric(metric)))
-        self._refresh_icon()
-
-    def _refresh_icon(self, *_):
-        if self.icon_name is None:
-            return
-        color = self.theme.current.button_colors(self.variant, self.visual_state)[1]
-        variant = IconVariant.SOLID if self.isChecked() else IconVariant.OUTLINE
-        self.setIcon(self.theme.icons.icon(self.icon_name, color, variant, rotation=self.icon_rotation))
-
-    def set_icon_rotation(self, rotation):
-        self.icon_rotation = rotation
-        self._refresh_icon()
-
-    def square_extent(self, style):
-        return max(self.minimumHeight(), self.iconSize().height() + 2 * style.metric("border"))
-
-    def event(self, event):
-        result = super().event(event)
-        if event.type() in ICON_EVENTS and hasattr(self, "theme"):
-            self._refresh_icon()
-        return result
-
-
-class CdwIconButton(CdwButton):
-    """A square icon-only control using the shared font and control metrics."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.setProperty("cdwCompact", True)
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-    def apply_style(self, style):
-        super().apply_style(style)
-        extent = self.square_extent(style)
-        self.setFixedSize(extent, extent)
+        self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
 
 
 class CdwNavigationButton(CdwButton):
@@ -323,7 +211,6 @@ class CdwComboBox(StyledWidgetMixin, QComboBox):
         self.setMinimumContentsLength(CdwComboBox.COMBO_MINIMUM_CHARACTERS)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setItemDelegate(QStyledItemDelegate(self))
-        self.currentTextChanged.connect(self.setToolTip)
         self._bind_theme(theme)
 
     def add_icon_item(self, text, icon, user_data=None):
@@ -870,55 +757,6 @@ class CdwSidebarSplitter(CdwSplitter):
         super().hideEvent(event)
 
 
-class TableStyleMixin(StyledWidgetMixin):
-    def set_embedded(self, embedded: bool):
-        """Let an enclosing container own this table's frame and outer inset."""
-        self.setProperty("cdwEmbedded", embedded)
-        self.style().unpolish(self)
-        self.style().polish(self)
-        self.updateGeometry()
-        self.viewport().update()
-
-    def apply_style(self, style):
-        super().apply_style(style)
-        self.horizontalHeader().setFont(self.font())
-        self.verticalHeader().setFont(self.font())
-        row_height = max(style.metric("table_row"), QFontMetrics(self.font()).height() + 2 * style.metric("padding_y"))
-        self.verticalHeader().setMinimumSectionSize(row_height)
-        self.verticalHeader().setDefaultSectionSize(row_height)
-        self.setMinimumHeight(row_height * TABLE_MINIMUM_ROWS)
-
-    def _table_defaults(self, theme):
-        self.setAlternatingRowColors(True)
-        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.horizontalHeader().setDefaultAlignment(CONTENT_ALIGNMENT)
-        self.horizontalHeader().setStretchLastSection(True)
-        self._bind_theme(theme)
-
-
-class CdwTableView(TableStyleMixin, QTableView):
-    def __init__(self, *args, theme=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._table_defaults(theme)
-
-
-class CdwTableWidget(TableStyleMixin, QTableWidget):
-    def __init__(self, *args, theme=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._table_defaults(theme)
-
-
-class CdwTreeWidget(StyledWidgetMixin, QTreeWidget):
-    def __init__(self, *args, theme=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.header().setDefaultAlignment(CONTENT_ALIGNMENT)
-        self._bind_theme(theme)
-
-    def apply_style(self, style):
-        super().apply_style(style)
-        self.header().setFont(self.theme.font(TextRole.SECTION_HEADING, style))
-
-
 class CdwStatusBar(StyledWidgetMixin, QStatusBar):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -975,57 +813,6 @@ class CdwLogBar(CdwStatusBar):
         super().keyPressEvent(event)
 
 
-class StyledLayoutMixin:
-    def set_role(self, role):
-        self.role = LayoutRole(role)
-        self.apply_style(self.theme.current)
-
-    def _bind_layout(self, role, theme=None):
-        self.role = LayoutRole(role)
-        self.theme = theme or ThemeManager.current_manager()
-        self.theme.changed.connect(self.apply_style)
-        self.apply_style(self.theme.current)
-
-    def apply_style(self, style):
-        margins, spacing = style.layout(self.role)
-        self.setContentsMargins(*margins)
-        self.setSpacing(spacing)
-        self.invalidate()
-
-
-class CdwVBoxLayout(StyledLayoutMixin, QVBoxLayout):
-    def __init__(self, *args, role=LayoutRole.CONTENT, theme=None):
-        super().__init__(*args)
-        # Keep compact content at its natural height. Expanding children and
-        # explicit stretches still consume the available height through Qt.
-        self.setAlignment(Qt.AlignTop)
-        self._bind_layout(role, theme)
-
-
-class CdwHBoxLayout(StyledLayoutMixin, QHBoxLayout):
-    def __init__(self, *args, role=LayoutRole.ROW, theme=None):
-        super().__init__(*args)
-        # Pack ordinary controls to the left; explicit stretches still reserve
-        # the remaining width for header titles and right-side actions.
-        self.setAlignment(CONTENT_HORIZONTAL_ALIGNMENT)
-        self._bind_layout(role, theme)
-
-
-class CdwFormLayout(StyledLayoutMixin, QFormLayout):
-    def __init__(self, *args, role=LayoutRole.FORM, theme=None):
-        super().__init__(*args)
-        self.setFormAlignment(CONTENT_HORIZONTAL_ALIGNMENT | Qt.AlignTop)
-        self.setLabelAlignment(CONTENT_ALIGNMENT)
-        self.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        self.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        self._bind_layout(role, theme)
-
-    def addRow(self, *args):
-        if args and isinstance(args[0], str):
-            args = (CdwLabel(args[0], theme=self.theme), *args[1:])
-        return super().addRow(*args)
-
-
 class CdwDivider(CdwWidget):
     """A static separator using the same gutter and line as section splitters."""
 
@@ -1079,7 +866,7 @@ class CdwSection(CdwWidget):
 class CdwTitleArea(CdwWidget):
     """A page or panel title, description and optional right-side actions."""
 
-    def __init__(self, title, subtitle, parent=None, *, eyebrow=None,
+    def __init__(self, title, subtitle="", parent=None, *, eyebrow=None,
                  title_role=TextRole.HEADING, subtitle_role=TextRole.MUTED, theme=None):
         super().__init__(parent, theme=theme, surface="section")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -1093,6 +880,8 @@ class CdwTitleArea(CdwWidget):
         self.content.addLayout(self.header)
         self.description = CdwLabel(subtitle, role=subtitle_role, theme=self.theme)
         self.description.setWordWrap(True)
+        if not subtitle:
+            self.description.hide()
         self.content.addWidget(self.description)
 
 
@@ -1107,6 +896,8 @@ class CdwDialogButtonBox(StyledWidgetMixin, QDialogButtonBox):
         self.layout().setSpacing(style.layout(LayoutRole.ROW)[1])
 
     def add_action(self, text, role, *, icon=None, primary=False):
+        if icon is None:
+            icon = ROLE_ICONS.get(role)
         button = CdwButton(text, icon=icon, variant=ButtonVariant.PRIMARY if primary else ButtonVariant.SECONDARY, theme=self.theme)
         self.addButton(button, role)
         return button
@@ -1118,15 +909,19 @@ class CdwMessageBox(StyledWidgetMixin, QMessageBox):
 
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.setOption(QMessageBox.Option.DontUseNativeDialog, True)
         self.setTextFormat(Qt.PlainText)
         self._bind_theme(theme)
-        self._install_window_chrome(dialog=True)
+        self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
 
     @classmethod
     def warning(cls, parent, title, text):
         box = cls(parent)
         box.setWindowTitle(title)
         box.setText(text)
+        style = box.theme.current
+        size = style.metric("control_height")
+        box.setIconPixmap(box.theme.icons.icon(IconName.WARNING, style.colors["error"]).pixmap(size, size))
         button = CdwButton(CdwMessageBox.BUTTON_TEXT[QMessageBox.Ok], icon=IconName.CHECK, theme=box.theme)
         box.addButton(button, QMessageBox.AcceptRole)
         box.exec()
@@ -1156,7 +951,7 @@ class CdwColorDialog(StyledWidgetMixin, QColorDialog):
         super().__init__(color, parent)
         self.setOption(QColorDialog.DontUseNativeDialog, True)
         self._bind_theme(theme)
-        self._install_window_chrome(dialog=True)
+        self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
         from cdw.ui.design.spin_controls import install_native_spin_controls
 
         install_native_spin_controls(self, self.theme)
@@ -1167,7 +962,15 @@ class CdwFileDialog(StyledWidgetMixin, QFileDialog):
         super().__init__(*args, **kwargs)
         self.setOption(QFileDialog.DontUseNativeDialog, True)
         self._bind_theme(theme)
-        self._install_window_chrome(dialog=True)
+        self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
+
+    @classmethod
+    def getOpenFileName(cls, parent=None, caption="", directory="", filter=""):
+        dialog = cls(parent, caption, directory, filter)
+        dialog.setFileMode(QFileDialog.ExistingFile)
+        if dialog.exec() == QDialog.Accepted:
+            return dialog.selectedFiles()[0], dialog.selectedNameFilter()
+        return "", ""
 
     @classmethod
     def getSaveFileName(cls, parent=None, caption="", directory="", filter=""):

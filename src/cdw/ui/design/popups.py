@@ -2,7 +2,9 @@
 
 from qtpy.QtCore import QEvent, QObject, Qt
 from qtpy.QtGui import QPainter, QPalette
-from qtpy.QtWidgets import QComboBox, QFrame, QGraphicsDropShadowEffect, QWidget
+from qtpy.QtWidgets import QAbstractButton, QComboBox, QFrame, QGraphicsDropShadowEffect, QWidget
+
+from cdw.ui.design.dialog_buttons import install_dialog_button_icon
 
 POPUP_FILTER_ATTRIBUTE = "_cdw_popup_style_filter"
 
@@ -16,6 +18,13 @@ class PopupStyleFilter(QObject):
     POPUP_EVENTS = frozenset((QEvent.Polish, QEvent.Paint))
 
     def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Polish, QEvent.Show) and isinstance(watched, QAbstractButton):
+            install_dialog_button_icon(watched)
+        if event.type() == QEvent.ToolTip:
+            # Qt can also generate tips for elided text and built-in actions.
+            if not isinstance(watched, QAbstractButton) or watched.text() or watched.icon().isNull():
+                event.ignore()
+                return True
         if (event.type() not in PopupStyleFilter.POPUP_EVENTS or not isinstance(watched, QWidget)
                 or not watched.isWindow() or watched.windowType() not in PopupStyleFilter.POPUP_WINDOW_TYPES):
             return super().eventFilter(watched, event)

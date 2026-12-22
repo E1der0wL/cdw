@@ -12,7 +12,7 @@ import pytest
 from qtpy.QtCore import QEvent, QPoint, QSize, Qt, QTimer
 from qtpy.QtGui import QColor, QFontDatabase, QFontMetrics, QHelpEvent, QPalette
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QToolTip
+from qtpy.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QTableWidgetItem, QToolTip
 
 from helpers import make_preset, stop_server
 from cdw.application.service import ApplicationService
@@ -27,7 +27,7 @@ from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.preview import DesignPreviewDialog
-from cdw.ui.widgets import CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwLabel, CdwLineEdit, CdwVBoxLayout
+from cdw.ui.widgets import CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwLabel, CdwLineEdit, CdwListTable, CdwTitleArea, CdwVBoxLayout
 
 
 @pytest.fixture(scope="module")
@@ -83,6 +83,55 @@ def capture(app, widget, name):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         assert widget.grab().save(str(path / f"{name}.png"))
+
+
+def test_list_tables_use_available_width_after_refresh_and_resize(application, window):
+    home = window.page(PageId.HOME)
+    tasks = window.page(PageId.TASKS)
+    scheduler = window.page(PageId.SCHEDULER)
+    for table in (home.history_table, tasks.table, scheduler.table, scheduler.history_table):
+        assert isinstance(table, CdwListTable)
+    window.show_page(PageId.HOME)
+    wait_motion(application, window)
+    table = home.history_table
+    assert table.horizontalHeader().length() == table.viewport().width()
+    preset = window.service.save_preset(make_preset(window.service.config, memory=True))
+    window.service.collect(preset.id)
+    home.refresh()
+    assert table.rowCount() == 1
+    for width in (1450, 1130, 1320):
+        window.resize(width, window.height())
+        QTest.qWait(40)
+        assert table.horizontalHeader().length() == table.viewport().width()
+        assert not table.horizontalScrollBar().isVisible()
+    table.setColumnWidth(0, table.columnWidth(0) // 2)
+    application.processEvents()
+    assert table.horizontalHeader().length() == table.viewport().width()
+
+
+def test_table_accommodates_scrollbars_and_long_values(application):
+    table = CdwListTable(("Name", "Value"))
+    table.resize(540, 200)
+    table.show()
+    try:
+        table.setRowCount(100)
+        table.setItem(0, 0, QTableWidgetItem("A"))
+        table.setItem(0, 1, QTableWidgetItem("B" * 200))
+        table.fit_columns(fill_column=1)
+        QTest.qWait(50)
+        assert table.verticalScrollBar().isVisible()
+        assert table.horizontalHeader().length() == table.viewport().width()
+        assert table.columnWidth(1) > table.columnWidth(0)
+        table.fit_columns()
+        QTest.qWait(50)
+        assert table.horizontalScrollBar().isVisible()
+        table.setRowCount(0)
+        table.fit_columns()
+        QTest.qWait(50)
+        assert not table.verticalScrollBar().isVisible()
+        assert table.horizontalHeader().length() == table.viewport().width()
+    finally:
+        table.close()
 
 
 def test_settings_change_existing_and_new_widgets_and_survive_restart(application, window):
@@ -212,6 +261,7 @@ def test_custom_colors_apply_globally_and_survive_mode_switch_and_restart(applic
     assert window.theme.preferences.active_colors == expected
     for role in (QPalette.Window, QPalette.Base, QPalette.Button):
         assert application.palette().color(role).name() == expected.background
+    assert QToolTip.palette().color(QPalette.ToolTipBase).name() == expected.secondary_background
     assert window.sidebar.palette().color(QPalette.Window).name() == "#141719"
     assert window.log_bar.palette().color(QPalette.Window).name() == "#202020"
     assert dialog.name_edit.palette().color(QPalette.Base).name() == expected.background
@@ -330,6 +380,13 @@ def test_spin_buttons_and_compact_log_bar_follow_font_settings(application, wind
 
 def test_sidebar_collapses_keeps_navigation_and_shows_names_on_hover(application, window):
     assert window.windowTitle().startswith("CDW")
+    assert window.nav_buttons[PageId.SQL].text() == "조회"
+    for page_id in window.nav_buttons:
+        page = window.page(page_id)
+        assert page.accessibleName() == page.SPEC.title
+        assert not page.findChildren(CdwTitleArea, options=Qt.FindDirectChildrenOnly)
+    assert not window.page(PageId.SQL).query_button.toolTip()
+    assert window.page(PageId.SQL).refresh_tables_button.toolTip()
     width = window.sidebar.width()
     labels = {index: button.text() for index, button in window.nav_buttons.items()}
     QTest.mouseClick(window.sidebar.toggle_button, Qt.LeftButton)

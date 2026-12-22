@@ -47,6 +47,11 @@ class WireCodec:
                     self._types[f"{name}.{value.__name__}"] = value
 
     def encode(self, value):
+        # Exact scalar checks keep str/int enums and non-finite numbers tagged.
+        if value is None or type(value) in (str, int, bool) or (type(value) is float and math.isfinite(value)):
+            return value
+        if type(value) is tuple:
+            return {"$tuple": [self.encode(item) for item in value]}
         if isinstance(value, Enum):
             return {"$enum": f"{type(value).__module__}.{type(value).__name__}", "value": value.value}
         if is_dataclass(value) and not isinstance(value, type):

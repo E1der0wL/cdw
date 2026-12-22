@@ -1,11 +1,12 @@
 """Shared labels and formatting for the schedule editor and list."""
 
 from cdw.domain.schedules import TriggerKind, TriggerSpec, WorkflowRunState, aware_datetime
-from cdw.infrastructure.schedule_clock import ScheduleClock
+from cdw.application.scheduling import ScheduleTimes
 from cdw.i18n import tr
 
 
 class SchedulePresentation:
+    times = ScheduleTimes()
     EMPTY = "—"
     TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
     WEEKDAYS = (tr("schedule.dialog.mon"), tr("schedule.dialog.tue"), tr("schedule.dialog.wed"),
@@ -24,7 +25,7 @@ class SchedulePresentation:
 
     @classmethod
     def timestamp(cls, value, zone_name=TriggerSpec.DEFAULT_TIMEZONE):
-        return aware_datetime(value).astimezone(ScheduleClock.zone(zone_name)).strftime(cls.TIME_FORMAT) if value else cls.EMPTY
+        return cls.times.to_local(aware_datetime(value), zone_name).strftime(cls.TIME_FORMAT) if value else cls.EMPTY
 
     @classmethod
     def state(cls, value):

@@ -1,0 +1,33 @@
+{
+  "min_match_ratio": 0.9,
+  "null_values": ["N/A", "NULL", "None"],
+  "zero_values": ["-", "0"],
+  "data": {
+    "priority": 30,
+    "units": [
+      {"units": ["kb", "k"], "ignorecase": true, "typical": true, "factor": 1},
+      {"units": ["Kilobyte", "Kbyte"], "ignorecase": false, "typical": false, "factor": 1},
+      {"units": ["mb", "m"], "ignorecase": true, "factor": 1000},
+      {"units": ["gb", "g"], "ignorecase": true, "factor": 1000000},
+      {"units": ["B", "byte"], "factor": 0.001}
+    ]
+  },
+  "time": {
+    "priority": 20,
+    "units": [
+      {"units": ["s", "sec", "초"], "typical": true, "factor": 1},
+      {"units": ["ms"], "factor": 0.001},
+      {"units": ["m", "min", "분"], "factor": 60},
+      {"units": ["h", "hr", "시간"], "factor": 3600}
+    ]
+  },
+  "distance": {
+    "priority": 10,
+    "units": [
+      {"units": ["m", "미터"], "typical": true, "factor": 1},
+      {"units": ["km"], "factor": 1000},
+      {"units": ["cm"], "factor": 0.01},
+      {"units": ["mm"], "factor": 0.001}
+    ]
+  }
+}

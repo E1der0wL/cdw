@@ -15,6 +15,8 @@ dependencies = [
   "polars==1.36.1",
   "pyarrow==22.0.0",
   "pytz==2026.6",
+  "python-dateutil==2.9.0.post0",
+  "tzdata==2026.2",
 ]
 
 [project.optional-dependencies]
@@ -32,7 +34,7 @@ where = ["src"]
 version = {attr = "cdw.__version__"}
 
 [tool.setuptools.package-data]
-cdw = ["assets/heroicons/outline/*.svg", "assets/heroicons/solid/*.svg", "assets/heroicons/LICENSE", "assets/heroicons/manifest.json", "i18n/locales/*.json"]
+cdw = ["assets/heroicons/outline/*.svg", "assets/heroicons/solid/*.svg", "assets/heroicons/LICENSE", "assets/heroicons/manifest.json", "assets/units.json", "i18n/locales/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

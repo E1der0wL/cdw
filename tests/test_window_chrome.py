@@ -11,15 +11,17 @@ import pytest
 from qtpy.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, Qt
 from qtpy.QtGui import QColor, QFontDatabase, QMouseEvent
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QToolButton
 
 from cdw.domain.appearance import AppearanceSettings, ThemeMode
 from cdw.i18n import tr
+from cdw.ui.design.dialog_buttons import DialogButtonIcon
+from cdw.ui.design.icons import IconName
 from cdw.ui.design.manager import ThemeManager
-from cdw.ui.design.spec import LayoutRole
+from cdw.ui.design.spec import LayoutRole, VisualState
 from cdw.ui.widgets import (
     CdwButton, CdwColorDialog, CdwComboBox, CdwDialog, CdwFileDialog, CdwLineEdit,
-    CdwLogBar, CdwMainWindow, CdwMessageBox, CdwVBoxLayout, CdwWidget,
+    CdwDialogButtonBox, CdwLogBar, CdwMainWindow, CdwMessageBox, CdwTabWidget, CdwVBoxLayout, CdwWidget,
 )
 
 
@@ -148,6 +150,94 @@ def test_common_window_types_show_one_opaque_shared_frame(application, chrome_ho
         assert host.testOption(CdwFileDialog.DontUseNativeDialog)
     if kind == "color":
         assert host.testOption(CdwColorDialog.DontUseNativeDialog)
+
+
+def test_modal_button_roles_and_implicit_ok_use_shared_icons(application, chrome_hosts):
+    theme, own = chrome_hosts
+    dialog = own(CdwDialog(theme=theme))
+    buttons = CdwDialogButtonBox(dialog, theme=theme)
+    assert buttons.add_action("Apply", buttons.ButtonRole.AcceptRole).icon_name is IconName.CHECK
+    assert buttons.add_action("Cancel", buttons.ButtonRole.RejectRole).icon_name is IconName.CLOSE
+    explicit = buttons.add_action("Open", buttons.ButtonRole.AcceptRole, icon=IconName.FOLDER)
+    assert explicit.icon_name is IconName.FOLDER
+
+    message = own(CdwMessageBox(theme=theme))
+    message.setText("History")
+    color = own(CdwColorDialog(QColor("#123456"), theme=theme))
+    for host in (message, color):
+        host.show()
+        application.processEvents()
+        box = host.findChild(QDialogButtonBox)
+        ok = box.button(QDialogButtonBox.Ok)
+        assert ok.icon().cacheKey() == theme.icons.icon(IconName.CHECK, theme.current.colors["text"]).cacheKey()
+        if host is color:
+            cancel = box.button(QDialogButtonBox.Cancel)
+            assert cancel.icon().cacheKey() == theme.icons.icon(IconName.CLOSE, theme.current.colors["text"]).cacheKey()
+            QTest.mouseClick(cancel, Qt.LeftButton)
+            assert color.result() == CdwColorDialog.Rejected
+        else:
+            QTest.mouseClick(ok, Qt.LeftButton)
+            assert message.clickedButton() is ok
+        assert not host.isVisible()
+
+
+@pytest.mark.parametrize("save", [False, True])
+def test_file_dialog_uses_themed_actions_without_changing_selection(application, chrome_hosts, tmp_path, save):
+    theme, own = chrome_hosts
+    path = tmp_path / "example.json"
+    dialog = own(CdwFileDialog(None, "Select", str(tmp_path), theme=theme))
+    if save:
+        dialog.setAcceptMode(QFileDialog.AcceptSave)
+    else:
+        path.write_text("{}", encoding="utf-8")
+        dialog.setFileMode(QFileDialog.ExistingFile)
+    dialog.selectFile(str(path))
+    dialog.show()
+    application.processEvents()
+    expected = {
+        "backButton": (IconName.CHEVRON_DOWN, 90), "forwardButton": (IconName.CHEVRON_DOWN, -90),
+        "toParentButton": (IconName.CHEVRON_DOWN, 180), "newFolderButton": (IconName.ADD, 0),
+        "listModeButton": (IconName.TASKS, 0), "detailModeButton": (IconName.TABLE, 0),
+    }
+    for mode in (ThemeMode.LIGHT, ThemeMode.DARK):
+        theme.set_preferences(replace(theme.preferences, mode=mode))
+        application.processEvents()
+        for key, (name, rotation) in expected.items():
+            button = dialog.findChild(QToolButton, key)
+            assert len(button.findChildren(DialogButtonIcon)) == 1
+            assert button.iconSize().width() == theme.current.metric("icon")
+            state = VisualState.NORMAL if button.isEnabled() else VisualState.DISABLED
+            if button.isEnabled() and button.underMouse():
+                state = VisualState.HOVER
+            icon = theme.icons.icon(name, theme.current.field_icon_color(state), rotation=rotation)
+            assert button.icon().cacheKey() == icon.cacheKey()
+    for action, view in (("listModeButton", QFileDialog.List), ("detailModeButton", QFileDialog.Detail)):
+        QTest.mouseClick(dialog.findChild(QToolButton, action), Qt.LeftButton)
+        assert dialog.viewMode() == view
+    box = dialog.findChild(QDialogButtonBox)
+    submit = box.button(QDialogButtonBox.Save if save else QDialogButtonBox.Open)
+    assert submit.findChild(DialogButtonIcon).name == (IconName.CHECK if save else IconName.FOLDER)
+    assert box.button(QDialogButtonBox.Cancel).findChild(DialogButtonIcon).name is IconName.CLOSE
+    QTest.mouseClick(submit, Qt.LeftButton)
+    assert dialog.result() == QFileDialog.Accepted and Path(dialog.selectedFiles()[0]) == path
+
+
+def test_dialog_tab_arrows_scroll_after_resize(application, chrome_hosts):
+    theme, own = chrome_hosts
+    dialog = own(CdwDialog(theme=theme))
+    tabs = CdwTabWidget(theme=theme)
+    CdwVBoxLayout(dialog, theme=theme).addWidget(tabs)
+    for index in range(12):
+        tabs.addTab(CdwWidget(theme=theme), f"Long tab name {index}")
+    dialog.show()
+    dialog.resize(380, 220)
+    application.processEvents()
+    bar = tabs.tabBar()
+    arrow = bar.findChild(QToolButton, "ScrollRightButton")
+    assert arrow.isVisible() and arrow.findChild(DialogButtonIcon).name == IconName.CHEVRON_DOWN
+    before = bar.tabRect(0).left()
+    QTest.mouseClick(arrow, Qt.LeftButton)
+    assert bar.tabRect(0).left() < before
 
 
 def test_title_and_theme_updates_preserve_main_content_and_dialog_layout(application, chrome_hosts):

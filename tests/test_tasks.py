@@ -15,7 +15,7 @@ import pytest
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QLineEdit
 
 from cdw.application.tasks import TaskService
 from cdw.config import build_config
@@ -306,6 +306,11 @@ def test_task_editor_csv_input_and_invalid_settings(app, tmp_path):
     dialog.show()
     app.processEvents()
     try:
+        environment = dialog.environment_editor
+        assert not environment.findChildren(QLineEdit)
+        assert [button.text() for button in (environment.capture_button, environment.add_button,
+                                             environment.remove_button)] == ["새로고침", "추가", "삭제"]
+        assert environment.layout().contentsMargins().top() == environment.theme.current.metric("gap_small")
         assert not dialog.delimiter_edit.isEnabled()
         dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(TaskInputFormat.CSV))
         assert dialog.delimiter_edit.isEnabled()

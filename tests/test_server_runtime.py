@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
+import math
 import socket
 import time
 from uuid import uuid4
@@ -14,6 +15,7 @@ import pytest
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.execution import JobState
+from cdw.domain.remote import RemoteApi
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.server.runtime import Runtime
 from cdw.server.__main__ import LocalServer
@@ -183,3 +185,293 @@ def test_expired_result_session_releases_tabs_but_preserves_saved_tables(tmp_pat
         runtime.service.release_result(result.id)
     finally:
         runtime.close()
+
+
+def finished_snapshot(runtime, sql="SELECT 1"):
+    identity = submit(runtime, sql)
+    wait_until(lambda: view(runtime, identity).finished)
+    snapshot = view(runtime, identity).result
+    runtime.dispatch("forget_job", (identity,), {}, SESSION)
+    return snapshot
+
+
+def test_release_failure_preserves_ownership_and_close_retries(runtime, monkeypatch):
+    first, second, third = [finished_snapshot(runtime) for _ in range(3)]
+    original = runtime.service.release_result
+    failed = set()
+
+    def transient(identifier):
+        if identifier in (first.id, second.id) and identifier not in failed:
+            failed.add(identifier)
+            raise CdwError(ErrorCode.STORAGE_FAILED)
+        original(identifier)
+
+    monkeypatch.setattr(runtime.service, "release_result", transient)
+    with pytest.raises(CdwError):
+        runtime.dispatch("service.release_result", (first.id,), {}, SESSION)
+    runtime.dispatch("service.release_result", (first.id,), {}, SESSION)
+    runtime.close_session(SESSION)
+    with pytest.raises(CdwError):
+        runtime.service.result_snapshot(third.id)
+    runtime.close_session(SESSION)
+    for snapshot in (first, second):
+        with pytest.raises(CdwError):
+            runtime.service.result_snapshot(snapshot.id)
+
+
+def test_oversized_response_drops_only_undelivered_snapshot(runtime):
+    kept = finished_snapshot(runtime)
+    server = LocalServer(runtime.config)
+    server.runtime = runtime
+    server.codec.MAX_MESSAGE_BYTES = 2048
+    for _ in range(2):
+        identity = submit(runtime, "SELECT repeat('x', 4096)")
+        wait_until(lambda: view(runtime, identity).finished)
+        snapshot_id = view(runtime, identity).result.id
+        client, connection = socket.socketpair()
+        with client:
+            client.settimeout(3)
+            server.codec.send(client, {"version": server.codec.VERSION, "token": server.token})
+            server.codec.send(client, {"method": "job", "session": SESSION, "arguments": (identity,)})
+            server._handle(connection)
+            response = server.codec.receive(client)
+            assert not response["ok"] and response["details"] == server.codec.RESULT_LIMIT
+        runtime.dispatch("forget_job", (identity,), {}, SESSION)
+        with pytest.raises(CdwError) as error:
+            runtime.service.result_snapshot(snapshot_id)
+        assert error.value.code is ErrorCode.NOT_FOUND
+        assert runtime.service.result_snapshot(kept.id).rows == ((1,),)
+
+
+def test_snapshot_job_holds_selected_rows_until_completion(runtime, monkeypatch):
+    snapshot = finished_snapshot(runtime, "SELECT i FROM range(3) t(i)")
+    entered, proceed = threading.Event(), threading.Event()
+    observed = []
+    original = runtime.service.result_snapshot
+
+    def blocked(identifier, indices):
+        entered.set()
+        assert proceed.wait(5)
+        return original(identifier, indices)
+
+    def run(task, result, cancel):
+        observed.append(result.rows)
+
+    monkeypatch.setattr(runtime.service, "result_snapshot", blocked)
+    monkeypatch.setattr(runtime.tasks, "get_task", lambda key: SimpleNamespace(requires_input=True))
+    monkeypatch.setattr(runtime.tasks, "run_definition", run)
+    args = ("run_result_task", (snapshot.id, "task", (2, 0, 2)), {})
+    with pytest.raises(CdwError) as error:
+        runtime.dispatch("submit", args, {}, "another-session")
+    assert error.value.code is ErrorCode.NOT_FOUND
+    runtime.dispatch("submit", args, {}, SESSION)
+    try:
+        assert entered.wait(3)
+        runtime.close_session(SESSION)
+        assert original(snapshot.id).rows == ((0,), (1,), (2,))
+    finally:
+        proceed.set()
+    wait_until(lambda: observed)
+    assert observed == [((2,), (0,), (2,))]
+
+    def released():
+        try:
+            original(snapshot.id)
+        except CdwError as exc:
+            return exc.code is ErrorCode.NOT_FOUND
+        return False
+
+    wait_until(released)
+
+
+def test_abandoned_job_cannot_retain_unreceived_result(runtime):
+    identifier = submit(runtime, "SELECT 10")
+    wait_until(lambda: view(runtime, identifier).finished)
+    key = view(runtime, identifier).result.id
+    runtime.dispatch("forget_job", (identifier,), {"received": False}, SESSION)
+    with pytest.raises(CdwError):
+        runtime.service.result_snapshot(key)
+
+
+def test_dashboard_omits_command_environments_and_output_logs(runtime):
+    from helpers import make_preset
+    from cdw.domain.schedules import WorkflowDefinition, WorkflowRunState
+
+    preset = runtime.service.save_preset(make_preset(runtime.config, memory=True))
+    runtime.schedules.save_workflow(WorkflowDefinition("flow", "test", preset.id, None))
+    request = runtime.schedules.create_manual_run("flow")
+    runtime.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED, stdout="x" * 65536, stderr="diagnostic")
+    status, (_, history, _, presets, _) = runtime.dispatch("schedule_dashboard", (100,), {}, SESSION)
+    assert status["running"] and presets == {preset.id: preset.name}
+    assert len(history) == 1 and not history[0].stdout and not history[0].stderr
+    assert runtime.schedules.get_run(history[0].id).stdout == "x" * 65536
+    assert set(runtime._operations._handlers) == RemoteApi.JOB_OPERATIONS
+
+
+@pytest.mark.parametrize("saving", [False, True])
+def test_cancel_and_write_have_a_single_commit_boundary(runtime, monkeypatch, saving):
+    from cdw.domain.contracts import CommandOutput, RunState
+    from helpers import make_preset
+
+    service = runtime.service
+    preset = service.save_preset(make_preset(runtime.config, memory=True))
+    monkeypatch.setattr(service._runner, "run", lambda *args: CommandOutput(b'[{"v":42}]', b"", 0))
+    entered, proceed = threading.Event(), threading.Event()
+    stage, write = service.metadata.set_stage, service._store.write
+    writes = []
+
+    def pause():
+        entered.set()
+        assert proceed.wait(WAIT_SECONDS)
+
+    def gated_stage(run_id, state):
+        if state is RunState.SAVING and not saving:
+            pause()
+        stage(run_id, state)
+
+    def gated_write(*args):
+        writes.append(args)
+        if saving:
+            pause()
+        return write(*args)
+
+    monkeypatch.setattr(service.metadata, "set_stage", gated_stage)
+    monkeypatch.setattr(service._store, "write", gated_write)
+    identity = runtime.dispatch("submit", ("collect", (preset.id,), {}), {}, SESSION)
+    try:
+        assert entered.wait(WAIT_SECONDS)
+        assert runtime.dispatch("cancel", (identity,), {}, SESSION) is (not saving)
+    finally:
+        proceed.set()
+    wait_until(lambda: view(runtime, identity).finished)
+    assert view(runtime, identity).state is (JobState.SUCCEEDED if saving else JobState.CANCELLED)
+    assert service.list_runs()[0].state is (RunState.SUCCEEDED if saving else RunState.CANCELLED)
+    assert len(writes) == int(saving)
+    assert bool(service.list_tables(preset.id)) is saving
+
+
+def test_delayed_result_retry_does_not_block_schedule_claims(tmp_path, monkeypatch):
+    from cdw.domain.contracts import CommandOutput
+    from cdw.domain.schedules import WorkflowDefinition, TriggerSpec, TriggerKind, ScheduleDefinition, WorkflowRunState
+    from helpers import make_preset
+
+    monkeypatch.setattr(Runtime, "SESSION_CLEANUP_SECONDS", 0.02)
+    monkeypatch.setattr(Runtime, "TICK_SECONDS", 0.01)
+    server = Runtime(build_config(tmp_path))
+    blocked, proceed = threading.Event(), threading.Event()
+    try:
+        preset = server.service.save_preset(make_preset(server.config, memory=True))
+        server.schedules.save_workflow(WorkflowDefinition("flow", "wf", preset.id, None))
+        monkeypatch.setattr(server.service._runner, "run", lambda *args: CommandOutput(b'[{"x":1}]', b"", 0))
+        snapshot = finished_snapshot(server)
+        original = server.service.release_result
+        attempts = []
+
+        def delayed(key):
+            attempts.append(key)
+            if len(attempts) == 1:
+                raise OSError("transient")
+            blocked.set()
+            assert proceed.wait(WAIT_SECONDS)
+            original(key)
+
+        monkeypatch.setattr(server.service, "release_result", delayed)
+        server._results.discard(snapshot.id)
+        assert blocked.wait(WAIT_SECONDS)
+        at = (datetime.now(timezone.utc) + timedelta(milliseconds=150)).isoformat()
+        server.schedules.save_schedule(ScheduleDefinition("tick", "schedule", "flow",
+            TriggerSpec(TriggerKind.ONCE, at=at), misfire_grace_seconds=3))
+        wait_until(lambda: server.schedules.list_runs() and server.schedules.list_runs()[0].finished_at)
+        assert server.schedules.list_runs()[0].state is WorkflowRunState.SUCCEEDED
+        assert attempts == [snapshot.id, snapshot.id]
+    finally:
+        proceed.set()
+        server.close()
+
+
+def test_history_pressure_and_expiry_preserve_open_tabs(runtime, monkeypatch):
+    monkeypatch.setattr(runtime._queue, "_retained", 3)
+    kept = finished_snapshot(runtime)
+    pending = submit(runtime, "SELECT 2")
+    wait_until(lambda: not runtime.status()["active_runs"])
+    for _ in range(5):
+        runtime._queue.submit("workflow", lambda *_: "done", "scheduler")
+        wait_until(lambda: not runtime.status()["active_runs"])
+    offered = view(runtime, pending)
+    assert offered.result.result.rows == ((2,),)
+    unseen = submit(runtime, "SELECT 3")
+    wait_until(lambda: not runtime.status()["active_runs"])
+    key, = set(runtime._results._owners) - {kept.id, offered.result.id}
+    runtime._queue.expire_unclaimed(time.monotonic())
+    with pytest.raises(CdwError):
+        view(runtime, unseen)
+    with pytest.raises(CdwError):
+        runtime.service.result_snapshot(key)
+    assert runtime.service.result_snapshot(kept.id).rows == ((1,),)
+    assert runtime.service.result_snapshot(offered.result.id).rows == ((2,),)
+
+
+def test_eviction_during_failed_send_releases_only_undelivered_data(runtime, monkeypatch):
+    monkeypatch.setattr(runtime._queue, "_retained", 1)
+    kept = finished_snapshot(runtime)
+    job = submit(runtime, "SELECT 2")
+    wait_until(lambda: view(runtime, job).finished)
+    offered = view(runtime, job)
+    submit(runtime, "SELECT 3")
+    wait_until(lambda: not runtime.status()["active_runs"])
+    with pytest.raises(CdwError):
+        view(runtime, job)
+    runtime.delivery_failed(offered, SESSION)
+    with pytest.raises(CdwError):
+        runtime.service.result_snapshot(offered.result.id)
+    unclaimed, = set(runtime._results._owners) - {kept.id}
+    submit(runtime, "SELECT 4")
+    wait_until(lambda: unclaimed not in runtime._results._owners)
+    assert runtime.service.result_snapshot(kept.id).rows == ((1,),)
+
+
+def test_result_task_choices_expose_only_identity_and_input_requirement(runtime):
+    import sys
+    from cdw.domain.tasks import TaskDefinition, TaskInputFormat
+
+    for fmt in TaskInputFormat:
+        args = ("-V",) if fmt is TaskInputFormat.NONE else ("{input}",)
+        runtime.tasks.save_task(TaskDefinition(fmt.value, fmt.name, sys.executable, args, None,
+            {"SECRET": "private"}, fmt, ",", runtime.config.execution_policy))
+    assert runtime.dispatch("tasks.result_task_choices", (), {}, SESSION) == [
+        ("csv", "CSV", True), ("json", "JSON", True), ("none", "NONE", False)]
+
+
+def test_forgetting_before_a_single_poll_cannot_leak_a_result(runtime):
+    job = submit(runtime, "SELECT 42")
+    wait_until(lambda: not runtime.status()["active_runs"])
+    key, = runtime._results._owners
+    runtime.dispatch("forget_job", (job,), {}, SESSION)
+    with pytest.raises(CdwError):
+        runtime.service.result_snapshot(key)
+
+
+def test_running_non_interruptible_action_rejects_cancel(runtime):
+    entered, release = threading.Event(), threading.Event()
+
+    def copy(cancel, progress):
+        entered.set()
+        assert release.wait(WAIT_SECONDS)
+        return "done"
+
+    job = runtime._queue.submit("copy_result", copy, SESSION)
+    try:
+        assert entered.wait(WAIT_SECONDS)
+        assert not runtime.dispatch("cancel", (job,), {}, SESSION)
+    finally:
+        release.set()
+    wait_until(lambda: view(runtime, job).finished)
+    assert view(runtime, job).state is JobState.SUCCEEDED
+
+
+def test_scalar_encoding_preserves_special_floats_and_enum_identity():
+    codec = WireCodec()
+    values = (1, 1.25, True, None, "x", JobState.RUNNING, math.inf, -math.inf, math.nan)
+    decoded = codec.decode(codec.encode(values))
+    assert decoded[:-1] == values[:-1]
+    assert decoded[5] is JobState.RUNNING and math.isnan(decoded[-1])

@@ -5,7 +5,6 @@ from uuid import uuid4
 
 from cdw.domain.contracts import CdwError
 from cdw.domain.schedules import ScheduleDefinition, TriggerKind, TriggerSpec, WorkflowDefinition
-from cdw.infrastructure.schedule_clock import ScheduleClock
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
@@ -52,13 +51,13 @@ class ScheduleDialog(CdwDialog):
         self.name_edit.setObjectName("schedule_name")
         self.preset_combo = CdwComboBox(theme=self.theme)
         self.preset_combo.setObjectName("schedule_preset")
-        for preset in application_service.list_presets():
-            self.preset_combo.addItem(preset.name, preset.id)
+        for preset_id, name, _, _ in application_service.preset_choices():
+            self.preset_combo.addItem(name, preset_id)
         self.task_combo = CdwComboBox(theme=self.theme)
         self.task_combo.setObjectName("schedule_task")
         self.task_combo.addItem(tr("schedule.ui.collect_only"), None)
-        for task in task_service.list_tasks():
-            self.task_combo.addItem(task.name, task.id)
+        for task_id, name in task_service.task_choices():
+            self.task_combo.addItem(name, task_id)
         self.enabled_combo = CdwComboBox(theme=self.theme)
         self.enabled_combo.addItem(tr("schedule.ui.enabled"), True)
         self.enabled_combo.addItem(tr("schedule.ui.paused"), False)
@@ -117,9 +116,7 @@ class ScheduleDialog(CdwDialog):
                              (tr("schedule.dialog.once_at"), self.once_edit), (tr("schedule.dialog.clock"), self.clock_edit),
                              (tr("schedule.dialog.weekdays"), self.weekdays_widget), (tr("schedule.dialog.grace"), self.grace_spin)):
             self.timing_form.addRow(label, field)
-        help_label = CdwLabel(tr("schedule.dialog.policy_help"), role=TextRole.MUTED, theme=self.theme)
-        help_label.setWordWrap(True)
-        timing.content.addWidget(help_label)
+        self.grace_spin.setAccessibleDescription(tr("schedule.dialog.policy_help"))
         sections.add_section(timing)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
@@ -134,7 +131,7 @@ class ScheduleDialog(CdwDialog):
         layout.addWidget(buttons)
         self.trigger_combo.currentIndexChanged.connect(self._trigger_changed)
         initial = datetime.now(timezone.utc) + timedelta(seconds=self.INITIAL_DELAY_SECONDS)
-        local = initial.astimezone(ScheduleClock.zone(TriggerSpec.DEFAULT_TIMEZONE)).strftime(SchedulePresentation.TIME_FORMAT)
+        local = SchedulePresentation.times.to_local(initial, TriggerSpec.DEFAULT_TIMEZONE).strftime(SchedulePresentation.TIME_FORMAT)
         self.anchor_edit.setText(local)
         self.once_edit.setText(local)
         if entry:
@@ -180,9 +177,9 @@ class ScheduleDialog(CdwDialog):
             fields = {"kind": kind, "timezone": zone}
             if kind is TriggerKind.INTERVAL:
                 fields.update(interval_seconds=self.interval_spin.value() * self.interval_unit.currentData(),
-                              anchor_at=ScheduleClock.local_datetime(self.anchor_edit.text().strip(), zone).isoformat())
+                              anchor_at=SchedulePresentation.times.to_utc(self.anchor_edit.text().strip(), zone).isoformat())
             elif kind is TriggerKind.ONCE:
-                fields["at"] = ScheduleClock.local_datetime(self.once_edit.text().strip(), zone).isoformat()
+                fields["at"] = SchedulePresentation.times.to_utc(self.once_edit.text().strip(), zone).isoformat()
             else:
                 fields.update(wall_time=self.clock_edit.text().strip(),
                               weekdays=tuple(day for day, button in enumerate(self.weekday_buttons) if button.isChecked()))
