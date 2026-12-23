@@ -48,7 +48,7 @@ def workspace(application, tmp_path):
         preset = Preset("preset", "UI command collection", sys.executable,
             ("-c", "print('name,value'); print('alpha,3'); print('beta,5')"),
             str(tmp_path), dict(os.environ), OutputFormat.CSV, "utf-8", ",",
-            StorageTarget(StorageMode.MEMORY, None), "ui_collected", WriteMode.REPLACE,
+            StorageTarget(StorageMode.MEMORY, None), "ui_collected",
             ExecutionPolicy(5, 65536))
         service.save_preset(preset)
         marker = tmp_path / "external-task.txt"
@@ -248,8 +248,24 @@ def test_database_schedule_modes_round_trip_and_run(application, workspace, tmp_
         assert editor.destination.path_edit.text() == str(path)
         assert editor.destination.mode_combo.currentData() == WriteMode.APPEND
         editor.destination.mode_combo.setCurrentIndex(0)
+        fields = editor.destination.write
+        fields.key_editor.rows[0].field.setText("name")
+        fields.conflict_combo.setCurrentIndex(fields.conflict_combo.findData("update"))
         editor.save_button.click()
         assert editor.result() == QDialog.Accepted, editor.feedback.text()
     finally:
         dispose(application, editor)
     run(2)
+    editor = ScheduleDialog(service.schedules, service, service.tasks, entry, theme=theme)
+    try:
+        fields = editor.destination.write
+        wait_for(application, lambda: fields.key_editor.columns == ("name", "value"))
+        assert fields.key_editor.values() == ("name",)
+        assert fields.conflict_combo.currentData() == "update"
+        editor.destination.mode_combo.setCurrentIndex(1)
+        editor.save_button.click()
+        assert editor.result() == QDialog.Accepted, editor.feedback.text()
+    finally:
+        dispose(application, editor)
+    run(2)
+    assert service.get_preset(preset.id) == preset

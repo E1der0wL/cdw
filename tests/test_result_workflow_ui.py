@@ -371,12 +371,15 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
     output = tmp_path / "selected.duckdb"
 
     assert page.save_table_button.text() == "저장"
-    assert page.database_button.text() == "보관"
+    assert page.database_button.text() == "올리기"
 
     def choose_file(dialog):
-        assert dialog.submit_button.text() == "보관"
+        assert dialog.windowTitle() == dialog.submit_button.text() == "올리기"
         dialog.destination.path_edit.setText(str(output))
         dialog.destination.table_edit.setText("chosen")
+        keys = dialog.destination.write.key_editor
+        assert keys.columns == ("n",)
+        keys.rows[0].field.setText("n")
 
     modal(application, page.database_button.click, SaveDatabaseDialog, choose_file)
     idle(application, window)

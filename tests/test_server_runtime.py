@@ -95,6 +95,27 @@ def test_one_session_cannot_cancel_or_read_another_sessions_job(runtime):
         runtime.dispatch("cancel", (identity,), {}, SESSION)
 
 
+def test_wire_preset_supports_both_v2_server_formats(tmp_path):
+    from helpers import make_preset
+    from cdw.domain.contracts import DuplicatePolicy, KeyMatch, WriteMode
+    from cdw.domain.serialization import preset_to_dict
+
+    codec = WireCodec()
+    preset = make_preset(build_config(tmp_path), memory=True)
+    message = codec.encode(preset)
+    data = message["fields"]
+    assert codec.decode(data["write_mode"]) is WriteMode.REPLACE
+    assert "write_mode" not in preset_to_dict(preset)
+    data.pop("write_mode")
+    assert codec.decode(message) == preset
+    data.update(write_mode=codec.encode(WriteMode.APPEND), unique_columns=codec.encode(("role",)),
+                key_match=codec.encode(KeyMatch.ANY), duplicate_policy=codec.encode(DuplicatePolicy.IGNORE))
+    assert codec.decode(message) == preset
+    data["unexpected_setting"] = 1
+    with pytest.raises(TypeError):
+        codec.decode(message)
+
+
 def test_wire_preserves_sql_values_and_literal_tag_keys():
     codec = WireCodec()
     values = (

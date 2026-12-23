@@ -156,7 +156,7 @@ class WorkflowRunner:
                 failure = WorkflowRunState.FILE_FAILED
                 if cancel.is_set():
                     raise CdwError(ErrorCode.CANCELLED)
-                self.service.save_collection_file(preset, workflow.file_path, workflow.file_mode)
+                self.service.save_collection_file(preset, workflow.file_path, workflow.file_mode, workflow.file_keys)
             if task is not None:
                 if cancel.is_set():
                     raise CdwError(ErrorCode.CANCELLED)

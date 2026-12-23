@@ -160,6 +160,8 @@ METRICS = MappingProxyType({
     "icon": MetricRule(18, MetricMode.SCALED),
     "nav_icon": MetricRule(20, MetricMode.SCALED),
     "spin_icon": MetricRule(12, MetricMode.SCALED),
+    "spinner_size": MetricRule(88, MetricMode.SCALED),
+    "spinner_stroke": MetricRule(5, MetricMode.SCALED),
     "control_height": MetricRule(34, MetricMode.SCALED),
     "field_button_width": MetricRule(28, MetricMode.SCALED),
     "filter_popup_width": MetricRule(380, MetricMode.SCALED),
@@ -167,6 +169,7 @@ METRICS = MappingProxyType({
     "filter_values_height": MetricRule(200, MetricMode.SCALED),
     "filter_header_button_width": MetricRule(28, MetricMode.SCALED),
     "result_dialog_height": MetricRule(300, MetricMode.SCALED),
+    "archive_dialog_height": MetricRule(480, MetricMode.SCALED),
     "catalog_type_width": MetricRule(70, MetricMode.SCALED),
     "catalog_time_width": MetricRule(120, MetricMode.SCALED),
     "table_row": MetricRule(34, MetricMode.SCALED),
@@ -184,8 +187,6 @@ METRICS = MappingProxyType({
     "dialog_width": MetricRule(700, MetricMode.SCALED),
     "rules_dialog_width": MetricRule(460, MetricMode.SCALED),
     "dialog_height": MetricRule(660, MetricMode.SCALED),
-    "preview_width": MetricRule(880, MetricMode.SCALED),
-    "preview_height": MetricRule(700, MetricMode.SCALED),
 })
 
 LAYOUTS = MappingProxyType({
@@ -318,6 +319,7 @@ class ResolvedStyle:
 def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC) -> ResolvedStyle:
     colors = dict(LIGHT_COLORS if preferences.mode is ThemeMode.LIGHT else DARK_COLORS)
     colors["log_surface"] = colors["window"]
+    colors["scrim"] = "#69000000"
     custom = preferences.active_colors
     background = custom.background or colors["window"]
     foreground = custom.foreground or colors["text"]

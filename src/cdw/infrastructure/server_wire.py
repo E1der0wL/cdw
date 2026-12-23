@@ -15,11 +15,14 @@ from pathlib import Path
 import socket
 import struct
 from uuid import UUID
+
+from cdw.domain.contracts import Preset, WriteMode
 from cdw.i18n import tr
 
 
 class WireCodec:
     VERSION = 2
+    LEGACY_PRESET_FIELDS = frozenset(("write_mode", "unique_columns", "key_match", "duplicate_policy"))
     MAX_MESSAGE_BYTES = 128 * 1024 * 1024
     HEADER = struct.Struct("!I")
     ENCODING = "utf-8"
@@ -55,8 +58,11 @@ class WireCodec:
         if isinstance(value, Enum):
             return {"$enum": f"{type(value).__module__}.{type(value).__name__}", "value": value.value}
         if is_dataclass(value) and not isinstance(value, type):
-            return {"$type": f"{type(value).__module__}.{type(value).__name__}",
-                    "fields": {field.name: self.encode(getattr(value, field.name)) for field in fields(value)}}
+            data = {field.name: self.encode(getattr(value, field.name)) for field in fields(value)}
+            if type(value) is Preset:
+                # Older v2 peers require this argument. Keep it out of persisted presets.
+                data["write_mode"] = self.encode(WriteMode.REPLACE)
+            return {"$type": f"{type(value).__module__}.{type(value).__name__}", "fields": data}
         if isinstance(value, Mapping):
             return {"$map": [[self.encode(key), self.encode(item)] for key, item in value.items()]}
         if isinstance(value, tuple):
@@ -92,7 +98,10 @@ class WireCodec:
             return {self.decode(key): self.decode(item) for key, item in value["$map"]}
         if "$type" in value:
             cls = self._types[value["$type"]]
-            return cls(**{key: self.decode(item) for key, item in value["fields"].items()})
+            data = value["fields"]
+            if cls is Preset:
+                data = {key: item for key, item in data.items() if key not in self.LEGACY_PRESET_FIELDS}
+            return cls(**{key: self.decode(item) for key, item in data.items()})
         if "$enum" in value:
             return self._types[value["$enum"]](value["value"])
         if "$tuple" in value:

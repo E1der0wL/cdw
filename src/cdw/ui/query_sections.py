@@ -83,7 +83,7 @@ class QueryResultsSection(CdwSection):
         self.share_button = CdwButton(self.TEXT["share"], icon=IconName.DOCUMENT)
         self.task_button = CdwButton(self.TEXT["run_task"], icon=IconName.TASKS)
         self.save_table_button = CdwButton(self.TEXT["save_table"], icon=IconName.CHECK)
-        self.database_button = CdwButton(tr("dbfile.save"), icon=IconName.DATABASE)
+        self.database_button = CdwButton(tr("dbfile.upload"), icon=IconName.DATABASE)
         self.database_button.clicked.connect(self.save_database)
         self.revert_button = CdwButton("", icon=IconName.RESET)
         self.revert_button.setToolTip(tr("data.revert"))
@@ -167,9 +167,10 @@ class QueryResultsSection(CdwSection):
         pane = self.result_tabs.current_pane()
         if pane is None or pane.dirty or self.controller.busy:
             return
-        dialog = SaveDatabaseDialog(pane.snapshot.title, self.directory, self, theme=self.theme)
+        dialog = SaveDatabaseDialog(pane.snapshot.title, self.directory, self,
+                                    columns=pane.snapshot.result.columns, theme=self.theme)
         if dialog.exec() and self.controller.save_database(pane.snapshot.id, dialog.path, dialog.name,
-                                                          dialog.mode, pane.proxy.selection()):
+                                                          dialog.mode, pane.proxy.selection(), dialog.keys):
             self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
 

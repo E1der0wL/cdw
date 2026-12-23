@@ -7,8 +7,8 @@ from cdw.i18n import tr
 from typing import Any, Mapping
 
 from cdw.domain.contracts import (
-    CdwError, CommandMode, DuplicatePolicy, KeyMatch, ErrorCode, ExecutionPolicy, OutputFormat, Preset, QueryResult,
-    StorageMode, StorageTarget, WriteMode,
+    CdwError, CommandMode, ErrorCode, ExecutionPolicy, OutputFormat, Preset, QueryResult,
+    StorageMode, StorageTarget,
 )
 from cdw.domain.parsing import ParseSpec
 
@@ -34,11 +34,10 @@ def preset_to_dict(preset: Preset, *, include_environment: bool = True) -> dict[
         "output_format": preset.output_format.value, "encoding": preset.encoding,
         "csv_delimiter": preset.csv_delimiter,
         **({"storage": {"mode": "file", "path": preset.storage.path}} if preset.storage.mode == StorageMode.FILE else {}),
-        "table_name": preset.table_name, "write_mode": preset.write_mode.value,
+        "table_name": preset.table_name,
         "command_mode": preset.command_mode.value,
         "shell_script": preset.shell_script,
         "parsing": preset.parsing.to_dict(),
-        "key_match": preset.key_match.value, "unique_columns": list(preset.unique_columns), "duplicate_policy": preset.duplicate_policy.value,
     }
 
 
@@ -55,13 +54,10 @@ def preset_from_dict(data: dict[str, Any]) -> Preset:
             environment=data["environment"], output_format=OutputFormat(data["output_format"]),
             encoding=data["encoding"], csv_delimiter=data["csv_delimiter"],
             storage=StorageTarget(StorageMode(storage["mode"]), storage["path"]),
-            table_name=data["table_name"], write_mode=WriteMode(data["write_mode"]),
+            table_name=data["table_name"],
             execution=ExecutionPolicy(**data["execution"]) if "execution" in data else None,
             command_mode=CommandMode(data["command_mode"]), shell_script=data["shell_script"],
             parsing=ParseSpec.from_dict(data["parsing"]),
-            key_match=KeyMatch(data.get("key_match", "all")),
-            unique_columns=data.get("unique_columns", ()),
-            duplicate_policy=DuplicatePolicy(data.get("duplicate_policy", "error")),
         )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc

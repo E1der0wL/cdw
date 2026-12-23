@@ -9,6 +9,7 @@ from cdw import __version__
 from cdw.branding import APP_NAME, APP_FULL_NAME
 from cdw.server.client import RemoteApplicationService
 from cdw.domain.contracts import CdwError, ErrorCode, RunState
+from cdw.ui.busy_overlay import ExecutionOverlay
 from cdw.ui.controller import Controller, Operation
 from cdw.ui.design.manager import ThemeManager
 from cdw.ui.design.spec import LayoutRole, TextRole
@@ -42,6 +43,8 @@ class MainWindow(CdwMainWindow):
         self._current_page = None
         self.setWindowTitle(MainWindow.TEXT["title"])
         self._build()
+        self.busy_overlay = ExecutionOverlay(self, self.controller)
+        self.page(PageId.SCHEDULER).server_activity.connect(self.busy_overlay.server_changed)
         self.controller.completed.connect(self._completed)
         self.controller.failed.connect(self._failed)
         self.controller.progress.connect(self._progress)
@@ -158,6 +161,7 @@ class MainWindow(CdwMainWindow):
             event.ignore()
             return
         self._closing = True
+        self.busy_overlay.finish()
         self.service.detach()
         self.controller.shutdown()
         self.log_dialog.close()

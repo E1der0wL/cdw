@@ -216,3 +216,30 @@ def test_file_presets_move_to_distinct_memory_names_without_touching_files(tmp_p
         assert all(p.storage == preset.storage for p in reopened.list_presets())
     finally:
         reopened.close()
+
+
+def test_old_memory_preset_replaces_each_batch_without_deduplication(tmp_path):
+    from helpers import make_preset
+    from cdw.domain.serialization import preset_to_dict
+
+    config = build_config(tmp_path)
+    service = ApplicationService(config)
+    preset = service.save_preset(make_preset(config, memory=True))
+    service.close()
+    old = dict(preset_to_dict(preset), write_mode="append", unique_columns=["role"],
+               key_match="all", duplicate_policy="ignore")
+    with sqlite3.connect(config.metadata_database) as db:
+        db.execute("UPDATE presets SET definition=? WHERE id=?", (json.dumps(old), preset.id))
+    reopened = ApplicationService(config)
+    try:
+        assert reopened.get_preset(preset.id) == preset
+        for _ in range(2):
+            batch = reopened.collect(preset.id)
+            assert batch.inserted_rows == batch.total_rows == 5
+        saved = reopened.save_preset(reopened.get_preset(preset.id))
+        assert saved == preset
+        with sqlite3.connect(config.metadata_database) as db:
+            doc, = db.execute("SELECT definition FROM presets WHERE id=?", (preset.id,)).fetchone()
+        assert not {"write_mode", "key_match", "unique_columns", "duplicate_policy"} & json.loads(doc).keys()
+    finally:
+        reopened.close()

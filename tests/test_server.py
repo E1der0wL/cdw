@@ -14,7 +14,7 @@ import pytest
 
 from cdw.config import build_config
 from cdw.domain.contracts import (
-    CdwError, ErrorCode, ExecutionPolicy, OutputFormat, Preset, RunState, StorageMode, StorageTarget, WriteMode,
+    CdwError, ErrorCode, ExecutionPolicy, OutputFormat, Preset, RunState, StorageMode, StorageTarget,
 )
 from cdw.domain.schedules import ScheduleDefinition, TriggerKind, TriggerSpec, WorkflowDefinition, WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
@@ -71,7 +71,7 @@ def preset_for(directory, *, file=False):
     storage = StorageTarget(StorageMode.FILE, str(directory / "collected.duckdb")) if file else StorageTarget(StorageMode.MEMORY, None)
     return Preset("preset", "Actual command", sys.executable, ("-c", COLLECT_PROGRAM),
                   str(directory), dict(os.environ), OutputFormat.CSV, "utf-8", ",", storage,
-                  "collected", WriteMode.REPLACE, COMMAND_POLICY)
+                  "collected", COMMAND_POLICY)
 
 
 def gated_preset(directory):

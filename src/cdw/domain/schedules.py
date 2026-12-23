@@ -8,7 +8,7 @@ from enum import StrEnum
 import math
 from pathlib import Path
 
-from cdw.domain.contracts import WriteMode
+from cdw.domain.contracts import DuplicatePolicy, KeyMatch, KeyPolicy, WriteMode
 
 from cdw.i18n import tr
 
@@ -102,6 +102,7 @@ class WorkflowDefinition:
     task_id: str | None = None
     file_path: str | None = None
     file_mode: WriteMode = WriteMode.REPLACE
+    file_keys: KeyPolicy = KeyPolicy()
 
     def __post_init__(self):
         for field in ("id", "name", "preset_id"):
@@ -110,6 +111,8 @@ class WorkflowDefinition:
             object.__setattr__(self, "task_id", _identifier(self.task_id))
         if not isinstance(self.file_mode, WriteMode):
             raise ValueError(tr("dbfile.invalid"))
+        if not isinstance(self.file_keys, KeyPolicy) or (self.file_keys.unique_columns and not self.file_path):
+            raise ValueError(tr("keys.invalid"))
         if self.file_path is not None:
             if self.task_id is not None or not Path(_identifier(self.file_path)).is_absolute():
                 raise ValueError(tr("dbfile.invalid"))
@@ -117,16 +120,24 @@ class WorkflowDefinition:
     def to_dict(self):
         return {"version": self.FORMAT_VERSION, "id": self.id, "name": self.name,
                 "preset_id": self.preset_id, "task_id": self.task_id,
-                "file_path": self.file_path, "file_mode": self.file_mode.value}
+                "file_path": self.file_path, "file_mode": self.file_mode.value,
+                "file_keys": {"unique_columns": list(self.file_keys.unique_columns),
+                              "key_match": self.file_keys.key_match.value,
+                              "duplicate_policy": self.file_keys.duplicate_policy.value}}
 
     @classmethod
     def from_dict(cls, value):
         if (not isinstance(value, dict) or type(value.get("version")) is not int
                 or value["version"] != cls.FORMAT_VERSION
-                or set(value) - {"file_path", "file_mode"} != {"version", "id", "name", "preset_id", "task_id"}):
+                or set(value) - {"file_path", "file_mode", "file_keys"} != {"version", "id", "name", "preset_id", "task_id"}):
             raise ValueError(tr("schedule.invalid_workflow"))
+        data = value.get("file_keys", {})
+        if not isinstance(data, dict) or set(data) - {"unique_columns", "key_match", "duplicate_policy"}:
+            raise ValueError(tr("keys.invalid"))
+        keys = KeyPolicy(data.get("unique_columns", ()), KeyMatch(data.get("key_match", "all")),
+                         DuplicatePolicy(data.get("duplicate_policy", "error")))
         return cls(value["id"], value["name"], value["preset_id"], value["task_id"],
-                   value.get("file_path"), WriteMode(value.get("file_mode", "replace")))
+                   value.get("file_path"), WriteMode(value.get("file_mode", "replace")), keys)
 
 
 @dataclass(frozen=True)

@@ -3,12 +3,15 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from cdw.domain.contracts import CdwError, WriteMode
+from qtpy.QtCore import QThreadPool, Qt, Slot
+
+from cdw.domain.contracts import CdwError, KeyPolicy, WriteMode
 from cdw.ui.database_dialogs import DatabaseDestination
 from cdw.domain.schedules import ScheduleDefinition, TriggerKind, TriggerSpec, WorkflowDefinition
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.schedule_dashboard import ServerAction
 from cdw.ui.schedule_presentation import SchedulePresentation
 from cdw.ui.widgets import (
     CdwButton, CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwDoubleSpinBox,
@@ -67,7 +70,11 @@ class ScheduleDialog(CdwDialog):
         for label, field in ((tr("schedule.dialog.name"), self.name_edit), (tr("schedule.ui.preset"), self.preset_combo),
                              (tr("schedule.ui.task"), self.task_combo)):
             flow_form.addRow(label, field)
-        self.destination = DatabaseDestination(flow_form, self)
+        keys = self.original_workflow.file_keys if entry else KeyPolicy()
+        self.destination = DatabaseDestination(flow_form, self, keys=keys)
+        self._columns_by_preset = {}
+        self._column_reader = None
+        self.preset_combo.currentIndexChanged.connect(self._select_columns)
         self.task_combo.currentIndexChanged.connect(self._destination_changed)
         self._destination_changed()
         flow_form.addRow(tr("schedule.dialog.enabled"), self.enabled_combo)
@@ -149,7 +156,25 @@ class ScheduleDialog(CdwDialog):
         self._trigger_changed()
 
     def _destination_changed(self):
-        self.destination.show_fields(self.task_combo.currentIndex() == self.file_index)
+        visible = self.task_combo.currentIndex() == self.file_index
+        self.destination.show_fields(visible)
+        if visible and self._column_reader is None:
+            # Suggest the last collected schema without starting a new collection.
+            self._column_reader = ServerAction(self.application_service.workspace_tables)
+            self._column_reader.signals.completed.connect(self._columns_ready, Qt.QueuedConnection)
+            QThreadPool.globalInstance().start(self._column_reader)
+
+    @Slot(object, object)
+    def _columns_ready(self, tables, error):
+        self._column_reader = None
+        if error is None:
+            self._columns_by_preset = {t.preset_id: tuple(name for name, _ in t.columns)
+                                       for t in tables if t.preset_id}
+            self._select_columns()
+
+    def _select_columns(self):
+        columns = self._columns_by_preset.get(self.preset_combo.currentData(), ())
+        self.destination.write.key_editor.set_columns(columns)
 
     def _load(self, entry):
         definition = entry.definition
@@ -199,12 +224,12 @@ class ScheduleDialog(CdwDialog):
             else:
                 fields.update(wall_time=self.clock_edit.text().strip(),
                               weekdays=tuple(day for day, button in enumerate(self.weekday_buttons) if button.isChecked()))
-            path, mode = None, WriteMode.REPLACE
+            path, mode, keys = None, WriteMode.REPLACE, KeyPolicy()
             if self.task_combo.currentIndex() == self.file_index:
-                path, mode = self.destination.values()
+                path, mode, keys = self.destination.values()
             workflow = WorkflowDefinition(
                 self.original_workflow.id if self.original_workflow else str(uuid4()),
-                self.name_edit.text(), self.preset_combo.currentData(), self.task_combo.currentData(), path, mode)
+                self.name_edit.text(), self.preset_combo.currentData(), self.task_combo.currentData(), path, mode, keys)
             schedule = ScheduleDefinition(
                 self.original.definition.id if self.original else str(uuid4()), self.name_edit.text(),
                 workflow.id, TriggerSpec(**fields), bool(self.enabled_combo.currentData()), int(self.grace_spin.value()))

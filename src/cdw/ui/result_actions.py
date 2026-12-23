@@ -11,7 +11,7 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.widgets import (
     CdwActionLineEdit, CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwFileDialog,
-    CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwVBoxLayout,
+    CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
 FILENAME_UNSAFE = re.compile(r"[^a-zA-Z0-9_]+")
@@ -24,7 +24,7 @@ TEXT = {
     "path_required": tr('ui.result_actions.text.path_required'),
     "path_invalid": tr('ui.result_actions.text.path_invalid'),
     "replace_title": tr('ui.result_actions.text.replace_title'), "replace_body": tr('ui.result_actions.text.replace_body'),
-    "task_title": tr('ui.result_actions.text.task_title'), "task": tr('pages.tasks.title'), "run": tr('ui.pages.settings.text.primary'),
+    "task_title": tr('ui.result_actions.text.task_title'), "task": tr('pages.tasks.title'), "run": tr('ui.result_actions.text.run'),
     "task_help": tr('ui.result_actions.text.task_help'),
 }
 
@@ -37,13 +37,21 @@ def suggested_name(title):
 
 
 class ResultActionDialog(CdwDialog):
-    def __init__(self, title, parent=None, *, theme=None):
+    def __init__(self, title, parent=None, *, theme=None, scrollable=False):
         super().__init__(parent, theme=theme)
         self.setWindowTitle(title)
         self.resize(self.theme.current.metric("dialog_width"), self.theme.current.metric("result_dialog_height"))
         self.content = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
         self.form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
-        self.content.addLayout(self.form)
+        if scrollable:
+            scroll = CdwScrollArea(theme=self.theme)
+            body = CdwWidget(theme=self.theme)
+            body.setLayout(self.form)
+            scroll.setWidget(body)
+            self.content.addWidget(scroll, 1)
+            self.resize(self.width(), self.theme.current.metric("archive_dialog_height"))
+        else:
+            self.content.addLayout(self.form)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
 

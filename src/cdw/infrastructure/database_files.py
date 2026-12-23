@@ -7,12 +7,13 @@ from uuid import uuid4
 
 import duckdb
 
-from cdw.domain.contracts import CdwError, ErrorCode, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.contracts import CdwError, ErrorCode, KeyPolicy, TABLE_NAME_PATTERN, WriteMode
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_queries import fetch_result
 from cdw.infrastructure.duckdb_session import (
-    INTERNAL_SCHEMA, MAIN_SCHEMA, MEMORY_TARGET, RESULT_SCHEMA, qualified, quote_identifier, quote_literal,
+    INTERNAL_SCHEMA, MAIN_SCHEMA, MEMORY_TARGET, RESULT_SCHEMA, qualified, quote_identifier, quote_literal, transaction,
 )
+from cdw.infrastructure.unique_keys import write_archive_rows
 
 
 class DatabaseFiles:
@@ -65,20 +66,34 @@ class DatabaseFiles:
             cursor = db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}")
             return fetch_result(cursor, started, cancel)
 
-    def write(self, path, name, mode, sql, parameters, protected):
+    def write(self, path, name, mode, sql, parameters, protected, keys=None):
+        if keys is not None and not isinstance(keys, KeyPolicy):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
         if not isinstance(name, str) or not TABLE_NAME_PATTERN.fullmatch(name) or not isinstance(mode, WriteMode):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.invalid"))
         with self._open(path, writing=True, protected=protected) as (db, catalog, destination):
             table = qualified(catalog, MAIN_SCHEMA, name)
             exists = any(schema == MAIN_SCHEMA and original.lower() == name for schema, original in self._tables(db, catalog))
-            # A single statement commits atomically. Never replace the database file.
-            if exists and mode == WriteMode.APPEND:
+            append = exists and mode == WriteMode.APPEND
+            if append:
                 current = db.execute(f"DESCRIBE {table}").fetchall()
                 incoming = db.execute(f"DESCRIBE {sql}", parameters).fetchall()
                 if [r[:2] for r in current] != [r[:2] for r in incoming]:
                     raise CdwError(ErrorCode.SCHEMA_MISMATCH)
+            create = "CREATE OR REPLACE" if exists else "CREATE"
+            if keys and keys.unique_columns:
+                # Materialize the filtered, ordered rows once so duplicate resolution
+                # uses the same order on every pass, including for positional queries.
+                source = quote_identifier("_cdw_archive_" + uuid4().hex)
+                with transaction(db):
+                    db.execute(f"CREATE TEMP TABLE {source} AS {sql}", parameters)
+                    columns = [row[0] for row in db.execute(f"DESCRIBE {source}").fetchall()]
+                    if not append:
+                        db.execute(f"{create} TABLE {table} AS SELECT * FROM {source} LIMIT 0")
+                    write_archive_rows(db, keys, table, columns, source, append=append)
+                    db.execute(f"DROP TABLE {source}")
+            elif append:
                 db.execute(f"INSERT INTO {table} {sql}", parameters)
             else:
-                create = "CREATE OR REPLACE" if exists else "CREATE"
                 db.execute(f"{create} TABLE {table} AS {sql}", parameters)
             return str(destination)

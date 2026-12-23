@@ -13,7 +13,7 @@ import pytest
 
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
-from cdw.domain.contracts import CdwError, CommandOutput, ErrorCode, ExecutionPolicy, OutputFormat, RunState, WriteMode
+from cdw.domain.contracts import CdwError, CommandOutput, ErrorCode, ExecutionPolicy, OutputFormat, RunState
 from cdw.domain.parsing import ParseSpec
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.parsers import OutputParser
@@ -200,21 +200,21 @@ def test_reader_without_arrow_export_supports_preview_and_collection(tmp_path):
         assert count == 1 and "stderr" not in history[0]
         assert service.run_details(history[0]["id"]) == service.list_runs()[0]
         Frame.rows = ((1, "x", 3), (2, "y", 4))
-        service.collect_definition(replace(preset, write_mode=WriteMode.APPEND))
+        service.collect_definition(preset)
         sql = f"SELECT * FROM {preset.qualified_table} ORDER BY a NULLS FIRST"
-        assert service.query(preset.id, sql).rows == preview.rows + Frame.rows
+        assert service.query(preset.id, sql).rows == Frame.rows
         valid = Frame.rows
         Frame.rows = ((3.6, "truncated", 3), (2, "y", 4))
         with pytest.raises(CdwError) as error:
             service.collect(preset.id)
         assert error.value.code is ErrorCode.SCHEMA_MISMATCH
         Frame.rows = valid
-        assert service.query(preset.id, sql).rows == preview.rows + valid
+        assert service.query(preset.id, sql).rows == valid
         for bad in (["mystery", "VARCHAR", "BIGINT"], ["int64"], ["Int64"] * 4):
             Frame.dtypes = bad
             with pytest.raises(CdwError) as error:
                 service.collect(preset.id)
             assert error.value.code is ErrorCode.SCHEMA_MISMATCH
-            assert service.query(preset.id, sql).rows == preview.rows + Frame.rows
+            assert service.query(preset.id, sql).rows == Frame.rows
     finally:
         service.close()

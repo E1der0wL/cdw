@@ -1,20 +1,16 @@
-
-from cdw.i18n import tr
-from cdw.ui.design.preview import DesignPreviewDialog
-from importlib.metadata import version
-from cdw import __version__
-from cdw.branding import APP_NAME
-from cdw.config import BYTES_PER_MIB
-from cdw.ui.pages.base import BasePage, PageId, PageSpec
 from dataclasses import replace
 
 from qtpy.QtGui import QFontDatabase
 
 from cdw.domain.appearance import AppearanceSettings, FONT_SIZE_RANGE, ThemeMode, UI_SCALE_RANGE
 from cdw.domain.contracts import CdwError
+from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
-from cdw.ui.widgets import CdwButton, CdwColorEdit, CdwComboBox, CdwDoubleSpinBox, CdwFormLayout, CdwHBoxLayout, CdwLabel, CdwSection, CdwSectionGroup
+from cdw.ui.pages.base import BasePage, PageId, PageSpec
+from cdw.ui.widgets import (
+    CdwButton, CdwColorEdit, CdwComboBox, CdwDoubleSpinBox, CdwFormLayout, CdwLabel, CdwSection,
+)
 
 
 class SettingsPage(BasePage):
@@ -27,7 +23,6 @@ class SettingsPage(BasePage):
     COLOR_FIELDS = (("accent", "accent"), ("background", "window"),
                     ("secondary_background", "secondary_surface"), ("foreground", "text"))
     TEXT = {
-        'environment_details': tr('ui.pages.settings.text.environment_details'),
         'title': tr('pages.settings.title'),
         'subtitle': tr('ui.pages.settings.text.subtitle'),
         'appearance': tr('ui.pages.settings.text.appearance'),
@@ -44,24 +39,18 @@ class SettingsPage(BasePage):
         'system_font': tr('ui.pages.settings.text.system_font'),
         'missing_font': tr('ui.pages.settings.text.missing_font'),
         'font_help': tr('ui.pages.settings.text.font_help'),
-        'preview': tr('ui.pages.settings.text.preview'),
         'reset': tr('ui.pages.settings.text.reset'),
         'saved': tr('ui.pages.settings.text.saved'),
         'failed': tr('ui.pages.settings.text.failed'),
-        'environment': tr('ui.pages.settings.text.environment'),
-        'buttons': tr('ui.pages.settings.text.buttons'),
     }
 
     SPEC = PageSpec(PageId.SETTINGS, TEXT["title"], TEXT["title"], TEXT["subtitle"], IconName.SETTINGS)
-    def __init__(self, config, parent=None, *, theme=None):
-        self.config = config
+
+    def __init__(self, parent=None, *, theme=None):
         super().__init__(parent, theme=theme)
         self.build_content()
 
     def build_content(self):
-        config = self.config
-        environment = SettingsPage.TEXT["environment_details"].format(directory=config.data_directory, timeout=config.execution_policy.timeout_seconds, mib=config.execution_policy.max_output_bytes // BYTES_PER_MIB, rows=config.query_policy.preview_rows, qt_version=version("PySide6"), app_name=APP_NAME, version=__version__)
-        sections = CdwSectionGroup(theme=self.theme)
         card = CdwSection(SettingsPage.TEXT["appearance"], theme=self.theme)
         form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
         card.content.addLayout(form)
@@ -94,27 +83,14 @@ class SettingsPage(BasePage):
         for key, control in zip(("mode", *(name for name, _ in SettingsPage.COLOR_FIELDS), "font", "code_font", "font_size", "scale"), self._controls):
             form.addRow(SettingsPage.TEXT[key], control)
         self.scale_spin.setAccessibleDescription(SettingsPage.TEXT["font_help"])
-        sections.add_section(card)
-        actions = CdwHBoxLayout(theme=self.theme)
-        self.preview_button = CdwButton(SettingsPage.TEXT["preview"], icon=IconName.TABLE, theme=self.theme)
-        self.preview_button.clicked.connect(self._preview)
         self.reset_button = CdwButton(SettingsPage.TEXT["reset"], icon=IconName.RESET, theme=self.theme)
         self.reset_button.setObjectName("appearance_reset")
         self.reset_button.clicked.connect(lambda: self._save(AppearanceSettings()))
-        actions.addWidget(self.preview_button)
-        actions.addWidget(self.reset_button)
-        actions.addStretch()
-        card.content.addLayout(actions)
+        card.header.addWidget(self.reset_button)
         self.feedback = CdwLabel(self.theme.load_warning, role=TextRole.MUTED, theme=self.theme)
         self.feedback.setWordWrap(True)
         card.content.addWidget(self.feedback)
-        info_card = CdwSection(SettingsPage.TEXT["environment"], theme=self.theme)
-        info = info_card.content
-        environment_label = CdwLabel(environment, role=TextRole.MUTED, theme=self.theme)
-        environment_label.setWordWrap(True)
-        info.addWidget(environment_label)
-        sections.add_section(info_card)
-        self.content.addWidget(sections)
+        self.content.addWidget(card)
         self.content.addStretch()
         self._load(self.theme.current)
         self.theme.changed.connect(self._load)
@@ -174,6 +150,3 @@ class SettingsPage(BasePage):
             self._show_save_error(exc)
             return
         self.feedback.setText(SettingsPage.TEXT["saved"])
-
-    def _preview(self):
-        DesignPreviewDialog(self, theme=self.theme).exec()

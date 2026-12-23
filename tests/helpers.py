@@ -6,7 +6,7 @@ import sys
 from uuid import uuid4
 
 from cdw.config import DEFAULT_CSV_DELIMITER, DEFAULT_ENCODING
-from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget, WriteMode
+from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget
 
 
 INVENTORY_ROWS = (
@@ -26,7 +26,7 @@ def make_preset(config, *, memory=False):
         environment=dict(os.environ), output_format=OutputFormat.JSON,
         encoding=DEFAULT_ENCODING, csv_delimiter=DEFAULT_CSV_DELIMITER,
         storage=StorageTarget(StorageMode.MEMORY, None) if memory else StorageTarget(StorageMode.FILE, str(config.default_database)),
-        table_name="host_inventory", write_mode=WriteMode.REPLACE, execution=config.execution_policy,
+        table_name="host_inventory", execution=config.execution_policy,
     )
 
 

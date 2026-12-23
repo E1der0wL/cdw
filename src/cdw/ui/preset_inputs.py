@@ -5,7 +5,7 @@ import os
 import shlex
 
 from cdw.config import DEFAULT_CSV_DELIMITER
-from cdw.domain.contracts import CommandMode, DuplicatePolicy, KeyMatch, OutputFormat, Preset, StorageMode, StorageTarget, WriteMode
+from cdw.domain.contracts import CommandMode, OutputFormat, Preset, StorageMode, StorageTarget
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
 
@@ -118,10 +118,6 @@ class PresetInputs:
     encoding: str
     parsing: ParsingInputs
     table: str
-    write_mode: WriteMode
-    unique_columns: tuple[str, ...] = ()
-    key_match: KeyMatch = KeyMatch.ALL
-    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
 
     def build(self, preset_id: str, *, preview: bool = False) -> Preset:
         argv = split_command_line(self.command)
@@ -132,6 +128,5 @@ class PresetInputs:
             environment=self.environment, output_format=self.parsing.output_format,
             encoding=self.encoding.strip(), csv_delimiter=delimiter,
             storage=StorageTarget(StorageMode.MEMORY, None), table_name=self.table.strip(),
-            write_mode=self.write_mode, command_mode=CommandMode.DIRECT, parsing=parsing,
-            unique_columns=self.unique_columns, key_match=self.key_match, duplicate_policy=self.duplicate_policy,
+            command_mode=CommandMode.DIRECT, parsing=parsing,
         )

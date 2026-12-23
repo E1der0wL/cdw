@@ -11,7 +11,6 @@ from qtpy.QtWidgets import QDialog, QTableWidgetItem
 from cdw.application.tasks import TaskService
 from cdw.domain.contracts import CdwError, CommandMode
 from cdw.domain.tasks import TaskInputFormat
-from cdw.ui.controller import Operation
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, TextRole
 from cdw.ui.task_dialog import TaskDialog
@@ -58,11 +57,8 @@ class TasksPage(BasePage):
         self.refresh_button = CdwButton(TasksPage.TEXT["refresh"], icon=IconName.REFRESH, theme=self.theme)
         self.run_button = CdwButton(self.TEXT["run"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY, theme=self.theme)
         self.run_button.setObjectName("run_task")
-        self.cancel_button = CdwButton(tr("common.cancel"), icon=IconName.STOP, theme=self.theme)
-        self.cancel_button.hide()
-        self.cancel_button.clicked.connect(lambda: self.controller.cancel())
         self.run_button.setAccessibleDescription(self.TEXT["run_hint"])
-        for button in (self.new_button, self.edit_button, self.delete_button, self.refresh_button, self.cancel_button, self.run_button):
+        for button in (self.new_button, self.edit_button, self.delete_button, self.refresh_button, self.run_button):
             section.header.addWidget(button)
         self.table = CdwListTable(TasksPage.HEADERS, theme=self.theme)
         self.table.setObjectName("tasks_table")
@@ -91,11 +87,6 @@ class TasksPage(BasePage):
 
     def set_busy(self, busy: bool):
         self._busy = busy
-        state = getattr(self.controller, "state", None)
-        running = busy and state is not None and state.operation == Operation.TASK
-        self.cancel_button.setVisible(running)
-        self.cancel_button.setEnabled(running and state.can_cancel)
-        self.run_button.setVisible(not running)
         self.new_button.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
         self._selection_changed()

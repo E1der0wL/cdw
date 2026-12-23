@@ -26,8 +26,7 @@ from cdw.ui.design.spec import ButtonVariant, LayoutRole, MetricMode, MetricRule
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.preset_dialog import PresetDialog
-from cdw.ui.design.preview import DesignPreviewDialog
-from cdw.ui.widgets import CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwLabel, CdwLineEdit, CdwListTable, CdwTitleArea, CdwVBoxLayout
+from cdw.ui.widgets import CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwLabel, CdwLineEdit, CdwListTable, CdwSection, CdwTitleArea, CdwVBoxLayout
 
 
 @pytest.fixture(scope="module")
@@ -489,13 +488,17 @@ def test_modes_and_custom_accent_are_applied(application, mode, accent):
     panel.deleteLater()
 
 
-def test_widget_gallery_dark_and_scaled_layout_remain_accessible(application, window):
-    window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, ui_scale=1.25).with_active_colors(accent="#85b4ff"))
-    preview = DesignPreviewDialog(window, theme=window.theme)
-    preview.show()
+def test_settings_only_show_appearance_and_reset(application, window):
+    window.show_page(PageId.SETTINGS)
+    page = window.page(PageId.SETTINGS)
     application.processEvents()
-    capture(application, preview, "gallery-dark-blue")
-    preview.close()
+    assert len(page.findChildren(CdwSection)) == 1
+    assert page.reset_button.isVisible()
+    assert all(button.text() != "디자인 미리보기" for button in page.findChildren(CdwButton))
+    assert all("현재 작업 환경" not in label.text() for label in page.findChildren(CdwLabel))
+
+
+def test_dark_scaled_settings_remain_accessible(application, window):
     window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, font_size=20, ui_scale=1.5))
     window.show_page(PageId.SETTINGS)
     application.processEvents()

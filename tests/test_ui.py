@@ -18,9 +18,13 @@ from qtpy.QtWidgets import QApplication, QLabel, QLineEdit
 
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
-from cdw.domain.contracts import CommandMode, DuplicatePolicy, ExecutionPolicy, KeyMatch, OutputFormat, StorageMode, WriteMode
+from cdw.domain.contracts import (
+    CdwError, CommandMode, DuplicatePolicy, ErrorCode, ExecutionPolicy, KeyMatch, OutputFormat,
+    Progress, RunState, StorageMode,
+)
 from cdw.i18n import tr
 from cdw.server.client import RemoteApplicationService
+from cdw.ui.controller import Operation
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.log_dialog import LogDialog
@@ -123,7 +127,7 @@ def test_invalid_command_returns_to_command_tab_without_saving(application, tmp_
         dialog.show()
         dialog.name_edit.setText("invalid")
         dialog.command_edit.setText(line)
-        dialog.tabs.setCurrentIndex(2)
+        dialog.tabs.setCurrentIndex(1)
         dialog.save_button.click()
         assert dialog.feedback.isVisible() and dialog.feedback.text()
         assert dialog.tabs.currentWidget() is dialog.command_page
@@ -173,16 +177,16 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
     dialog.show()
     try:
         dialog.name_edit.setText("CSV collection")
-        labels = {label.text() for label in dialog.storage.findChildren(QLabel)}
+        labels = {label.text() for label in dialog.command.findChildren(QLabel)}
         assert tr("ui.preset_dialog.labels.table") in labels
         assert tr("ui.preset_dialog.labels.timeout") not in labels
         assert tr("ui.preset_dialog.labels.output") not in labels
         dialog.infer_types_combo.setCurrentIndex(dialog.infer_types_combo.findData("strings"))
         assert dialog.findChildren(CdwTabWidget) == [dialog.tabs]
         assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == [
-            tr("collection.preset.command_tab"), tr("collection.preset.parsing_tab"), tr("collection.preset.storage_tab")]
+            tr("collection.preset.command_tab"), tr("collection.preset.parsing_tab")]
         assert not dialog.command_page.findChildren(CdwComboBox)
-        assert all(widget.isVisible() for widget in (dialog.command_edit, dialog.cwd_edit, dialog.environment_editor))
+        assert all(widget.isVisible() for widget in (dialog.command_edit, dialog.cwd_edit, dialog.table_edit, dialog.environment_editor))
         dialog.command_edit.setText(f'''"{sys.executable}" -c "print('host,count\\nalpha,2\\nbeta,3')"''')
         dialog.cwd_edit.clear()
         dialog.table_edit.setText("parsed_commands")
@@ -204,7 +208,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         environment.table.selectRow(removed)
         QTest.mouseClick(environment.remove_button, Qt.LeftButton)
         assert "CDW_REMOVE_IN_DIALOG" not in environment.environment()
-        assert not hasattr(dialog.storage, "storage_combo") and not hasattr(dialog.storage, "path_edit")
+        assert not hasattr(dialog, "storage") and dialog.command.isAncestorOf(dialog.table_edit)
         QTest.mouseClick(dialog.preview_button, Qt.LeftButton)
         deadline = time.monotonic() + 10
         while dialog._preview_busy and time.monotonic() < deadline:
@@ -424,6 +428,47 @@ def test_click_preview_header_retypes_cached_output_and_persists_by_name(applica
         application.processEvents()
 
 
+def test_data_edit_reports_load_error_then_opens_and_saves(application, remote_service, monkeypatch):
+    preset = remote_service.save_preset(make_preset(remote_service.config, memory=True))
+    window = MainWindow(remote_service)
+    window.show()
+    wait_idle(application, window)
+    window.show_page(PageId.SQL)
+    page = window.page(PageId.SQL)
+
+    def missing(identifier):
+        raise CdwError(ErrorCode.NOT_FOUND, identifier)
+
+    opened = []
+
+    def rename():
+        dialog = application.activeModalWidget()
+        if isinstance(dialog, PresetDialog):
+            opened.append(dialog.original.id)
+            dialog.name_edit.setText("Renamed inventory")
+            QTest.mouseClick(dialog.save_button, Qt.LeftButton)
+        if dialog and dialog.isVisible():
+            dialog.reject()
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(remote_service, "get_preset", missing)
+            QTest.mouseClick(page.edit_button, Qt.LeftButton)
+            assert window.log_dialog.isVisible()
+            assert preset.id in window.log_dialog.log_view.toPlainText()
+            window.log_dialog.close()
+        QTimer.singleShot(50, page, rename)
+        QTest.mouseClick(page.edit_button, Qt.LeftButton)
+        wait_idle(application, window)
+        assert opened == [preset.id]
+        assert page.selected_preset_id == preset.id
+        assert page.preset_combo.currentText() == "Renamed inventory"
+        assert remote_service.get_preset(preset.id).name == "Renamed inventory"
+    finally:
+        window.close()
+        application.processEvents()
+
+
 def test_user_registers_collects_and_queries(application, remote_service, monkeypatch):
     window = MainWindow(remote_service)
     window.show()
@@ -599,13 +644,18 @@ def test_preview_cancel_ignores_late_success_and_waits_for_worker(application, t
         if close_window:
             dialog.close()
         else:
-            dialog.stop_preview_button.click()
+            QTest.qWait(dialog.busy_overlay.DELAY_MS + 100)
+            assert dialog.busy_overlay.isVisible()
+            assert dialog.busy_overlay.cancel_button.isVisible()
+            QTest.mouseClick(dialog.busy_overlay.cancel_button, Qt.LeftButton)
+            assert dialog.busy_overlay.status.text() == tr("busy.cancel")
         assert cancelled.wait(3)
         assert dialog.isVisible() and dialog._preview_busy and not dialog.save_button.isEnabled()
         release.set()
         deadline = time.monotonic() + 5
         while dialog._preview_busy and time.monotonic() < deadline:
             QTest.qWait(10)
+        assert not dialog.busy_overlay.isVisible()
         assert not dialog._preview_busy and dialog._preview_result is None
         assert dialog.isVisible() is (not close_window)
         if not close_window:
@@ -618,24 +668,160 @@ def test_preview_cancel_ignores_late_success_and_waits_for_worker(application, t
         service.close()
 
 
-def test_key_configuration_survives_remote_registration(application, remote_service):
-    preset = replace(make_preset(remote_service.config, memory=True), write_mode=WriteMode.APPEND)
-    dialog = PresetDialog(remote_service, preset)
-    tab = dialog.storage
-    tab.key_edit.setText("hostname, role")
+def test_literal_unique_column_names_apply_only_to_archive(application, remote_service, monkeypatch, tmp_path):
+    import duckdb
+    from cdw.ui.database_dialogs import SaveDatabaseDialog
+
+    names = ('host, name', 'role "A" & type')
+    data = json.dumps([dict.fromkeys(names, "one"), dict.fromkeys(names, "one")])
+    preset = replace(make_preset(remote_service.config, memory=True),
+                     arguments=("-c", f"print({data!r})"))
+    remote_service.save_preset(preset)
+    assert remote_service.collect(preset.id).total_rows == 2
+    snapshot = remote_service.query_workspace(preset.id, f"SELECT * FROM {preset.qualified_table}")
+    dialog = SaveDatabaseDialog("sample", tmp_path, columns=snapshot.result.columns)
+    dialog.show()
+    tab = dialog.destination.write
+    editor = tab.key_editor
+    try:
+        editor.rows[0].field.setText(names[0])
+        assert tab.key_editor.values() == (names[0],)
+        assert tab.match_combo.isHidden()
+        QTest.keyClick(editor.rows[0].field, Qt.Key_Return)
+        assert dialog.isVisible() and len(editor.rows) == 2
+        assert tab.key_editor.values() == (names[0],)
+        def choose(menu, *args):
+            first, second = menu.actions()
+            assert not first.isEnabled() and second.data() == names[1]
+            return second
+        monkeypatch.setattr(CdwMenu, "exec", choose)
+        editor.rows[1].field.action_button.click()
+        assert tab.key_editor.values() == names
+        assert not tab.match_combo.isHidden()
+        tab.conflict_combo.setCurrentIndex(tab.conflict_combo.findData(DuplicatePolicy.IGNORE))
+        dialog._save()
+        assert dialog.keys.unique_columns == names
+        remote_service.save_database(snapshot.id, dialog.path, dialog.name, dialog.mode, keys=dialog.keys)
+        with duckdb.connect(dialog.path, read_only=True) as db:
+            assert db.execute("SELECT * FROM sample").fetchall() == [("one", "one")]
+        assert remote_service.collect(preset.id).total_rows == 2
+    finally:
+        remote_service.release_result(snapshot.id)
+        dialog.close()
+
+
+def test_archive_keys_reset_on_new_dialog(application, tmp_path):
+    from cdw.ui.database_dialogs import SaveDatabaseDialog
+    dialog = SaveDatabaseDialog("sample", tmp_path)
+    tab = dialog.destination.write
+    keys = tab.key_editor
+    keys.rows[0].field.setText("hostname")
+    keys.add_button.click()
+    keys.rows[1].field.setText("role")
     tab.match_combo.setCurrentIndex(tab.match_combo.findData(KeyMatch.ANY))
     tab.conflict_combo.setCurrentIndex(tab.conflict_combo.findData(DuplicatePolicy.IGNORE))
-    dialog._save()
-    saved = remote_service.get_preset(preset.id)
-    assert saved.unique_columns == ("hostname", "role")
-    assert saved.key_match == KeyMatch.ANY and saved.duplicate_policy == DuplicatePolicy.IGNORE
-    reopened = PresetDialog(remote_service, saved)
+    assert tab.policy().unique_columns == ("hostname", "role")
+    assert tab.policy().key_match == KeyMatch.ANY
+    assert tab.policy().duplicate_policy == DuplicatePolicy.IGNORE
+    keys.rows[0].remove_button.click()
+    assert keys.values() == ("role",) and tab.policy().key_match == KeyMatch.ALL
+    keys.rows[0].remove_button.click()
+    assert not keys.values() and tab.policy().duplicate_policy == DuplicatePolicy.ERROR
+    keys.rows[0].field.setText("hostname")
+    dialog.close()
+    reopened = SaveDatabaseDialog("sample", tmp_path)
+    assert not reopened.destination.write.policy().unique_columns
+    reopened.close()
+
+
+def test_busy_overlay_blocks_content_and_restores_input_on_cancel(application, remote_service, monkeypatch):
+    cancelled = threading.Event()
+    release = threading.Event()
+
+    def slow_query(preset_id, sql, cancel):
+        if cancel.wait(5):
+            cancelled.set()
+        release.wait(5)
+        raise CdwError(ErrorCode.CANCELLED)
+
+    monkeypatch.setattr(remote_service, "query_workspace", slow_query)
+    window = MainWindow(remote_service)
+    window.show()
     try:
-        assert reopened._candidate() == saved
-        assert remote_service.collect(saved.id).total_rows == 4
-        assert remote_service.collect(saved.id).inserted_rows == 0
-        reopened.storage.key_edit.clear()
-        assert reopened._candidate() == preset
+        wait_idle(application, window)
+        window.show_page(PageId.SQL)
+        page = window.page(PageId.SQL)
+        page.sql_editor.setPlainText("SELECT 42")
+        page.sql_editor.setFocus()
+        overlay = window.busy_overlay
+        page.run_query()
+        assert not overlay.isVisible()
+        home = window.nav_buttons[PageId.HOME]
+        QTest.mouseClick(home, Qt.LeftButton)
+        assert page.isVisible()
+        QTest.qWait(overlay.DELAY_MS + 100)
+        assert overlay.isVisible() and overlay.cancel_button.isVisible()
+        assert overlay.status.text() == tr("busy.query")
+        assert overlay.spinner.percent is None
+        assert overlay.hint.text() == "잠시만 기다려 주세요"
+        stack = [overlay.spinner, overlay.status, overlay.hint, overlay.cancel_button]
+        for upper, lower in zip(stack, stack[1:]):
+            assert upper.geometry().bottom() < lower.geometry().top()
+            assert abs(upper.geometry().center().x() - lower.geometry().center().x()) <= 1
+        window.resize(1070, 700)
+        QTest.qWait(100)
+        assert overlay.geometry() == window.contentsRect()
+        assert window.childAt(home.mapTo(window, home.rect().center())) is overlay
+        triggered = []
+        page.query_shortcut.activated.connect(lambda: triggered.append(True))
+        QTest.keyClick(page.sql_editor, Qt.Key_Return, Qt.ControlModifier)
+        QTest.mouseClick(home, Qt.LeftButton)
+        assert page.isVisible() and not triggered
+        QTest.keyClick(overlay, Qt.Key_Escape)
+        assert cancelled.wait(2)
+        assert overlay.status.text() == tr("busy.cancel") and not overlay.cancel_button.isVisible()
+        release.set()
+        wait_idle(application, window)
+        assert not overlay.isVisible() and page.sql_editor.hasFocus()
+        QTest.mouseClick(home, Qt.LeftButton)
+        assert window.page(PageId.HOME).isVisible()
     finally:
-        reopened.close()
-        dialog.close()
+        release.set()
+        window.controller.cancel()
+        wait_idle(application, window)
+        window.close()
+
+
+def test_busy_overlay_tracks_saving_and_does_not_flash_after_completion(application, remote_service, monkeypatch):
+    release = threading.Event()
+
+    def saving(preset_id, cancel, report):
+        report(Progress("run", RunState.SAVING, "saving"))
+        release.wait(5)
+        raise CdwError(ErrorCode.STORAGE_FAILED)
+
+    monkeypatch.setattr(remote_service, "collect", saving)
+    window = MainWindow(remote_service)
+    window.show()
+    try:
+        wait_idle(application, window)
+        overlay = window.busy_overlay
+        assert window.controller.collect("preset")
+        QTest.qWait(overlay.DELAY_MS + 100)
+        assert overlay.isVisible() and overlay.status.text() == tr("run.saving")
+        assert overlay.spinner.percent == 75
+        assert not overlay.cancel_button.isVisible()
+        QTest.keyClick(overlay, Qt.Key_Escape)
+        assert not window.controller.state.cancellation_requested
+        release.set()
+        wait_idle(application, window)
+        assert not overlay.isVisible() and window.log_dialog.isVisible()
+        window.log_dialog.close()
+        assert window.controller.submit(Operation.CONTEXT, lambda: [])
+        wait_idle(application, window)
+        QTest.qWait(overlay.DELAY_MS + 80)
+        assert not overlay.isVisible()
+    finally:
+        release.set()
+        wait_idle(application, window)
+        window.close()

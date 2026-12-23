@@ -14,7 +14,6 @@ from cdw.application.service import ApplicationService
 from cdw.config import build_config
 from cdw.domain.contracts import (
     CdwError, ErrorCode, ExecutionPolicy, OutputFormat, QueryPolicy, RunState,
-    WriteMode,
 )
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.infrastructure.profile_lock import ProfileLock
@@ -76,19 +75,15 @@ def test_supported_output_formats(service, format, raw, expected):
     assert service.query(preset.id, f"SELECT * FROM {preset.qualified_table}").rows == expected
 
 
-def test_replace_append_and_schema_mismatch_preserve_data(service):
+def test_recollection_replaces_previous_rows_and_schema(service):
     preset = output(service, '[{"id":1}]')
     service.collect(preset.id)
     service.collect(preset.id)
     assert service.query(preset.id, "SELECT count(*) FROM source.host_inventory").rows == ((1,),)
-    service.save_preset(replace(preset, write_mode=WriteMode.APPEND))
+    service.save_preset(replace(preset, arguments=("-c", """print('[{"other":2},{"other":2}]')""")))
     assert service.collect(preset.id).total_rows == 2
-    service.save_preset(replace(preset, write_mode=WriteMode.APPEND, arguments=("-c", "print('{\"other\": 1}')")))
-    with pytest.raises(CdwError) as error:
-        service.collect(preset.id)
-    assert error.value.code is ErrorCode.SCHEMA_MISMATCH
-    assert service.query(preset.id, "SELECT * FROM source.host_inventory").rows == ((1,), (1,))
-    assert service.list_runs()[0].state is RunState.FAILED
+    assert service.query(preset.id, "SELECT other FROM source.host_inventory").rows == ((2,), (2,))
+    assert service.list_runs()[0].state is RunState.SUCCEEDED
 
 
 @pytest.mark.parametrize(("program", "code"), [

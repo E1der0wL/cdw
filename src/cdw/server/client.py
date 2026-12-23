@@ -38,7 +38,10 @@ class ServerClient:
                 self.codec.send(connection, {"version": self.codec.VERSION, "token": descriptor["token"]})
                 self.codec.send(connection, {"session": self.session, "method": method,
                                              "arguments": arguments, "keywords": keywords, "chunked_response": True})
-                response = self.codec.receive(connection, chunked=True)
+                try:
+                    response = self.codec.receive(connection, chunked=True)
+                except (TypeError, KeyError) as error:
+                    raise CdwError(ErrorCode.INTERNAL, tr("server.incompatible_response")) from error
         except (OSError, ValueError, KeyError) as error:
             raise CdwError(ErrorCode.INTERNAL, tr("server.connection_failed").format(details=str(error))) from error
         if not response["ok"]:
@@ -261,8 +264,8 @@ class RemoteApplicationService:
     def export_result(self, snapshot_id, path, format, delimiter=DEFAULT_EXPORT_DELIMITER, row_indices=None):
         return self.client.run("export_result", snapshot_id, path, format, delimiter=delimiter, row_indices=row_indices)
 
-    def save_database(self, snapshot_id, path, name, mode, row_indices=None):
-        return self.client.run("save_database", snapshot_id, str(path), name, mode, row_indices)
+    def save_database(self, snapshot_id, path, name, mode, row_indices=None, keys=None):
+        return self.client.run("save_database", snapshot_id, str(path), name, mode, row_indices, keys=keys)
 
     def database_tables(self, path):
         return self.client.run("database_tables", str(path))

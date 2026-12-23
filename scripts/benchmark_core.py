@@ -17,7 +17,7 @@ from cdw.application.service import ApplicationService
 from cdw.application.tasks import TaskService
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.config import build_config
-from cdw.domain.contracts import OutputFormat, Preset, QueryResult, StorageMode, StorageTarget, WriteMode
+from cdw.domain.contracts import OutputFormat, Preset, QueryResult, StorageMode, StorageTarget
 from cdw.domain.filtering import ColumnFilter, ColumnKind, FilterOperator, compile_filter, distinct_values
 from cdw.domain.parsing import ParseSpec
 from cdw.infrastructure.parsers import OutputParser
@@ -129,7 +129,7 @@ def main():
             working_directory=None, environment={"SAMPLE": "x" * 1024},
             output_format=OutputFormat.CSV, encoding="utf-8", csv_delimiter=",",
             storage=StorageTarget(StorageMode.MEMORY, None), table_name="sample",
-            write_mode=WriteMode.REPLACE, execution=config.execution_policy,
+            execution=config.execution_policy,
             parsing=ParseSpec(default_rules=True),
         )
         try:

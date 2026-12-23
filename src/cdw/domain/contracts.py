@@ -230,6 +230,23 @@ def validate_definition_identity(identifier: str, name: str) -> str:
 
 
 @dataclass(frozen=True)
+class KeyPolicy:
+    unique_columns: tuple[str, ...] = ()
+    key_match: KeyMatch = KeyMatch.ALL
+    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
+
+    def __post_init__(self):
+        if (not isinstance(self.unique_columns, (tuple, list))
+                or any(not isinstance(c, str) or not c.strip() or "\0" in c for c in self.unique_columns)
+                or len({c.casefold() for c in self.unique_columns}) != len(self.unique_columns)
+                or not isinstance(self.key_match, KeyMatch)
+                or not isinstance(self.duplicate_policy, DuplicatePolicy)
+                or (not self.unique_columns and self.duplicate_policy != DuplicatePolicy.ERROR)):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
+        object.__setattr__(self, "unique_columns", tuple(self.unique_columns))
+
+
+@dataclass(frozen=True)
 class Preset:
     id: str
     name: str
@@ -242,14 +259,10 @@ class Preset:
     csv_delimiter: str
     storage: StorageTarget
     table_name: str
-    write_mode: WriteMode
     execution: InitVar[ExecutionPolicy | None] = None
     command_mode: CommandMode = CommandMode.DIRECT
     shell_script: str = ""
     parsing: ParseSpec = field(default_factory=ParseSpec)
-    unique_columns: tuple[str, ...] = ()
-    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
-    key_match: KeyMatch = KeyMatch.ALL
 
     def __post_init__(self, execution):
         # Accept legacy constructors without carrying their limits into a collection.
@@ -259,20 +272,12 @@ class Preset:
         command = self.command
         if any(not isinstance(value, str) or "\0" in value for value in (self.csv_delimiter, self.table_name)):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["strings"])
-        if not isinstance(self.output_format, OutputFormat) or not isinstance(self.write_mode, WriteMode):
+        if not isinstance(self.output_format, OutputFormat):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["modes"])
         if not isinstance(self.storage, StorageTarget):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["storage_type"])
         if not TABLE_NAME_PATTERN.fullmatch(self.table_name):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["table"])
-        if (not isinstance(self.unique_columns, (tuple, list))
-                or any(not isinstance(c, str) or not c.strip() or "\0" in c for c in self.unique_columns)
-                or len({c.casefold() for c in self.unique_columns}) != len(self.unique_columns)
-                or not isinstance(self.key_match, KeyMatch)
-                or not isinstance(self.duplicate_policy, DuplicatePolicy)
-                or (not self.unique_columns and self.duplicate_policy != DuplicatePolicy.ERROR)):
-            raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
-        object.__setattr__(self, "unique_columns", tuple(self.unique_columns))
         if not isinstance(self.parsing, ParseSpec):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("collection.parse.invalid_spec"))
         if self.output_format is not OutputFormat.CSV and (

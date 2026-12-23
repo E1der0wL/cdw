@@ -123,13 +123,13 @@ class DuckDBStore:
     def read_database(self, path, schema, name, cancel):
         return self._files.read(path, schema, name, cancel)
 
-    def save_database(self, snapshot_id, path, name, mode, row_indices, protected):
+    def save_database(self, snapshot_id, path, name, mode, row_indices, protected, keys=None):
         selection = self._snapshots.selection(snapshot_id, row_indices)
-        return self._files.write(path, name, mode, selection.sql, selection.parameters, protected)
+        return self._files.write(path, name, mode, selection.sql, selection.parameters, protected, keys)
 
-    def save_collection_file(self, preset, path, mode, protected):
+    def save_collection_file(self, preset, path, mode, protected, keys=None):
         sql = f"SELECT * FROM {qualified(MEMORY_CATALOG, SOURCE_SCHEMA, preset.table_name)}"
-        return self._files.write(path, preset.table_name, mode, sql, (), protected)
+        return self._files.write(path, preset.table_name, mode, sql, (), protected, keys)
 
     def execute_change(self, target, sql, sources):
         return execute_change(self._session, target, sql, sources)

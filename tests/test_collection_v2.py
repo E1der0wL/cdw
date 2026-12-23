@@ -17,7 +17,7 @@ from cdw.application.service import ApplicationService
 from cdw.config import build_config
 from cdw.domain.contracts import (
     CdwError, CommandMode, CommandSpec, ErrorCode, ExecutionPolicy, OutputFormat,
-    Preset, QueryPolicy, StorageMode, StorageTarget, WriteMode,
+    Preset, QueryPolicy, StorageMode, StorageTarget,
 )
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.domain.serialization import migrate_preset_document_v1, preset_from_dict, preset_to_dict
@@ -32,7 +32,7 @@ def collection_preset(raw="name,count\nalpha,2\n", **changes):
         arguments=("-c", f"import sys; sys.stdout.buffer.write({raw.encode('utf-8')!r})"),
         working_directory=None, environment=dict(os.environ), output_format=OutputFormat.CSV,
         encoding="utf-8", csv_delimiter=",", storage=StorageTarget(StorageMode.MEMORY, None),
-        table_name="collected_data", write_mode=WriteMode.REPLACE,
+        table_name="collected_data",
         execution=ExecutionPolicy(5, 1024 * 1024),
     )
     values.update(changes)
@@ -232,14 +232,14 @@ def test_invalid_unit_definitions_are_rejected(document):
         UnitRules.from_json(document)
 
 
-def test_preview_votes_beyond_limit_and_append_rejects_changed_unit(tmp_path):
+def test_preview_votes_beyond_limit_and_recollection_replaces_units(tmp_path):
     service = ApplicationService(build_config(tmp_path))
     path = tmp_path / "units.json"
     path.write_bytes(EXAMPLE_RULES.read_bytes())
     policy = ParseSpec(unit_rules_path=str(path), null_on_mismatch=True)
     raw = "value\n" + "1m\n" * 500 + "2s\n"
     storage = StorageTarget(StorageMode.FILE, str(service.config.default_database))
-    preset = collection_preset(raw, parsing=policy, write_mode=WriteMode.APPEND, storage=storage)
+    preset = collection_preset(raw, parsing=policy, storage=storage)
     try:
         service.save_preset(preset)
         preview = service.preview(preset)
@@ -248,16 +248,14 @@ def test_preview_votes_beyond_limit_and_append_rejects_changed_unit(tmp_path):
         service.collect(preset.id)
         service.collect(preset.id)
         other = collection_preset("value\n2km\n", id=preset.id, storage=storage,
-                                  parsing=policy, write_mode=WriteMode.APPEND)
+                                  parsing=policy)
         service.save_preset(other)
-        with pytest.raises(CdwError) as err:
-            service.collect(other.id)
-        assert err.value.code == ErrorCode.SCHEMA_MISMATCH
+        assert service.collect(other.id).total_rows == 1
         path.write_text("{}", encoding="utf-8")
         with pytest.raises(CdwError) as err:
             service.collect(other.id)
         assert err.value.code == ErrorCode.INVALID_PRESET
-        assert service.query(other.id, "SELECT count(*), max(value) FROM source.collected_data").rows == ((1002, 60),)
+        assert service.query(other.id, "SELECT count(*), max(value) FROM source.collected_data").rows == ((1, 2000),)
     finally:
         service.close()
 

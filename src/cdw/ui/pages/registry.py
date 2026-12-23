@@ -28,6 +28,6 @@ def build_pages(service, task_service, controller, theme):
         PageRegistration(sql),
         PageRegistration(SchedulerPage(service.schedules, service, task_service, theme=theme)),
         PageRegistration(tasks),
-        PageRegistration(SettingsPage(service.config, theme=theme), bottom=True),
+        PageRegistration(SettingsPage(theme=theme), bottom=True),
         PageRegistration(ProfilePage(service.config, theme=theme), bottom=True),
     )

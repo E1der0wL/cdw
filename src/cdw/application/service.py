@@ -131,11 +131,11 @@ class ApplicationService:
     def read_database(self, path, schema, name, cancel):
         return self._store.read_database(path, schema, name, cancel)
 
-    def save_database(self, snapshot_id, path, name, mode, row_indices=None):
-        return self._store.save_database(snapshot_id, path, name, mode, row_indices, (self.config.metadata_database,))
+    def save_database(self, snapshot_id, path, name, mode, row_indices=None, keys=None):
+        return self._store.save_database(snapshot_id, path, name, mode, row_indices, (self.config.metadata_database,), keys)
 
-    def save_collection_file(self, preset, path, mode):
-        return self._store.save_collection_file(preset, path, mode, (self.config.metadata_database,))
+    def save_collection_file(self, preset, path, mode, keys=None):
+        return self._store.save_collection_file(preset, path, mode, (self.config.metadata_database,), keys)
 
     def execute_change(self, preset_id, sql):
         target, sources = self._workspace(preset_id)

@@ -6,7 +6,7 @@ from cdw.i18n import tr
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QKeySequence, QShortcut
 
-from cdw.domain.contracts import StorageMode
+from cdw.domain.contracts import CdwError, StorageMode
 from cdw.ui.controller import Operation
 from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.preset_dialog import PresetDialog
@@ -25,8 +25,6 @@ class SqlPage(BasePage):
     PRESET_STORAGE_ICONS = {StorageMode.FILE: IconName.FOLDER, StorageMode.MEMORY: IconName.MEMORY}
     PREVIEW_SQL = "SELECT * FROM {table};"
     TEXT = {
-        'cancel': tr('common.cancel'),
-        'cancel_requested': tr('ui.pages.sql.text.cancel_requested'),
         'catalog': tr('ui.pages.sql.text.catalog'),
         'collect': tr('ui.pages.sql.text.collect'),
         'collected': tr('ui.pages.sql.text.collected'),
@@ -111,13 +109,9 @@ class SqlPage(BasePage):
         self.sql_editor.setObjectName("sql_editor")
         self.sql_editor.setPlaceholderText(SqlPage.TEXT["sql_hint"])
         editor_layout.addWidget(self.sql_editor, 1)
-        self.cancel_button = CdwButton(SqlPage.TEXT["cancel"], icon=IconName.STOP)
-        self.cancel_button.setObjectName("cancel")
-        self.cancel_button.clicked.connect(self.cancel)
         self.query_button = CdwButton(SqlPage.TEXT["query"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY)
         self.query_button.setObjectName("query")
         self.query_button.clicked.connect(self.run_query)
-        editor_panel.header.addWidget(self.cancel_button)
         editor_panel.header.addWidget(self.query_button)
         query_split.addWidget(editor_panel)
         self.results = QueryResultsSection(self.controller, self.task_service,
@@ -168,8 +162,15 @@ class SqlPage(BasePage):
         self._open_preset_dialog()
 
     def edit_preset(self) -> None:
-        if self.selected_preset_id:
-            self._open_preset_dialog(self.service.get_preset(self.selected_preset_id))
+        preset_id = self.selected_preset_id
+        if not preset_id or self.controller.busy:
+            return
+        try:
+            preset = self.service.get_preset(preset_id)
+        except CdwError as error:
+            self.error_requested.emit(error)
+            return
+        self._open_preset_dialog(preset)
 
     def _open_preset_dialog(self, preset=None) -> None:
         if self.controller.busy:
@@ -232,7 +233,6 @@ class SqlPage(BasePage):
         self.schema_tree.setEnabled(not busy)
         self.refresh_tables_button.setEnabled(not busy)
         self._drop_state()
-        self.cancel_button.setEnabled(self.controller.state.can_cancel)
 
     def _table_selected(self, item, column) -> None:
         if not self.controller.busy and (table := item.data(0, Qt.UserRole)):
@@ -256,10 +256,6 @@ class SqlPage(BasePage):
                 self.log(tr("data.dropped") if value is None else tr("data.changed").format(count=value))
             self.controller.context()
         self._set_busy()
-
-    def cancel(self):
-        if self.controller.cancel():
-            self.log(SqlPage.TEXT["cancel_requested"])
 
     def log(self, message):
         self.log_requested.emit(message)

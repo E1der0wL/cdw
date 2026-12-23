@@ -156,9 +156,9 @@ class Controller(QObject):
         return self.submit(Operation.EXPORT, lambda: self.service.export_result(
             snapshot_id, path, format, delimiter=delimiter, row_indices=row_indices))
 
-    def save_database(self, snapshot_id, path, name, mode, row_indices):
+    def save_database(self, snapshot_id, path, name, mode, row_indices, keys=None):
         return self.submit(Operation.SAVE_DATABASE, lambda: self.service.save_database(
-            snapshot_id, path, name, mode, row_indices))
+            snapshot_id, path, name, mode, row_indices, keys=keys))
 
     def run_source_task(self, task_id, **source):
         return self.submit(Operation.TASK, lambda: self.service.run_source_task(task_id, cancel=self._cancel, **source))

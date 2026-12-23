@@ -1,5 +1,6 @@
 """One thread owns each DuckDB engine and all its attached catalogs."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import os
@@ -22,6 +23,17 @@ MEMORY_TARGET = StorageTarget(StorageMode.MEMORY, None)
 SIMPLE_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
+@contextmanager
+def transaction(db):
+    db.execute("BEGIN TRANSACTION")
+    try:
+        yield
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -40,9 +52,6 @@ def qualified(*parts: str) -> str:
 
 def display_qualified(*parts: str) -> str:
     return ".".join(part if SIMPLE_IDENTIFIER.fullmatch(part) else quote_identifier(part) for part in parts)
-
-
-EXISTS_SQL = "SELECT count(*) FROM information_schema.tables WHERE table_catalog=current_database() AND table_schema=? AND table_name=?"
 
 
 class DuckDBSession:

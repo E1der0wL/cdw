@@ -1,13 +1,13 @@
-"""DuckDB unique keys and deterministic conflict resolution within a collection."""
+"""Per-archive conflict resolution and validation of legacy indexed tables."""
 
 import json
 from uuid import uuid4
 
 import duckdb
 
-from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, SOURCE_SCHEMA
+from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch
 from cdw.i18n import tr
-from cdw.infrastructure.duckdb_session import qualified, quote_identifier, quote_literal
+from cdw.infrastructure.duckdb_session import quote_identifier
 
 
 INDEX_PREFIX = "cdw.unique:"
@@ -29,54 +29,13 @@ def validate_stored_keys(db, schema, name, table, catalog):
         _reject_nulls(db, table, keys)
 
 
-def _rebuild_without_keys(db, table, name, owned):
-    # DuckDB keeps enforcing a dropped index until COMMIT. Rebuild the plain
-    # collection table only on a key change, preserving comments (including units).
-    # Never silently remove indexes, defaults or constraints added outside CDW.
-    meta = db.execute("""SELECT comment, index_count, check_constraint_count, has_primary_key
-        FROM duckdb_tables() WHERE database_name=current_database() AND schema_name=? AND table_name=?""",
-        [SOURCE_SCHEMA, name]).fetchone()
-    fields = db.execute("""SELECT column_name, comment, column_default, is_nullable FROM duckdb_columns()
-        WHERE database_name=current_database() AND schema_name=? AND table_name=?""",
-        [SOURCE_SCHEMA, name]).fetchall()
-    if (meta[1:] != (owned, 0, False) or any(default is not None or not nullable for _, _, default, nullable in fields)
-            or db.execute("""SELECT 1 FROM duckdb_constraints() WHERE database_name=current_database()
-                              AND schema_name=? AND table_name=? LIMIT 1""", [SOURCE_SCHEMA, name]).fetchone()):
-        raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("keys.external"))
-    db.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM {table}")
-    if meta[0] is not None:
-        db.execute(f"COMMENT ON TABLE {table} IS {quote_literal(meta[0])}")
-    for column, comment, *_ in fields:
-        if comment is not None:
-            db.execute(f"COMMENT ON COLUMN {table}.{quote_identifier(column)} IS {quote_literal(comment)}")
-
-
-def configure_keys(db, preset, table, columns, source):
-    names = preset.unique_columns
+def _source_keys(db, source, columns, names):
     for key in names:
         if key not in columns:
             raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("keys.missing").format(column=key))
     keys = tuple(map(quote_identifier, names))
     if keys:
         _reject_nulls(db, source, keys)
-    groups = [(key,) for key in names] if preset.key_match == KeyMatch.ANY else ([names] if names else [])
-    wanted = {INDEX_PREFIX + json.dumps(group): group for group in groups}
-    indexes = db.execute(INDEX_QUERY, [None, SOURCE_SCHEMA, preset.table_name, INDEX_PREFIX]).fetchall()
-    if any(marker not in wanted for _, marker in indexes):
-        _rebuild_without_keys(db, table, preset.table_name, len(indexes))
-    else:
-        for _, marker in indexes:
-            wanted.pop(marker, None)
-    if wanted:
-        _reject_nulls(db, table, keys)
-    for marker, group in wanted.items():
-        index = "cdw_key_" + uuid4().hex
-        fields = ", ".join(map(quote_identifier, group))
-        try:
-            db.execute(f"CREATE UNIQUE INDEX {index} ON {table} ({fields})")
-        except duckdb.ConstraintException as exc:
-            raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("keys.existing")) from exc
-        db.execute(f"COMMENT ON INDEX {qualified(SOURCE_SCHEMA, index)} IS {quote_literal(marker)}")
     return keys
 
 
@@ -122,17 +81,33 @@ def _merge_any(db, table, source, keys, update):
         WHERE {ordinal} IN (SELECT unnest(?::BIGINT[])) ORDER BY {ordinal}""", [json.dumps(chosen)]).fetchone()[0]
 
 
-def write_rows(db, preset, table, columns, source):
-    keys = configure_keys(db, preset, table, columns, source)
-    if not keys or preset.duplicate_policy == DuplicatePolicy.ERROR:
+def write_archive_rows(db, policy, table, columns, source, *, append):
+    """Check this write's keys without leaving constraints in the user's file."""
+    keys = _source_keys(db, source, columns, policy.unique_columns)
+    groups = [(key,) for key in keys] if policy.key_match == KeyMatch.ANY else [keys]
+
+    def check_unique(message):
+        for group in groups:
+            fields = ", ".join(group)
+            if db.execute(f"SELECT 1 FROM {table} GROUP BY {fields} HAVING count(*) > 1 LIMIT 1").fetchone():
+                raise CdwError(ErrorCode.SCHEMA_MISMATCH, message)
+
+    if append:
+        _reject_nulls(db, table, keys)
+        check_unique(tr("keys.existing"))
+    _apply_rows(db, policy, table, columns, source, keys)
+    if policy.duplicate_policy == DuplicatePolicy.ERROR:
+        check_unique(tr("keys.duplicate"))
+
+
+def _apply_rows(db, policy, table, columns, source, keys):
+    if policy.duplicate_policy == DuplicatePolicy.ERROR:
         try:
             return db.execute(f"INSERT INTO {table} SELECT * FROM {source}").fetchone()[0]
         except duckdb.ConstraintException as exc:
-            if keys:
-                raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("keys.duplicate")) from exc
-            raise
-    update = preset.duplicate_policy == DuplicatePolicy.UPDATE
-    if preset.key_match == KeyMatch.ANY and len(keys) > 1:
+            raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("keys.duplicate")) from exc
+    update = policy.duplicate_policy == DuplicatePolicy.UPDATE
+    if policy.key_match == KeyMatch.ANY and len(keys) > 1:
         return _merge_any(db, table, source, keys, update)
 
     ordinal = quote_identifier("_cdw_position_" + uuid4().hex)

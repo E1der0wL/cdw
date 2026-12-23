@@ -6,13 +6,14 @@ from uuid import uuid4
 
 from qtpy.QtCore import QTimer
 
-from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyMatch, OutputFormat, Preset, WriteMode
+from cdw.domain.contracts import CdwError, OutputFormat, Preset
 from cdw.i18n import tr
+from cdw.ui.busy_overlay import BusyOverlay
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.manager import ThemeManager
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.preset_inputs import InvalidCommandLine, PresetInputs
-from cdw.ui.preset_tabs import CommandTab, ParsingTab, StorageTab
+from cdw.ui.preset_tabs import CommandTab, ParsingTab
 from cdw.ui.preview_controller import PreviewController
 from cdw.ui.widgets import (
     CdwButton, CdwDialog, CdwDialogButtonBox, CdwFormLayout, CdwHBoxLayout, CdwLabel,
@@ -52,11 +53,7 @@ class PresetDialog(CdwDialog):
         self.preview_button.setObjectName("preview_command")
         self.preview_button.setAccessibleDescription(tr("collection.preset.preview_help"))
         self.preview_button.clicked.connect(self._preview)
-        self.stop_preview_button = CdwButton(tr("collection.preset.preview_stop"), icon=IconName.STOP, theme=self.theme)
-        self.stop_preview_button.clicked.connect(self._cancel_preview)
-        self.stop_preview_button.hide()
         footer.addWidget(self.preview_button)
-        footer.addWidget(self.stop_preview_button)
         footer.addStretch()
         buttons = CdwDialogButtonBox(theme=self.theme)
         self.save_button = buttons.add_action(tr("ui.preset_dialog.labels.update") if preset else tr("ui.preset_dialog.labels.save"),
@@ -67,14 +64,14 @@ class PresetDialog(CdwDialog):
         buttons.rejected.connect(self.reject)
         footer.addWidget(buttons)
         layout.addLayout(footer)
+        self.busy_overlay = BusyOverlay(self)
+        self.busy_overlay.cancel_requested.connect(self._cancel_preview)
 
     def _build_tabs(self, preset):
         self.command = CommandTab(preset, theme=self.theme)
         self.parsing = ParsingTab(preset, theme=self.theme)
-        self.storage = StorageTab(preset, theme=self.theme)
         self.command_page = self._add_tab(self.command, tr("collection.preset.command_tab"))
         self.parsing_page = self._add_tab(self.parsing, tr("collection.preset.parsing_tab"))
-        self._add_tab(self.storage, tr("collection.preset.storage_tab"))
         self.parsing.conversion_changed.connect(self._refresh_conversion)
         self.preview_panel = self.parsing.preview
         self.preview_panel.preview_table.column_type_selected.connect(self._set_column_type)
@@ -83,7 +80,7 @@ class PresetDialog(CdwDialog):
         self.command_edit = self.command.command_edit
         self.cwd_edit = self.command.cwd_edit
         self.environment_editor = self.command.environment_editor
-        self.table_edit = self.storage.table_edit
+        self.table_edit = self.command.table_edit
         self.format_combo = self.parsing.format_combo
         self.infer_types_combo = self.parsing.infer_types_combo
         self.edit_rules_button = self.parsing.edit_rules_button
@@ -101,14 +98,11 @@ class PresetDialog(CdwDialog):
         return scroll
 
     def _candidate(self, *, preview=False):
-        keys = () if preview else self.storage.keys()
         inputs = PresetInputs(
             name=self.name_edit.text(), command=self.command_edit.text(), directory=self.cwd_edit.text(),
             environment=self.environment_editor.environment(),
             encoding=self.parsing.encoding_edit.text(), parsing=self.parsing.inputs(),
-            table=self.table_edit.text(), write_mode=WriteMode(self.storage.write_combo.currentData()),
-            unique_columns=keys, key_match=KeyMatch(self.storage.match_combo.currentData()) if len(keys) > 1 else KeyMatch.ALL,
-            duplicate_policy=DuplicatePolicy(self.storage.conflict_combo.currentData()) if keys else DuplicatePolicy.ERROR,
+            table=self.table_edit.text(),
         )
         try:
             return inputs.build(self._preset_id, preview=preview)
@@ -157,20 +151,21 @@ class PresetDialog(CdwDialog):
             self._preview_result = None
         self._preview_controller.start(candidate, previous)
         self._set_preview_running(True)
+        self.busy_overlay.present(tr("busy.preview") if previous is None else tr("busy.parse"), previous is None)
         self.preview_panel.begin(reinterpret=previous is not None)
         self.tabs.setCurrentWidget(self.parsing_page)
         QTimer.singleShot(0, self, lambda: self.parsing_page.ensureWidgetVisible(self.preview_panel))
 
     def _set_preview_running(self, running):
-        self.preview_button.setVisible(not running)
-        self.stop_preview_button.setVisible(running)
-        self.stop_preview_button.setEnabled(running)
+        if not running:
+            self.busy_overlay.finish()
+        self.preview_button.setEnabled(not running)
         self.save_button.setEnabled(not running)
         self.parsing.type_row.setEnabled(not running)
 
     def _cancel_preview(self):
         self._preview_controller.cancel()
-        self.stop_preview_button.setEnabled(False)
+        self.busy_overlay.present(tr("busy.cancel"))
 
     def _finish_preview(self, result, error):
         self._set_preview_running(False)
@@ -180,7 +175,6 @@ class PresetDialog(CdwDialog):
             return
         self.preview_panel.display(result, self.parsing.rules.column_types, reinterpret=self._preview_result is not None)
         self._preview_result = result
-        self.storage.set_columns(result.columns)
         if result.total_rows > len(result.rows):
             self.feedback.setText(tr("collection.preset.preview_capped").format(rows=result.total_rows, shown=len(result.rows)))
             self.feedback.show()
@@ -191,7 +185,7 @@ class PresetDialog(CdwDialog):
 
     def reject(self):
         if self._preview_controller.defer_close():
-            self.stop_preview_button.setEnabled(False)
+            self.busy_overlay.present(tr("busy.cancel"))
             self.preview_status.setText(tr("collection.preset.preview_close_wait"))
             return
         super().reject()

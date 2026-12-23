@@ -2,35 +2,34 @@
 
 from pathlib import Path
 
-from cdw.domain.contracts import CdwError, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.contracts import CdwError, KeyPolicy, TABLE_NAME_PATTERN, WriteMode
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.result_actions import ResultActionDialog, suggested_name
+from cdw.ui.unique_columns import WriteFields
 from cdw.ui.widgets import CdwActionLineEdit, CdwComboBox, CdwFileDialog, CdwLineEdit, CdwMessageBox
 
 
 class DatabaseDestination:
-    def __init__(self, form, parent, default="", *, table=None):
+    def __init__(self, form, parent, default="", *, table=None, keys=KeyPolicy()):
         self.form = form
         self.parent = parent
         self.path_edit = CdwActionLineEdit(str(default), action_text=tr("common.choose"),
                                           action_icon=IconName.FOLDER, theme=parent.theme)
         self.path_edit.action_button.clicked.connect(self._browse)
-        self.mode_combo = CdwComboBox(theme=parent.theme)
-        self.mode_combo.addItem(tr("ui.preset_dialog.write_labels"), WriteMode.REPLACE)
-        self.mode_combo.addItem(tr("ui.preset_dialog.write_labels_2"), WriteMode.APPEND)
         form.addRow(tr("dbfile.file"), self.path_edit)
         if table is not None:
             self.table_edit = CdwLineEdit(table, theme=parent.theme)
             form.addRow(tr("ui.preset_dialog.labels.table"), self.table_edit)
-        form.addRow(tr("ui.preset_dialog.labels.write"), self.mode_combo)
+        self.write = WriteFields(form, parent.theme, keys)
+        self.mode_combo = self.write.mode_combo
 
     def show_fields(self, visible):
-        for widget in (self.path_edit, self.mode_combo):
-            self.form.setRowVisible(widget, visible)
+        self.form.setRowVisible(self.path_edit, visible)
+        self.write.show_fields(visible)
 
     def _browse(self):
-        path, _ = CdwFileDialog.getSaveFileName(self.parent, tr("dbfile.save"), self.path_edit.text(),
+        path, _ = CdwFileDialog.getSaveFileName(self.parent, tr("dbfile.file"), self.path_edit.text(),
                                                  tr("ui.preset_dialog.file_filter"), confirm_overwrite=False)
         if path:
             self.path_edit.setText(path)
@@ -44,27 +43,28 @@ class DatabaseDestination:
             raise ValueError(tr("dbfile.invalid"))
         if not path.suffix:
             path = path.with_suffix(".duckdb")
-        return str(path), WriteMode(self.mode_combo.currentData())
+        return str(path), WriteMode(self.mode_combo.currentData()), self.write.policy()
 
 
 class SaveDatabaseDialog(ResultActionDialog):
-    def __init__(self, title, directory, parent=None, *, theme=None):
-        super().__init__(tr("dbfile.save"), parent, theme=theme)
+    def __init__(self, title, directory, parent=None, *, columns=(), theme=None):
+        super().__init__(tr("dbfile.upload"), parent, theme=theme, scrollable=True)
         name = title if TABLE_NAME_PATTERN.fullmatch(title) else suggested_name(title)
         self.destination = DatabaseDestination(self.form, self, Path(directory) / (name + ".duckdb"), table=name)
-        self.finish(tr("dbfile.save"), self._save)
+        self.destination.write.key_editor.set_columns(columns)
+        self.finish(tr("dbfile.upload"), self._save)
 
     def _save(self):
         try:
-            self.path, self.mode = self.destination.values()
+            self.path, self.mode, self.keys = self.destination.values()
             self.name = self.destination.table_edit.text().strip()
             if not TABLE_NAME_PATTERN.fullmatch(self.name):
                 raise ValueError(tr("dbfile.invalid"))
             if self.mode == WriteMode.REPLACE and Path(self.path).exists():
                 prompt = tr("dbfile.confirm").format(path=self.path, name=self.name)
-                if CdwMessageBox.question(self, tr("dbfile.save"), prompt) != CdwMessageBox.Yes:
+                if CdwMessageBox.question(self, tr("dbfile.upload"), prompt) != CdwMessageBox.Yes:
                     return
-        except (ValueError, RuntimeError, OSError) as exc:
+        except (CdwError, ValueError, RuntimeError, OSError) as exc:
             self.feedback.setText(str(exc))
             return
         self.accept()

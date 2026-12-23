@@ -19,7 +19,7 @@ import pytest
 from helpers import make_preset
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
-from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, StorageTarget, WriteMode
+from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, KeyPolicy, StorageMode, StorageTarget, WriteMode
 from cdw.domain.workspace import WorkspaceSource
 from cdw.infrastructure.duckdb_store import DuckDBStore
 
@@ -323,3 +323,39 @@ def test_database_append_preserves_rows_on_schema_failure_and_releases_file(serv
     service.save_database(first.id, path, "sample", WriteMode.REPLACE, ())
     assert service.read_database(path, "main", "sample", None).rows == ()
     assert service.read_database(path, "main", "other", None).rows == ((42,),)
+
+
+def test_archive_keys_are_per_write_and_failures_are_atomic(service, tmp_path):
+    path = tmp_path / "archive.duckdb"
+    source = service.query_workspace(None, 'SELECT * FROM (VALUES (1, 2, 10), (1, 2, 11), (3, 4, 20)) t("a,b", b, v)')
+    keys = ("a,b", "b")
+
+    def save(snapshot, mode, policy, rows=None):
+        service.save_database(snapshot.id, path, "items", mode, rows, keys=policy)
+
+    def read():
+        return sorted(service.read_database(path, "main", "items", None).rows)
+
+    ignore = KeyPolicy(keys, KeyMatch.ALL, DuplicatePolicy.IGNORE)
+    update = KeyPolicy(keys, KeyMatch.ALL, DuplicatePolicy.UPDATE)
+    save(source, WriteMode.REPLACE, ignore, (1, 0, 2))
+    assert read() == [(1, 2, 11), (3, 4, 20)]
+    save(source, WriteMode.APPEND, update, (1, 0))
+    original = [(1, 2, 10), (3, 4, 20)]
+    assert read() == original
+    for mode in WriteMode:
+        for policy in (KeyPolicy(keys), KeyPolicy(("missing",))):
+            with pytest.raises(CdwError):
+                save(source, mode, policy)
+            assert read() == original
+    ambiguous = service.query_workspace(None, 'SELECT 1 AS "a,b", 4 AS b, 30 AS v')
+    with pytest.raises(CdwError):
+        save(ambiguous, WriteMode.APPEND, KeyPolicy(keys, KeyMatch.ANY, DuplicatePolicy.UPDATE))
+    assert read() == original
+    save(ambiguous, WriteMode.APPEND, KeyPolicy(keys, KeyMatch.ANY, DuplicatePolicy.IGNORE))
+    assert read() == original
+    save(source, WriteMode.APPEND, KeyPolicy(), (0,))
+    assert read() == sorted(original + [(1, 2, 10)])
+    with pytest.raises(CdwError):
+        save(source, WriteMode.APPEND, update)
+    assert read() == sorted(original + [(1, 2, 10)])

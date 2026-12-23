@@ -1,6 +1,5 @@
 """Confirmed workspace writes and optimistic edits to single-table results."""
 
-from contextlib import contextmanager
 from dataclasses import dataclass
 import re
 
@@ -9,7 +8,7 @@ import duckdb
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import (
-    DuckDBSession, INTERNAL_SCHEMA, RESULT_SCHEMA, MAIN_SCHEMA, MEMORY_CATALOG, qualified, quote_identifier,
+    DuckDBSession, INTERNAL_SCHEMA, RESULT_SCHEMA, MAIN_SCHEMA, MEMORY_CATALOG, qualified, quote_identifier, transaction,
 )
 from cdw.infrastructure.unique_keys import validate_stored_keys
 
@@ -88,17 +87,6 @@ def editable_source(db, node, *, require_catalog=False):
     return target
 
 
-@contextmanager
-def _transaction(db):
-    db.execute("BEGIN TRANSACTION")
-    try:
-        yield
-        db.execute("COMMIT")
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
-
-
 def execute_change(session, storage, sql, sources):
     try:
         db = session.workspace_connection(storage, sources)
@@ -123,7 +111,7 @@ def execute_change(session, storage, sql, sources):
         # Bind the validated catalog/schema explicitly. Never pass a second
         # statement or a DROP option such as CASCADE to the database.
         statement = match["verb"] + " " + target.sql + ("" if drop else tail)
-        with _transaction(db):
+        with transaction(db):
             cursor = db.execute(statement)
             count = None
             if not drop:
@@ -156,7 +144,7 @@ def save_cells(session, state, edits):
     db = session.engine
     updated = {}
     try:
-        with _transaction(db):
+        with transaction(db):
             if _target(db, target.parts) != target:
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr("data.stale"))
             for row, changes in grouped.items():

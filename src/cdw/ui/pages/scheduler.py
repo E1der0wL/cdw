@@ -1,6 +1,6 @@
 """Independent host server, scheduled workflows and their persisted history."""
 
-from qtpy.QtCore import QThreadPool, QTimer, Qt, Slot
+from qtpy.QtCore import QThreadPool, QTimer, Qt, Signal, Slot
 from qtpy.QtWidgets import QDialog
 
 from cdw.domain.contracts import CdwError
@@ -15,6 +15,7 @@ from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwSe
 
 
 class SchedulerPage(BasePage):
+    server_activity = Signal(str)
     REFRESH_INTERVAL_MS = 2500
     HISTORY_LIMIT = 100
     HEADERS = (tr("common.name"), tr("schedule.ui.preset"), tr("schedule.ui.task"),
@@ -163,19 +164,20 @@ class SchedulerPage(BasePage):
             self._selection_changed()
 
     def start_server(self):
-        self._launch_server_action(self.service.start_server, tr("schedule.ui.server_starting"))
+        self._launch_server_action(self.service.start_server, tr("schedule.ui.server_starting"), tr("busy.start_server"))
 
     def stop_server(self):
         if CdwMessageBox.question(self, tr("schedule.ui.stop_title"), tr("schedule.ui.stop_question")) != CdwMessageBox.Yes:
             return
-        self._launch_server_action(self.service.stop_server, tr("schedule.ui.server_stopping"))
+        self._launch_server_action(self.service.stop_server, tr("schedule.ui.server_stopping"), tr("busy.stop_server"))
 
-    def _launch_server_action(self, operation, status):
+    def _launch_server_action(self, operation, status, message):
         if self._server_action is not None:
             return
         action = ServerAction(operation)
         action.signals.completed.connect(self._server_action_finished, Qt.QueuedConnection)
         self._server_action = action
+        self.server_activity.emit(message)
         self.server_state.setText(status)
         self.feedback.clear()
         self._selection_changed()
@@ -184,6 +186,7 @@ class SchedulerPage(BasePage):
     @Slot(object, object)
     def _server_action_finished(self, _result, error):
         self._server_action = None
+        self.server_activity.emit("")
         self.refresh()
         if error is not None:
             self._failure(error)
