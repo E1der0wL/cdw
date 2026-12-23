@@ -18,6 +18,7 @@ from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.infrastructure.profile_lock import ProfileLock
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.server.endpoint import ServerEndpoint
+from cdw.server.responses import send_response
 from cdw.server.runtime import Runtime
 
 
@@ -128,8 +129,7 @@ class LocalServer:
                     result = self.runtime.dispatch(request["method"], request.get("arguments", ()),
                                                    request.get("keywords", {}), request["session"])
                 try:
-                    self.codec.send(connection, {"ok": True, "result": result},
-                                    chunked=request.get("chunked_response") is True)
+                    send_response(self.codec, connection, request, result)
                 except Exception:
                     if request["method"] == "job" and result.finished:
                         self.runtime.delivery_failed(result, request["session"])

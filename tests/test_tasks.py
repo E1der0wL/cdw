@@ -29,7 +29,7 @@ from cdw.ui.pages.tasks import TasksPage
 def definition(program="import sys; print(sys.argv[1])", **changes):
     task = TaskDefinition(
         id="sample-task", name="샘플 작업", executable=sys.executable, arguments=("-c", program, "{input}"),
-        working_directory=None, environment={}, input_format=TaskInputFormat.JSON, csv_delimiter=",",
+        working_directory=None, environment={}, input_format=TaskInputFormat.CDW_JSON, csv_delimiter=",",
         execution=ExecutionPolicy(5, 1024 * 1024),
     )
     return replace(task, **changes)
@@ -121,7 +121,7 @@ def test_captured_task_definition_is_unchanged_by_later_edits(tmp_path):
     assert service.run_task(captured.id).stdout.strip() == "edited"
 
 
-@pytest.mark.parametrize("input_format", [TaskInputFormat.JSON, TaskInputFormat.CSV])
+@pytest.mark.parametrize("input_format", [TaskInputFormat.CDW_JSON, TaskInputFormat.CSV])
 def test_file_input_requires_a_table_before_starting_the_process(tmp_path, input_format):
     service = TaskService(build_config(tmp_path))
     task = service.save_task(definition(input_format=input_format))
@@ -181,13 +181,18 @@ def test_protocol_preserves_null_precision_timezone_and_nonfinite_values(tmp_pat
     assert datetime.fromisoformat(document["collected_at"]).tzinfo is not None
 
 
-@pytest.mark.parametrize("arguments", [("--input",), (), (None, "{input}")])
-def test_missing_or_invalid_input_argument_rejected(arguments):
+@pytest.mark.parametrize("arguments", [("--input",), ()])
+def test_environment_delivery_needs_no_placeholder(arguments):
+    assert definition(arguments=arguments).command_for_input("file").arguments == arguments
+
+
+@pytest.mark.parametrize("arguments", [(None, "{input}"), ("x\0",)])
+def test_invalid_input_argument_rejected(arguments):
     with pytest.raises((ValueError, CdwError)):
         definition(arguments=arguments)
 
 
-@pytest.mark.parametrize("input_format", [TaskInputFormat.JSON, TaskInputFormat.CSV])
+@pytest.mark.parametrize("input_format", [TaskInputFormat.CDW_JSON, TaskInputFormat.CSV])
 def test_task_output_failure_and_timeout_remove_temporary_input(tmp_path, input_format):
     service = TaskService(build_config(tmp_path))
     marker = tmp_path / "input_path.txt"
@@ -204,7 +209,7 @@ def test_task_output_failure_and_timeout_remove_temporary_input(tmp_path, input_
         assert not Path(marker.read_text(encoding="utf-8")).exists()
 
 
-@pytest.mark.parametrize("input_format", [TaskInputFormat.JSON, TaskInputFormat.CSV])
+@pytest.mark.parametrize("input_format", [TaskInputFormat.CDW_JSON, TaskInputFormat.CSV])
 def test_running_task_cancellation_cleans_input_and_later_runs_work(tmp_path, input_format):
     service = TaskService(build_config(tmp_path))
     marker = tmp_path / "input_path.txt"
@@ -263,8 +268,8 @@ def test_tasks_page_registers_and_edits_without_executing(app, tmp_path):
         try:
             assert isinstance(dialog, TaskDialog)
             dialog.name_edit.setText("입력 확인")
-            dialog.command_editor.executable_edit.setText(sys.executable)
-            dialog.command_editor.arguments_edit.setPlainText("-c\nprint('ready')")
+            dialog.command_edit.setText(f'"{sys.executable}" -c "print(\'ready\')"')
+            dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(TaskInputFormat.NONE))
             dialog.environment_editor.load_environment({"TASK_MODE": "saved"})
             QTest.mouseClick(dialog.save_button, Qt.LeftButton)
         except Exception as exc:
@@ -315,12 +320,15 @@ def test_task_editor_csv_input_and_invalid_settings(app, tmp_path):
         dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(TaskInputFormat.CSV))
         assert dialog.delimiter_edit.isEnabled()
         dialog.name_edit.setText("검증")
-        dialog.command_editor.executable_edit.setText(sys.executable)
-        dialog.command_editor.arguments_edit.setPlainText("-c\nprint('no input')")
+        dialog.command_edit.setText(f'"{sys.executable}" -c "print(\'no input\')"')
+        dialog.delimiter_edit.setText("xx")
         QTest.mouseClick(dialog.save_button, Qt.LeftButton)
         assert dialog.isVisible()
         assert dialog.saved_task is None
-        assert "{input}" in dialog.feedback.text()
+        assert dialog.feedback.text()
+        dialog.delimiter_edit.setText(";")
+        dialog.save_button.click()
+        assert dialog.saved_task.csv_delimiter == ";" and dialog.saved_task.execution is None
     finally:
         dialog.close()
         app.processEvents()

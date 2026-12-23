@@ -72,9 +72,14 @@ class SchedulingService:
         return value.astimezone(timezone.utc)
 
     def _validate_workflow(self, workflow):
-        self._get_preset(workflow.preset_id)
+        if workflow.preset_id is not None:
+            self._get_preset(workflow.preset_id)
         if workflow.task_id is not None:
-            self._get_task(workflow.task_id)
+            task = self._get_task(workflow.task_id)
+            if not workflow.preset_id and task.requires_input and not task.plan:
+                raise ValueError(tr("plan.invalid"))
+            if workflow.preset_id and getattr(task, "plan", None):
+                raise ValueError(tr("plan.invalid"))
 
     def _next_run(self, schedule, now):
         self._clock.zone(schedule.trigger.timezone)

@@ -6,7 +6,7 @@ from cdw.i18n import tr
 
 from dataclasses import replace
 
-from qtpy.QtCore import QPoint, QRect, QSortFilterProxyModel, Qt, Signal
+from qtpy.QtCore import QIdentityProxyModel, QPoint, QRect, QSortFilterProxyModel, Qt, Signal
 from qtpy.QtGui import QFontMetrics, QGuiApplication
 from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader
 
@@ -38,7 +38,43 @@ TEXT = {
 }
 
 
-class ResultFilterProxyModel(QSortFilterProxyModel):
+class _RowMapping(QSortFilterProxyModel):
+    """Create Qt's per-row mapping only after a filter or sort is requested."""
+
+    def __init__(self, source, predicates, parent):
+        super().__init__(parent)
+        self._predicates = predicates
+        self._comparisons = ()
+        self._reverse = False
+        self.setDynamicSortFilter(False)
+        self.setSourceModel(source)
+
+    def filterAcceptsRow(self, source_row, source_parent):
+        if not self._predicates:
+            return True
+        row = self.sourceModel().result.rows[source_row]
+        return all(predicate(row[column]) for column, predicate in self._predicates.items())
+
+    def set_order(self, orders, keys):
+        primary, direction = next(iter(orders.items()), (-1, Qt.AscendingOrder))
+        self._reverse = direction == Qt.DescendingOrder
+        self._comparisons = tuple((keys[col], order != direction) for col, order in orders.items())
+        self.sort(primary, direction)
+
+    def lessThan(self, left, right):
+        a, b = left.row(), right.row()
+        # Qt reverses the whole comparison when the primary key descends.
+        for keys, invert in self._comparisons:
+            x, y = keys[a], keys[b]
+            if x == y:
+                continue
+            if x[0] != y[0]:
+                return (x[0] < y[0]) != self._reverse  # NULL/NaN always last
+            return (x < y) != invert
+        return a > b if self._reverse else a < b
+
+
+class ResultFilterProxyModel(QIdentityProxyModel):
     """Filter specifications are validated atomically before the view changes."""
 
     changed = Signal()
@@ -50,15 +86,19 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
         self._choices = {}
         self._orders = {}
         self._keys = {}
-        self._comparisons = ()
-        self._reverse = False
-        self.setDynamicSortFilter(False)
+        self._source = source
+        self._mapping = None
         self.setSourceModel(source)
         source.modelReset.connect(self._reset)
 
+    def _activate_mapping(self):
+        if self._mapping is None:
+            self._mapping = _RowMapping(self._source, self._predicates, self)
+            self.setSourceModel(self._mapping)
+
     @property
     def result(self) -> QueryResult:
-        return self.sourceModel().result
+        return self._source.result
 
     def kind(self, column: int) -> ColumnKind:
         return self.result.kinds[column]
@@ -81,31 +121,18 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
         else:
             self._filters.pop(column, None)
             self._predicates.pop(column, None)
-        self.invalidateFilter()
+        if self._mapping is not None:
+            self._mapping.invalidateFilter()
+        elif self._predicates:
+            self._activate_mapping()
         self.changed.emit()
 
     def clear_filter(self, column: int):
         self.apply_filter(column, ColumnFilter())
 
-    def filterAcceptsRow(self, source_row, source_parent):
-        result = self.result
-        return result is not None and all(predicate(result.rows[source_row][column]) for column, predicate in self._predicates.items())
-
     @property
     def sort_levels(self):
         return tuple(self._orders.items())
-
-    def lessThan(self, left, right):
-        a, b = left.row(), right.row()
-        # Qt reverses the whole comparison when the primary key descends.
-        for keys, invert in self._comparisons:
-            x, y = keys[a], keys[b]
-            if x == y:
-                continue
-            if x[0] != y[0]:
-                return (x[0] < y[0]) != self._reverse  # NULL/NaN always last
-            return (x < y) != invert
-        return a > b if self._reverse else a < b
 
     def sort(self, column, order=Qt.AscendingOrder, *, extend=False):
         orders = self._orders.copy() if extend else {}
@@ -118,6 +145,9 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
     def remove_sort(self, column):
         self._set_order({key: order for key, order in self._orders.items() if key != column})
 
+    def sortColumn(self):
+        return next(iter(self._orders), -1)
+
     def _set_order(self, orders):
         keys = {}
         for column in orders:
@@ -126,11 +156,11 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
             else:
                 kind = self.kind(column)
                 keys[column] = tuple(sort_key(row[column], kind) for row in self.result.rows)
-        primary, direction = next(iter(orders.items()), (-1, Qt.AscendingOrder))
         self._orders, self._keys = orders, keys
-        self._reverse = direction == Qt.DescendingOrder
-        self._comparisons = tuple((keys[col], order != direction) for col, order in orders.items())
-        super().sort(primary, direction)
+        if orders:
+            self._activate_mapping()
+        if self._mapping is not None:
+            self._mapping.set_order(orders, keys)
         self.changed.emit()
 
     def selection(self) -> tuple[int, ...] | None:
@@ -140,12 +170,16 @@ class ResultFilterProxyModel(QSortFilterProxyModel):
         return self.row_indices()
 
     def row_indices(self) -> tuple[int, ...]:
-        return tuple(self.mapToSource(self.index(row, 0)).row() for row in range(self.rowCount()))
+        proxy = self._mapping
+        if proxy is None:
+            return tuple(range(self.rowCount()))
+        return tuple(proxy.mapToSource(proxy.index(row, 0)).row() for row in range(proxy.rowCount()))
 
     def refresh_rows(self):
         self._keys.clear()
         self._choices.clear()
-        self.invalidateFilter()
+        if self._mapping is not None:
+            self._mapping.invalidateFilter()
         self._set_order(self._orders.copy())
 
     def _reset(self):
@@ -287,6 +321,28 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
 
 class CdwResultTableView(CdwTableView):
     filterRequested = Signal(int)
+    SAMPLE_CELLS = 1024
+    SAMPLE_ROWS = 48
+    SAMPLE_CHARACTERS = 80
+
+    def _content_width(self, column):
+        # Qt's delegate otherwise measures up to 1,000 cells per column, with
+        # several round trips to Python per cell. Sample the snapshot directly.
+        result = self.model().result
+        count = len(result.rows)
+        if not count:
+            return 0
+        samples = min(count, self.SAMPLE_ROWS, max(1, self.SAMPLE_CELLS // len(result.columns)))
+        intervals = max(1, samples - 1)
+        metrics = self.fontMetrics()
+        width = 0
+        for i in range(samples):
+            value = result.rows[i * (count - 1) // intervals][column]
+            if isinstance(value, bytes):
+                value = value[:self.SAMPLE_CHARACTERS]
+            text = ResultTableModel.NULL_TEXT if value is None else str(value)
+            width = max(width, metrics.horizontalAdvance(text[:self.SAMPLE_CHARACTERS]))
+        return width + 2 * self.theme.current.metric("padding_x")
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Down and event.modifiers() == Qt.AltModifier and self.model().columnCount():

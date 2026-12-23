@@ -15,6 +15,7 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.formatting import EMPTY_VALUE, format_time
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
+from cdw.ui.plan_step import StepDialog
 from cdw.ui.widgets import CdwButton, CdwMenu, CdwSection, CdwTreeWidget
 
 
@@ -85,6 +86,8 @@ class QueryResultsSection(CdwSection):
         self.save_table_button = CdwButton(self.TEXT["save_table"], icon=IconName.CHECK)
         self.database_button = CdwButton(tr("dbfile.upload"), icon=IconName.DATABASE)
         self.database_button.clicked.connect(self.save_database)
+        self.pivot_button = CdwButton(tr("plan.pivot"), icon=IconName.TABLE)
+        self.pivot_button.clicked.connect(self.pivot)
         self.revert_button = CdwButton("", icon=IconName.RESET)
         self.revert_button.setToolTip(tr("data.revert"))
         self.revert_button.setAccessibleName(tr("data.revert"))
@@ -92,7 +95,7 @@ class QueryResultsSection(CdwSection):
         self.share_button.clicked.connect(self.share_result)
         self.task_button.clicked.connect(self.run_result_task)
         self.save_table_button.clicked.connect(self.save_edits)
-        for button in (self.share_button, self.task_button, self.revert_button, self.save_table_button, self.database_button):
+        for button in (self.pivot_button, self.share_button, self.task_button, self.revert_button, self.save_table_button, self.database_button):
             self.header.addWidget(button)
         self.result_tabs = QueryResultsTabs(theme=self.theme)
         self.result_tabs.setObjectName("query_results_tabs")
@@ -109,12 +112,23 @@ class QueryResultsSection(CdwSection):
         available = pane is not None and not self.controller.busy
         dirty = pane is not None and pane.dirty
         self.share_button.setEnabled(available and not dirty)
+        self.pivot_button.setEnabled(available and not dirty)
         self.database_button.setEnabled(available and not dirty)
         self.task_button.setEnabled(available and not dirty)
         self.revert_button.setVisible(dirty)
         self.revert_button.setEnabled(available)
         self.save_table_button.setEnabled(available and dirty)
         self.result_tabs.setEnabled(self.controller.state.operation != Operation.SAVE_EDITS)
+
+    def pivot(self):
+        pane = self.result_tabs.current_pane()
+        if pane is None or pane.dirty or self.controller.busy:
+            return
+        dialog = StepDialog("pivot", {"source": pane.proxy.result.columns},
+                            {"input": "source", "name": "pivot"}, self, standalone=True)
+        if dialog.exec():
+            self.controller.pivot(pane.snapshot.id, pane.proxy.selection(), dialog.step)
+        dialog.deleteLater()
 
     def _revert(self):
         pane = self.result_tabs.current_pane()

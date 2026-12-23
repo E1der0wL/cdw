@@ -1,17 +1,15 @@
 """Each preset tab owns its controls and loads its part of the preset."""
 
-from pathlib import Path
-
 from qtpy.QtCore import Signal
 
 from cdw.config import DEFAULT_CSV_DELIMITER, DEFAULT_ENCODING
 from cdw.domain.contracts import CommandMode, OutputFormat
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
-from cdw.ui.command_editor import EnvironmentEditor
+from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
-from cdw.ui.preset_inputs import ParsingInputs, RuleSettings, TAB_LITERAL, format_command_line
+from cdw.ui.preset_inputs import ParsingInputs, RuleSettings, TAB_LITERAL
 from cdw.ui.preview_panel import PreviewPanel
 from cdw.ui.rules_dialog import RulesDialog
 from cdw.ui.widgets import (
@@ -33,15 +31,9 @@ class CommandTab(PresetTab):
 
     def __init__(self, preset, *, theme):
         super().__init__(theme=theme)
-        self.command_edit = CdwLineEdit(theme=self.theme)
-        self.command_edit.setObjectName("command_line")
-        self.command_edit.setPlaceholderText(tr("collection.preset.command_placeholder"))
-        self.command_edit.setAccessibleDescription(tr("collection.preset.command_help"))
-        self.cwd_edit = CdwLineEdit(str(Path.cwd()), theme=self.theme)
-        self.cwd_edit.setObjectName("command_directory")
-        self.cwd_edit.setPlaceholderText(tr("collection.editor.cwd_placeholder"))
-        self.form.addRow(tr("collection.preset.command_tab"), self.command_edit)
-        self.form.addRow(tr("collection.preset.workspace"), self.cwd_edit)
+        self.fields = CommandFields(self.form, theme)
+        self.command_edit = self.fields.command_edit
+        self.cwd_edit = self.fields.cwd_edit
         self.table_edit = CdwLineEdit(preset.table_name if preset else self.DEFAULT_TABLE, theme=self.theme)
         self.table_edit.setObjectName("table_name")
         self.table_edit.setAccessibleDescription(tr("ui.preset_dialog.labels.storage_help"))
@@ -54,11 +46,7 @@ class CommandTab(PresetTab):
             self._load(preset)
 
     def _load(self, preset):
-        line = format_command_line(preset.command.argv)
-        self.command_edit.setMaxLength(max(self.command_edit.maxLength(), len(line.encode("utf-16-le")) // 2))
-        self.command_edit.setText(line)
-        self.command_edit.setCursorPosition(0)
-        self.cwd_edit.setText(preset.working_directory or "")
+        self.fields.load(preset.command)
         self.environment_editor.load_environment(preset.environment)
 
 

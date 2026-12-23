@@ -9,7 +9,7 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import QDialog, QTableWidgetItem
 
 from cdw.application.tasks import TaskService
-from cdw.domain.contracts import CdwError, CommandMode
+from cdw.domain.contracts import CdwError
 from cdw.domain.tasks import TaskInputFormat
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, TextRole
@@ -21,11 +21,8 @@ from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwLi
 class TasksPage(BasePage):
 
     HEADERS = (tr('common.name'), tr('ui.pages.tasks.headers'), tr('tasks.page.mode_header'),
-               tr('tasks.page.program_header'), tr('ui.pages.tasks.headers_3'))
+               tr('tasks.page.program_header'), tr("tasks.dialog.input_mode"))
     TASK_ID_ROLE = Qt.UserRole
-    INPUT_LABELS = {TaskInputFormat.NONE: tr("tasks.input.none_short"),
-                    TaskInputFormat.JSON: tr("tasks.input.json_short"), TaskInputFormat.CSV: tr("tasks.input.csv_short")}
-    COMMAND_LABELS = {CommandMode.DIRECT: tr("tasks.page.direct"), CommandMode.SHELL: tr("tasks.page.shell")}
     TEXT = {
         "title": tr('pages.tasks.title'), "subtitle": tr('tasks.page.subtitle'),
         "section": tr('ui.pages.tasks.text.section'), "new": tr('ui.pages.tasks.text.new'), "edit": tr('common.edit'), "delete": tr('common.delete'), "refresh": tr('ui.pages.tasks.text.refresh'),
@@ -107,8 +104,12 @@ class TasksPage(BasePage):
             return
         self.table.setRowCount(len(self._tasks))
         for row, task in enumerate(self._tasks):
-            values = (task.name, self.INPUT_LABELS[task.input_format], self.COMMAND_LABELS[task.command_mode], task.executable,
-                      TasksPage.TEXT["seconds"].format(seconds=task.execution.timeout_seconds))
+            dest = task.plan.destination if task.plan else None
+            source = (tr("plan.source_input").format(count=len(task.plan.sources)) if task.plan else
+                      tr("plan.current") if task.requires_input else tr("tasks.input.none_short"))
+            values = (task.name, source, tr("plan.collection") if dest else tr("plan.program"),
+                      dest.path if dest else task.executable,
+                      "DuckDB" if dest else TaskDialog.INPUT_LABELS[task.input_format])
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(TasksPage.TASK_ID_ROLE, task.id)
@@ -123,7 +124,7 @@ class TasksPage(BasePage):
         task = self.selected_task
         if self._busy or self.controller is None or task is None:
             return
-        if task.requires_input:
+        if task.requires_input and not task.plan:
             try:
                 dialog = TaskSourceDialog(self.controller.service, self, theme=self.theme)
             except CdwError as exc:

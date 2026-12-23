@@ -120,6 +120,9 @@ class DuckDBStore:
     def database_tables(self, path):
         return self._files.tables(path)
 
+    def pivot_result(self, snapshot_id, indices, step, cancel):
+        return self._snapshots.pivot(snapshot_id, indices, step, cancel)
+
     def read_database(self, path, schema, name, cancel):
         return self._files.read(path, schema, name, cancel)
 

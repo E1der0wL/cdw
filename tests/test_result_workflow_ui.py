@@ -6,11 +6,12 @@ import json
 import os
 import sys
 import time
+import weakref
 from pathlib import Path
 
 import duckdb
 import pytest
-from qtpy.QtCore import Qt, QTimer
+from qtpy.QtCore import QEvent, Qt, QTimer
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QLabel, QTabBar
@@ -189,7 +190,7 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     # The chooser gets the definition from the real task page's persisted repository.
     program = "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); print('task-rows:'+','.join(r[0] for r in d['rows']))"
     task = TaskDefinition("inspect-cpu", "CPU 결과 확인", sys.executable, ("-c", program, "{input}"),
-                          None, dict(os.environ), TaskInputFormat.JSON, ",", ExecutionPolicy(5, 1024 * 1024))
+                          None, dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(5, 1024 * 1024))
     window.task_service.save_task(task)
     window.page(PageId.TASKS).refresh()
     modal(application, lambda: QTest.mouseClick(window.page(PageId.SQL).task_button, Qt.LeftButton), ChooseTaskDialog,
@@ -210,7 +211,37 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     assert window.page(PageId.SQL).result_tabs.count() == 2
     assert window.page(PageId.SQL).result_tabs.current_pane() is saved
     query(application, window, check)
-    assert window.page(PageId.SQL).result_tabs.tabText(2) == "host_inventory (4)"
+    assert page.result_tabs.tabText(2) == "host_inventory"
+
+
+def test_closed_tab_frees_result_and_reuses_lowest_available_label(application, window):
+    tabs = window.page(PageId.SQL).result_tabs
+    sql = "SELECT i FROM range(5000) t(i)"
+    first = query(application, window, sql)
+    base = tabs.tabText(0)
+    middle = query(application, window, sql)
+    last = query(application, window, sql)
+    assert tabs.tabText(2) == f"{base} (3)"
+    identifier = middle.snapshot.id
+    result = weakref.ref(middle.snapshot.result)
+    tabs.tabBar().moveTab(1, 0)
+    del middle
+    tabs.closeRequested.emit(0)
+    idle(application, window)
+    application.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert result() is None
+    with pytest.raises(CdwError) as missing:
+        window.service.copy_result(identifier, "text")
+    assert missing.value.code == ErrorCode.NOT_FOUND
+    assert tabs.widget(0) is first and tabs.widget(1) is last
+    assert tabs.tabText(1) == f"{base} (3)"
+    query(application, window, sql)
+    assert tabs.tabText(2) == f"{base} (2)"
+    for index in (2, 1, 0):
+        tabs.closeRequested.emit(index)
+        idle(application, window)
+    query(application, window, sql)
+    assert tabs.tabText(0) == base
 
 
 @pytest.mark.parametrize("format", list(ExportFormat))
@@ -304,6 +335,10 @@ def test_unfiltered_copy_skips_mapping_and_failed_release_keeps_tab(application,
         page.result_tabs.closeRequested.emit(0)
         idle(application, window)
         assert page.result_tabs.current_pane() is pane
+        query(application, window, "SELECT 13 AS n")
+        assert page.result_tabs.tabText(1) == page.result_tabs.tabText(0) + " (2)"
+    page.result_tabs.closeRequested.emit(1)
+    idle(application, window)
     page.result_tabs.closeRequested.emit(0)
     idle(application, window)
     assert page.result_tabs.count() == 0
@@ -355,6 +390,10 @@ def test_failed_save_keeps_edits_and_protects_unsaved_tab(application, window, m
     page.result_tabs.closeRequested.emit(0)
     idle(application, window)
     assert page.result_tabs.current_pane() is pane and pane.dirty
+    query(application, window, "SELECT * FROM source.host_inventory")
+    assert page.result_tabs.tabText(0) == "host_inventory *"
+    assert page.result_tabs.tabText(1) == "host_inventory (2)"
+    page.result_tabs.setCurrentIndex(0)
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
     QTest.mouseClick(page.results.revert_button, Qt.LeftButton)
     assert not pane.dirty and pane.proxy.index(0, 4).data() == before.rows[0][4]
@@ -387,7 +426,7 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
         assert db.execute("SELECT * FROM chosen").fetchall() == [(3,), (2,), (1,), (0,)]
     script = "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); print('input-rows',len(d['rows']))"
     task = TaskDefinition("count", "Count", sys.executable, ("-c", script, "{input}"), None,
-                          dict(os.environ), TaskInputFormat.JSON, ",", ExecutionPolicy(10, 1024))
+                          dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(10, 1024))
     window.task_service.save_task(task)
     window.show_page(PageId.TASKS)
     tasks = window.page(PageId.TASKS)

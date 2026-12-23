@@ -59,11 +59,27 @@ class ScheduleDialog(CdwDialog):
             self.preset_combo.addItem(name, preset_id)
         self.task_combo = CdwComboBox(theme=self.theme)
         self.task_combo.setObjectName("schedule_task")
-        self.task_combo.addItem(tr("schedule.ui.collect_only"), None)
-        for task_id, name in task_service.task_choices():
+        tasks = task_service.task_choices()
+        legacy = {key: needs_data for key, _, needs_data in task_service.result_task_choices()}
+        self.plan_ids = {key for key, _ in tasks if key not in legacy}
+        direct_only = bool(self.plan_ids or not self.preset_combo.count())
+        if entry:
+            direct_only = self.original_workflow.preset_id is None
+        if not direct_only:
+            self.task_combo.addItem(tr("schedule.ui.collect_only"), None)
+        for task_id, name in tasks:
+            if direct_only and legacy.get(task_id):
+                continue
             self.task_combo.addItem(name, task_id)
-        self.file_index = self.task_combo.count()
-        self.task_combo.addItem(tr("dbfile.save"), None)
+        self.direct_only = direct_only
+        self.file_index = -2
+        if not direct_only:
+            self.file_index = self.task_combo.count()
+            self.task_combo.addItem(tr("dbfile.save"), None)
+        elif self.plan_ids:
+            self.task_combo.setCurrentIndex(next(i for i in range(self.task_combo.count())
+                                                 if self.task_combo.itemData(i) in self.plan_ids))
+        self.flow_form = flow_form
         self.enabled_combo = CdwComboBox(theme=self.theme)
         self.enabled_combo.addItem(tr("schedule.ui.enabled"), True)
         self.enabled_combo.addItem(tr("schedule.ui.paused"), False)
@@ -150,12 +166,13 @@ class ScheduleDialog(CdwDialog):
         self.once_edit.setText(local)
         if entry:
             self._load(entry)
-        if not self.preset_combo.count():
-            self.feedback.setText(tr("schedule.dialog.no_presets"))
+        if not self.task_combo.count():
+            self.feedback.setText(tr("plan.no_tasks"))
             self.save_button.setEnabled(False)
         self._trigger_changed()
 
     def _destination_changed(self):
+        self.flow_form.setRowVisible(self.preset_combo, not self._standalone())
         visible = self.task_combo.currentIndex() == self.file_index
         self.destination.show_fields(visible)
         if visible and self._column_reader is None:
@@ -163,6 +180,9 @@ class ScheduleDialog(CdwDialog):
             self._column_reader = ServerAction(self.application_service.workspace_tables)
             self._column_reader.signals.completed.connect(self._columns_ready, Qt.QueuedConnection)
             QThreadPool.globalInstance().start(self._column_reader)
+
+    def _standalone(self):
+        return self.direct_only or self.task_combo.currentData() in self.plan_ids
 
     @Slot(object, object)
     def _columns_ready(self, tables, error):
@@ -229,7 +249,8 @@ class ScheduleDialog(CdwDialog):
                 path, mode, keys = self.destination.values()
             workflow = WorkflowDefinition(
                 self.original_workflow.id if self.original_workflow else str(uuid4()),
-                self.name_edit.text(), self.preset_combo.currentData(), self.task_combo.currentData(), path, mode, keys)
+                self.name_edit.text(), None if self._standalone() else self.preset_combo.currentData(),
+                self.task_combo.currentData(), path, mode, keys)
             schedule = ScheduleDefinition(
                 self.original.definition.id if self.original else str(uuid4()), self.name_edit.text(),
                 workflow.id, TriggerSpec(**fields), bool(self.enabled_combo.currentData()), int(self.grace_spin.value()))

@@ -145,6 +145,9 @@ class Controller(QObject):
     def query(self, preset_id, sql):
         return self.submit(Operation.QUERY, lambda: self.service.query_workspace(preset_id, sql, self._cancel))
 
+    def pivot(self, snapshot_id, indices, step):
+        return self.submit(Operation.QUERY, lambda: self.service.pivot_result(snapshot_id, indices, step, self._cancel))
+
     def copy_result(self, snapshot_id, format, row_indices):
         def work():
             if format == CopyFormat.HTML:
@@ -171,7 +174,8 @@ class Controller(QObject):
         return self.submit(Operation.CHANGE, lambda: self.service.execute_change(preset_id, sql))
 
     def run_task(self, task_id, result=None):
-        return self.submit(Operation.TASK, lambda: self.task_service.run_task(task_id, result, self._cancel))
+        return self.submit(Operation.TASK, lambda: self.task_service.run_task(
+            task_id, result, self._cancel, progress=self._progress_received.emit))
 
     def _run_local_result_task(self, task_id, snapshot_id, row_indices, cancel):
         result = self.service.result_snapshot(snapshot_id, row_indices)

@@ -66,6 +66,12 @@ class DatabaseFiles:
             cursor = db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}")
             return fetch_result(cursor, started, cancel)
 
+    def read_arrow(self, path, schema, name):
+        with self._open(path) as (db, catalog, _):
+            if (schema, name) not in self._tables(db, catalog):
+                raise CdwError(ErrorCode.NOT_FOUND, str(name))
+            return db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}").fetch_arrow_table()
+
     def write(self, path, name, mode, sql, parameters, protected, keys=None):
         if keys is not None and not isinstance(keys, KeyPolicy):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))

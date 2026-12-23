@@ -19,6 +19,7 @@ from cdw.infrastructure.duckdb_session import (
     qualified, quote_identifier, utc_now,
 )
 from cdw.infrastructure.duckdb_types import column_kind
+from cdw.infrastructure.plan_sql import grouped
 from cdw.infrastructure.duckdb_mutations import Target, editable_source, save_cells
 
 
@@ -103,6 +104,26 @@ class SnapshotStore:
         finally:
             if created and snapshot_id not in self._snapshots:
                 connection.execute(f"DROP TABLE IF EXISTS {table}")
+
+    def pivot(self, snapshot_id, indices, step, cancel):
+        selected = self.selection(snapshot_id, indices)
+        db = self._session.engine
+        source = quote_identifier("_cdw_source_" + uuid4().hex)
+        output = quote_identifier("_cdw_pivot_" + uuid4().hex)
+        started = time.monotonic()
+        try:
+            _check_cancel(cancel)
+            db.execute(f"CREATE TEMP TABLE {source} AS {selected.sql}", selected.parameters)
+            sql = grouped(source, dict(step, kind="pivot"))
+            db.execute(f"CREATE TEMP TABLE {output} AS {sql}")
+            return self.create(db.sql(f"SELECT * FROM {output}"), tr("plan.pivot"), started, cancel)
+        except duckdb.InterruptException as exc:
+            raise CdwError(ErrorCode.CANCELLED) from exc
+        except duckdb.Error as exc:
+            raise CdwError(ErrorCode.QUERY_FAILED, str(exc)) from exc
+        finally:
+            for name in (output, source):
+                db.execute(f"DROP TABLE IF EXISTS {name}")
 
     def save_edits(self, snapshot_id, edits):
         state = self._snapshots.get(snapshot_id)

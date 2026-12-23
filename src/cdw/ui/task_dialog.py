@@ -1,15 +1,19 @@
-"""External task editor using the same command/environment controls as collection."""
+"""Independent task data and action editors."""
 
 from __future__ import annotations
 
 from uuid import uuid4
 
 from cdw.application.tasks import TaskService
-from cdw.domain.contracts import CdwError, ExecutionPolicy
-from cdw.domain.tasks import TASK_ENCODING, TaskDefinition, TaskInputFormat
+from cdw.domain.contracts import CdwError, CommandMode, KeyPolicy
+from cdw.domain.plans import Destination
+from cdw.ui.database_dialogs import DatabaseDestination
+from cdw.ui.plan_editor import PlanEditor
+from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER
 from cdw.i18n import tr
-from cdw.ui.command_editor import CommandEditor, EnvironmentEditor
+from cdw.ui.command_editor import CommandFields, EnvironmentEditor
+from cdw.ui.preset_inputs import TAB_LITERAL
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.widgets import (
@@ -20,22 +24,15 @@ from cdw.ui.widgets import (
 
 class TaskDialog(CdwDialog):
     INPUT_LABELS = {
-        TaskInputFormat.NONE: tr("tasks.input.none"),
-        TaskInputFormat.JSON: tr("tasks.input.json"),
-        TaskInputFormat.CSV: tr("tasks.input.csv"),
-    }
-    INPUT_HELP = {
-        TaskInputFormat.NONE: tr("tasks.dialog.input_none_help"),
-        TaskInputFormat.JSON: tr("tasks.dialog.input_json_help"),
-        TaskInputFormat.CSV: tr("tasks.dialog.input_csv_help"),
+        TaskInputFormat.DUCKDB: "DuckDB", TaskInputFormat.CSV: "CSV",
+        TaskInputFormat.JSON: "JSON", TaskInputFormat.CDW_JSON: "CDW JSON",
+        TaskInputFormat.HTML: "HTML", TaskInputFormat.TXT: "TXT",
+        TaskInputFormat.NONE: tr("tasks.input.none_short"),
     }
     TEXT = {
         "title": tr("ui.pages.tasks.text.new"), "edit_title": tr("ui.task_dialog.text.edit_title"),
-        "name": tr("ui.task_dialog.text.name"), "command_tab": tr("ui.preset_dialog.labels.command_tab"),
-        "environment_tab": tr("tasks.dialog.environment_tab"), "input_tab": tr("tasks.dialog.input_tab"),
+        "name": tr("ui.task_dialog.text.name"),
         "input_mode": tr("tasks.dialog.input_mode"), "delimiter": tr("ui.preset_dialog.labels.delimiter"),
-        "timeout": tr("ui.preset_dialog.labels.timeout"), "output_limit": tr("ui.preset_dialog.labels.output"),
-        "placeholder_help": tr("tasks.dialog.input_placeholder_help"),
         "save": tr("ui.preset_dialog.labels.save"), "update": tr("ui.preset_dialog.labels.update"),
         "cancel": tr("common.cancel"), "error": tr("ui.task_dialog.text.error"),
     }
@@ -54,41 +51,52 @@ class TaskDialog(CdwDialog):
         layout.addLayout(name)
         self.tabs = CdwTabWidget(theme=self.theme)
         layout.addWidget(self.tabs, 1)
+        self.resize(self.theme.current.metric("window_width"), self.theme.current.metric("window_height"))
+        plan = task.plan if task else None
+        self.data_editor = PlanEditor(service, plan, self.theme)
+        self.tabs.addTab(self.data_editor, tr("plan.data"))
+        self.finished.connect(lambda *_: self.data_editor.dispose())
+        action = CdwWidget(theme=self.theme)
+        action_layout = CdwVBoxLayout(action, role=LayoutRole.SECTION, theme=self.theme)
+        self.action_combo = CdwComboBox(theme=self.theme)
+        self.action_combo.addItem(tr("plan.program"), "program")
+        self.action_combo.addItem(tr("plan.collection"), "file")
+        action_layout.addWidget(self.action_combo)
+        self.file_page = CdwWidget(theme=self.theme)
+        file_form = CdwFormLayout(self.file_page, theme=self.theme)
+        target = plan.destination if plan else None
+        self.destination = DatabaseDestination(file_form, self, target.path if target else "",
+                                               table=target.table if target else "",
+                                               keys=target.keys if target else KeyPolicy())
+        if target:
+            mode = self.destination.mode_combo
+            mode.setCurrentIndex(mode.findData(target.mode))
+            self.action_combo.setCurrentIndex(1)
+        self.data_editor.columnsChanged.connect(self.destination.write.key_editor.set_columns)
+        action_layout.addWidget(self.file_page)
+        self.program_page = CdwWidget(theme=self.theme)
+        action_layout.addWidget(self.program_page)
+        program = CdwVBoxLayout(self.program_page, role=LayoutRole.FLUSH, theme=self.theme)
+        self._add_tab(action, tr("plan.action"))
 
-        self.command_editor = CommandEditor(theme=self.theme)
-        command_page = CdwWidget(theme=self.theme)
-        command_layout = CdwVBoxLayout(command_page, role=LayoutRole.SECTION, theme=self.theme)
-        command_layout.addWidget(self.command_editor)
-        self._add_tab(command_page, self.TEXT["command_tab"])
-        environment_page = CdwWidget(theme=self.theme)
-        environment_layout = CdwVBoxLayout(environment_page, role=LayoutRole.SECTION, theme=self.theme)
-        self.environment_editor = EnvironmentEditor(theme=self.theme)
-        environment_layout.addWidget(self.environment_editor, 1)
-        self._add_tab(environment_page, self.TEXT["environment_tab"])
-
-        input_page = CdwWidget(theme=self.theme)
-        input_layout = CdwVBoxLayout(input_page, role=LayoutRole.SECTION, theme=self.theme)
-        inputs = CdwFormLayout(theme=self.theme)
-        input_layout.addLayout(inputs)
+        self.environment_editor = EnvironmentEditor(theme=self.theme, reserve_cdw=True)
+        inputs = self.input_form = CdwFormLayout(theme=self.theme)
+        program.addLayout(inputs)
+        self.command_editor = CommandFields(inputs, self.theme)
+        self.command_edit = self.command_editor.command_edit
+        self.cwd_edit = self.command_editor.cwd_edit
         self.format_combo = CdwComboBox(theme=self.theme)
         self.format_combo.setObjectName("task_input_mode")
         for value, label in self.INPUT_LABELS.items():
             self.format_combo.addItem(label, value)
         self.delimiter_edit = CdwLineEdit(DEFAULT_EXPORT_DELIMITER, theme=self.theme)
         self.delimiter_edit.setObjectName("task_csv_delimiter")
-        self.timeout_edit = CdwLineEdit(str(service.config.execution_policy.timeout_seconds), theme=self.theme)
-        self.timeout_edit.setObjectName("task_timeout")
-        self.output_edit = CdwLineEdit(str(service.config.execution_policy.max_output_bytes), theme=self.theme)
-        self.output_edit.setObjectName("task_output_limit")
-        for key, field in (("input_mode", self.format_combo), ("delimiter", self.delimiter_edit),
-                           ("timeout", self.timeout_edit), ("output_limit", self.output_edit)):
-            inputs.addRow(self.TEXT[key], field)
-        self.input_mode_label = inputs.labelForField(self.format_combo)
-        self.placeholder_hint = CdwLabel(self.TEXT["placeholder_help"], role=TextRole.MUTED, theme=self.theme)
-        self.placeholder_hint.setWordWrap(True)
-        inputs.addRow(self.placeholder_hint)
-        input_layout.addStretch()
-        self._add_tab(input_page, self.TEXT["input_tab"])
+        inputs.addRow(self.TEXT["input_mode"], self.format_combo)
+        inputs.addRow(self.TEXT["delimiter"], self.delimiter_edit)
+        program.addWidget(self.environment_editor, 1)
+        self.action_combo.currentIndexChanged.connect(self._action_changed)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self._action_changed()
         self.format_combo.currentIndexChanged.connect(self._format_changed)
 
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
@@ -98,6 +106,7 @@ class TaskDialog(CdwDialog):
         self.save_button = buttons.add_action(self.TEXT["update"] if task else self.TEXT["save"],
                                              CdwDialogButtonBox.AcceptRole, icon=IconName.CHECK, primary=True)
         self.save_button.setObjectName("save_task")
+        self.data_editor.busyChanged.connect(self.save_button.setDisabled)
         buttons.add_action(self.TEXT["cancel"], CdwDialogButtonBox.RejectRole, icon=IconName.CLOSE)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
@@ -106,6 +115,15 @@ class TaskDialog(CdwDialog):
             self._load(task)
         self._format_changed()
 
+    def _action_changed(self):
+        file = self.action_combo.currentData() == "file"
+        self.file_page.setVisible(file)
+        self.program_page.setVisible(not file)
+
+    def _tab_changed(self, index):
+        if index == 1 and self.data_editor.sources and self.format_combo.currentData() == TaskInputFormat.NONE:
+            self.format_combo.setCurrentIndex(self.format_combo.findData(TaskInputFormat.DUCKDB))
+
     def _add_tab(self, page, title):
         scroll = CdwScrollArea(theme=self.theme)
         scroll.setWidget(page)
@@ -113,30 +131,47 @@ class TaskDialog(CdwDialog):
 
     def _load(self, task):
         self.name_edit.setText(task.name)
-        self.command_editor.load_command(task.command)
+        if task.plan and task.plan.destination:
+            return
+        self.command_editor.load(task.command)
         self.environment_editor.load_environment(task.environment)
         self.format_combo.setCurrentIndex(self.format_combo.findData(task.input_format))
-        self.delimiter_edit.setText(task.csv_delimiter)
-        self.timeout_edit.setText(str(task.execution.timeout_seconds))
-        self.output_edit.setText(str(task.execution.max_output_bytes))
+        self.delimiter_edit.setText(TAB_LITERAL if task.csv_delimiter == "\t" else task.csv_delimiter)
 
     def _format_changed(self):
-        selected = TaskInputFormat(self.format_combo.currentData())
-        self.delimiter_edit.setEnabled(selected is TaskInputFormat.CSV)
-        self.input_mode_label.setAccessibleDescription(self.INPUT_HELP[selected])
-        self.placeholder_hint.setVisible(selected is not TaskInputFormat.NONE)
+        csv = self.format_combo.currentData() == TaskInputFormat.CSV
+        self.input_form.setRowVisible(self.delimiter_edit, csv)
+        self.delimiter_edit.setEnabled(csv)
+
+    def _external_task(self, identifier):
+        argv = self.command_editor.argv()
+        mode, arguments, script = CommandMode.DIRECT, argv[1:], ""
+        if (self.original and self.original.command_mode == CommandMode.SHELL
+                and len(argv) == 5 and argv[1:4] == ("-o", "pipefail", "-c")):
+            # Preserve shell-safe quoting for an existing {input} script.
+            mode, arguments, script = CommandMode.SHELL, (), argv[-1]
+        fmt = TaskInputFormat(self.format_combo.currentData())
+        delimiter = self.delimiter_edit.text() if fmt == TaskInputFormat.CSV else DEFAULT_EXPORT_DELIMITER
+        return TaskDefinition(
+            id=identifier, name=self.name_edit.text(), executable=argv[0], arguments=arguments,
+            working_directory=self.cwd_edit.text().strip() or None, environment=self.environment_editor.environment(),
+            input_format=fmt, csv_delimiter="\t" if delimiter == TAB_LITERAL else delimiter,
+            command_mode=mode, script=script, plan=self.data_editor.plan(),
+        )
 
     def _save(self):
         try:
-            policy = ExecutionPolicy(float(self.timeout_edit.text()), int(self.output_edit.text()))
-            command = self.command_editor.command(policy, TASK_ENCODING, self.environment_editor.environment())
-            task = TaskDefinition(
-                id=self.original.id if self.original else str(uuid4()), name=self.name_edit.text(),
-                executable=command.executable, arguments=command.arguments,
-                working_directory=command.working_directory, environment=command.environment,
-                input_format=TaskInputFormat(self.format_combo.currentData()), csv_delimiter=self.delimiter_edit.text(),
-                execution=command.execution, command_mode=command.mode, script=command.script,
-            )
+            identifier = self.original.id if self.original else str(uuid4())
+            if self.action_combo.currentData() == "file":
+                path, mode, keys = self.destination.values()
+                target = Destination(path, self.destination.table_edit.text().strip(), mode, keys)
+                plan = self.data_editor.plan(target)
+                if not plan:
+                    raise ValueError(tr("plan.source_missing"))
+                task = TaskDefinition(identifier, self.name_edit.text(), "", (), None, {}, TaskInputFormat.NONE,
+                                      DEFAULT_EXPORT_DELIMITER, plan=plan)
+            else:
+                task = self._external_task(identifier)
             self.saved_task = self.service.save_task(task)
         except (CdwError, ValueError) as exc:
             details = f"{exc}\n{exc.details}" if isinstance(exc, CdwError) else str(exc)

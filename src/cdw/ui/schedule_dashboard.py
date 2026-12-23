@@ -1,33 +1,12 @@
 """Asynchronous dashboard reads and incremental rendering of the two scheduler grids."""
 
-from qtpy.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal, Slot
+from qtpy.QtCore import QObject, QThreadPool, Qt, Signal, Slot
 from qtpy.QtWidgets import QTableWidgetItem
 
 from cdw.domain.contracts import WriteMode
 from cdw.i18n import tr
+from cdw.ui.background import ServerAction
 from cdw.ui.schedule_presentation import SchedulePresentation
-
-
-class ServerActionSignals(QObject):
-    completed = Signal(object, object)
-
-
-class ServerAction(QRunnable):
-    """Server lifecycle may wait for another process; never block the GUI thread."""
-
-    def __init__(self, operation):
-        super().__init__()
-        self.operation = operation
-        self.signals = ServerActionSignals()
-
-    @Slot()
-    def run(self):
-        try:
-            result = self.operation()
-        except Exception as exc:
-            self.signals.completed.emit(None, exc)
-        else:
-            self.signals.completed.emit(result, None)
 
 
 class DashboardReader(QObject):

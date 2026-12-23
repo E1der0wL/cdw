@@ -55,6 +55,29 @@ def pane_factory(application):
     application.processEvents()
 
 
+def test_wide_result_samples_widths_without_scanning_or_hiding_rows(pane_factory):
+    class Text(str):
+        reads = 0
+
+        def __str__(self):
+            Text.reads += 1
+            return super().__str__()
+
+    columns = 110
+    pane = pane_factory(((Text(str(i)),) * columns for i in range(1000)), types=("VARCHAR",) * columns)
+    assert pane.proxy.sourceModel() is pane.source_model
+    Text.reads = 0
+    pane.view.fit_columns()
+    assert columns <= Text.reads <= pane.view.SAMPLE_CELLS
+    assert pane.proxy.rowCount() == 1000
+    assert pane.proxy.index(999, columns - 1).data() == "999"
+    pane.view.setColumnWidth(0, 230)
+    pane.proxy.sort(0, Qt.DescendingOrder)
+    assert pane.view.columnWidth(0) == 230
+    assert pane.proxy.index(0, 0).data() == "999"
+    assert pane.row_indices()[0] == 999
+
+
 @pytest.mark.parametrize("operator,first,second,expected", [
     (FilterOperator.GREATER_EQUAL, "2", "", [2, 3, 10]),
     (FilterOperator.LESS_EQUAL, "2", "", [1, 2]),

@@ -44,7 +44,8 @@ class TaskRepository:
 
     def result_task_choices(self) -> list[tuple[str, str, bool]]:
         sql = """SELECT id, name, json_extract(definition, '$.input_format')
-                 FROM workspace_tasks ORDER BY name COLLATE NOCASE"""
+                 FROM workspace_tasks WHERE json_extract(definition, '$.plan') IS NULL
+                 ORDER BY name COLLATE NOCASE"""
         with self.database.connect() as connection:
             try:
                 return [(key, name, TaskInputFormat(fmt) is not TaskInputFormat.NONE)
@@ -62,13 +63,26 @@ class TaskRepository:
     def save_task(self, task: TaskDefinition) -> TaskDefinition:
         with self.database.connect() as connection:
             try:
+                connection.execute("BEGIN IMMEDIATE")
+                for preset, in self._references(connection, task.id):
+                    if (preset and task.plan) or (not preset and task.requires_input and not task.plan):
+                        raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
                 connection.execute(TaskRepository.SAVE_SQL, (task.id, task.name, json.dumps(task.to_dict(), ensure_ascii=False)))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.STORAGE_FAILED, TaskRepository.DUPLICATE_TASK) from exc
         return task
 
+    @staticmethod
+    def _references(connection, task_id):
+        return connection.execute("""SELECT json_extract(w.definition, '$.preset_id')
+            FROM workflows w JOIN schedules s ON s.workflow_id = w.id
+            WHERE json_extract(w.definition, '$.task_id')=?""", (task_id,))
+
     def delete_task(self, task_id: str):
         with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if self._references(connection, task_id).fetchone():
+                raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
             cursor = connection.execute(TaskRepository.DELETE_SQL, (task_id,))
             if not cursor.rowcount:
                 raise CdwError(ErrorCode.NOT_FOUND, TaskRepository.TASK_NOT_FOUND)

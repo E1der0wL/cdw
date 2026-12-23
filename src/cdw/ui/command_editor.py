@@ -6,86 +6,39 @@ from types import MappingProxyType
 
 from qtpy.QtWidgets import QAbstractItemView, QApplication, QTableWidgetItem
 
-from cdw.domain.contracts import CommandMode, CommandSpec
+from cdw.ui.preset_inputs import format_command_line, split_command_line
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.widgets import (
-    CdwButton, CdwComboBox, CdwFormLayout, CdwHBoxLayout, CdwLabel,
-    CdwLineEdit, CdwListTable, CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
+    CdwButton, CdwHBoxLayout, CdwLabel,
+    CdwLineEdit, CdwListTable, CdwVBoxLayout, CdwWidget,
 )
 
 
-class CommandEditor(CdwWidget):
-    DEFAULT_SHELL = "/bin/bash"
+class CommandFields:
+    """The same single direct command and working directory on both editors."""
 
-    def __init__(self, parent=None, *, theme=None):
-        super().__init__(parent, theme=theme)
-        layout = CdwVBoxLayout(self, role=LayoutRole.CONTENT, theme=self.theme)
-        form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
-        layout.addLayout(form)
-        self.mode_combo = CdwComboBox(theme=self.theme)
-        self.mode_combo.setObjectName("command_mode")
-        self.mode_combo.addItem(tr("collection.editor.direct"), CommandMode.DIRECT)
-        self.mode_combo.addItem(tr("collection.editor.shell"), CommandMode.SHELL)
-        form.addRow(tr("collection.editor.mode"), self.mode_combo)
-        self.direct_page = CdwWidget(theme=self.theme)
-        direct = CdwFormLayout(self.direct_page, role=LayoutRole.FORM, theme=self.theme)
-        self.executable_edit = CdwLineEdit(theme=self.theme)
-        self.executable_edit.setObjectName("executable")
-        self.executable_edit.setPlaceholderText(tr("collection.editor.path_placeholder"))
-        self.arguments_edit = CdwPlainTextEdit(code=True, compact=True, theme=self.theme)
-        self.arguments_edit.setObjectName("arguments")
-        self.arguments_edit.setAccessibleDescription(tr("collection.editor.direct_help"))
-        direct.addRow(tr("collection.editor.executable"), self.executable_edit)
-        direct.addRow(tr("collection.editor.arguments"), self.arguments_edit)
-        layout.addWidget(self.direct_page)
-        self.shell_page = CdwWidget(theme=self.theme)
-        shell = CdwFormLayout(self.shell_page, role=LayoutRole.FORM, theme=self.theme)
-        self.shell_edit = CdwLineEdit(self.DEFAULT_SHELL, theme=self.theme)
-        self.shell_edit.setObjectName("shell_executable")
-        self.script_edit = CdwPlainTextEdit(code=True, theme=self.theme)
-        self.script_edit.setObjectName("shell_script")
-        self.script_edit.setAccessibleDescription(tr("collection.editor.shell_help"))
-        shell.addRow(tr("collection.editor.shell_path"), self.shell_edit)
-        shell.addRow(tr("collection.editor.script"), self.script_edit)
-        layout.addWidget(self.shell_page)
-        directory = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
-        self.cwd_edit = CdwLineEdit(str(Path.cwd()), theme=self.theme)
+    def __init__(self, form, theme):
+        self.command_edit = CdwLineEdit(theme=theme)
+        self.command_edit.setObjectName("command_line")
+        self.command_edit.setPlaceholderText(tr("collection.preset.command_placeholder"))
+        self.command_edit.setAccessibleDescription(tr("collection.preset.command_help"))
+        self.cwd_edit = CdwLineEdit(str(Path.cwd()), theme=theme)
         self.cwd_edit.setObjectName("command_directory")
         self.cwd_edit.setPlaceholderText(tr("collection.editor.cwd_placeholder"))
-        directory.addRow(tr("collection.editor.cwd"), self.cwd_edit)
-        layout.addLayout(directory)
-        layout.addStretch()
-        self.mode_combo.currentIndexChanged.connect(self._mode_changed)
-        self._mode_changed()
+        form.addRow(tr("collection.preset.command_tab"), self.command_edit)
+        form.addRow(tr("collection.preset.workspace"), self.cwd_edit)
 
-    def _mode_changed(self, *_):
-        shell = CommandMode(self.mode_combo.currentData()) is CommandMode.SHELL
-        self.direct_page.setVisible(not shell)
-        self.shell_page.setVisible(shell)
-
-    def load_command(self, command: CommandSpec):
-        self.mode_combo.setCurrentIndex(self.mode_combo.findData(command.mode))
-        if command.mode is CommandMode.SHELL:
-            self.shell_edit.setText(command.executable)
-            self.script_edit.setPlainText(command.script)
-        else:
-            self.executable_edit.setText(command.executable)
-            self.arguments_edit.setPlainText("\n".join(command.arguments))
+    def load(self, command):
+        line = format_command_line(command.argv)
+        self.command_edit.setMaxLength(max(self.command_edit.maxLength(), len(line.encode("utf-16-le")) // 2))
+        self.command_edit.setText(line)
+        self.command_edit.setCursorPosition(0)
         self.cwd_edit.setText(command.working_directory or "")
-        self._mode_changed()
 
-    def command(self, execution, encoding, environment) -> CommandSpec:
-        mode = CommandMode(self.mode_combo.currentData())
-        shell = mode is CommandMode.SHELL
-        arguments = () if shell else tuple(self.arguments_edit.toPlainText().splitlines())
-        return CommandSpec(
-            executable=(self.shell_edit.text() if shell else self.executable_edit.text()).strip(),
-            arguments=arguments, working_directory=self.cwd_edit.text().strip() or None,
-            environment=environment, execution=execution, encoding=encoding, mode=mode,
-            script=self.script_edit.toPlainText() if shell else "",
-        )
+    def argv(self):
+        return split_command_line(self.command_edit.text())
 
 
 class EnvironmentEditor(CdwWidget):
@@ -97,8 +50,9 @@ class EnvironmentEditor(CdwWidget):
     def set_launch_environment(cls, application, values):
         setattr(application, cls.LAUNCH_ENVIRONMENT, MappingProxyType(dict(values)))
 
-    def __init__(self, parent=None, *, theme=None):
+    def __init__(self, parent=None, *, theme=None, reserve_cdw=False):
         super().__init__(parent, theme=theme)
+        self.reserve_cdw = reserve_cdw
         layout = CdwVBoxLayout(self, role=LayoutRole.SUBSECTION, theme=self.theme)
         toolbar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         heading = CdwLabel(tr("collection.preset.environment_tab"), role=TextRole.SECTION_HEADING, theme=self.theme)
@@ -123,6 +77,8 @@ class EnvironmentEditor(CdwWidget):
 
     def load_environment(self, values):
         # Display names alphabetically without changing the child's environment order.
+        if self.reserve_cdw:
+            values = {k: v for k, v in values.items() if not k.upper().startswith("CDW_")}
         self._original_order = tuple(values)
         self.table.setRowCount(0)
         for name, value in sorted(values.items()):
@@ -153,6 +109,8 @@ class EnvironmentEditor(CdwWidget):
         for row in range(self.table.rowCount()):
             name = self.table.item(row, self.NAME_COLUMN).text()
             value = self.table.item(row, self.VALUE_COLUMN).text()
+            if self.reserve_cdw and name.upper().startswith("CDW_"):
+                raise ValueError(tr("tasks.environment.reserved"))
             if not name or name in result:
                 raise ValueError(tr("collection.environment.invalid"))
             result[name] = value

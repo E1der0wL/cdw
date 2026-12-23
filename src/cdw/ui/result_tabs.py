@@ -88,7 +88,6 @@ class QueryResultsTabs(CdwTabWidget):
     pendingChanged = Signal()
 
     def __init__(self, *args, theme=None, **kwargs):
-        self._title_counts = {}
         super().__init__(*args, theme=theme, **kwargs)
         self.setMovable(True)
         self.setUsesScrollButtons(True)
@@ -97,13 +96,23 @@ class QueryResultsTabs(CdwTabWidget):
         super().apply_style(style)
         self.setMinimumHeight(style.metric("table_row") * TABLE_MINIMUM_ROWS + style.metric("control_height"))
 
+    def _available_label(self, title):
+        # Tab data follows a moved tab and excludes its unsaved-edit marker.
+        bar = self.tabBar()
+        used = {bar.tabData(index) for index in range(bar.count())}
+        label = title
+        number = 1
+        while label in used:
+            number += 1
+            label = self.DUPLICATE_TITLE.format(title=title, number=number)
+        return label
+
     def add_snapshot(self, snapshot):
-        title = snapshot.title or QueryResultsTabs.UNTITLED_RESULT
-        number = self._title_counts.get(title, 0) + 1
-        self._title_counts[title] = number
-        label = title if number == 1 else QueryResultsTabs.DUPLICATE_TITLE.format(title=title, number=number)
+        label = self._available_label(snapshot.title or self.UNTITLED_RESULT)
         pane = ResultTab(snapshot, theme=self.theme)
         index = self.addTab(pane, label)
+        self.tabBar().setTabData(index, label)
+
         def modified():
             indicator = " *" if pane.dirty else ""
             self.setTabText(self.indexOf(pane), label + indicator)

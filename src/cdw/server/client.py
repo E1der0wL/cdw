@@ -14,6 +14,7 @@ from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.i18n import tr
 from cdw.server.endpoint import ServerEndpoint
+from cdw.server.responses import receive_response
 
 
 class ServerClient:
@@ -30,16 +31,17 @@ class ServerClient:
         self.detached = threading.Event()
         self._heartbeat_thread = None
 
-    def call(self, method, *arguments, **keywords):
+    def call(self, method, *arguments, _cancel=None, **keywords):
         descriptor = self.endpoint.read()
         try:
             timeout = self.HEALTH_TIMEOUT_SECONDS if method in ("status", "stop", "close_session", "heartbeat") else None
             with self.endpoint.connect(descriptor, timeout=timeout) as connection:
                 self.codec.send(connection, {"version": self.codec.VERSION, "token": descriptor["token"]})
                 self.codec.send(connection, {"session": self.session, "method": method,
-                                             "arguments": arguments, "keywords": keywords, "chunked_response": True})
+                                             "arguments": arguments, "keywords": keywords, "chunked_response": True,
+                                             "row_batches": method == "job"})
                 try:
-                    response = self.codec.receive(connection, chunked=True)
+                    response = receive_response(self.codec, connection, _cancel)
                 except (TypeError, KeyError) as error:
                     raise CdwError(ErrorCode.INTERNAL, tr("server.incompatible_response")) from error
         except (OSError, ValueError, KeyError) as error:
@@ -88,7 +90,7 @@ class ServerClient:
             while not self.detached.is_set():
                 if cancel is not None and cancel.is_set() and not cancel_sent:
                     cancel_sent = self.call("cancel", identifier)
-                view = self.call("job", identifier)
+                view = self.call("job", identifier, _cancel=cancel)
                 if view.progress != previous:
                     previous = view.progress
                     if on_progress and previous is not None:
@@ -133,26 +135,63 @@ class RemoteTaskService:
         self.config = config
         self.client = client
 
+    @cached_property
+    def _local(self):
+        from cdw.application.tasks import TaskService
+        return TaskService(self.config)
+
+    def _standalone(self):
+        # Choose before dispatch. Never retry an action after a lost RPC reply.
+        return not self.client.detached.is_set() and not self.client.endpoint.path.exists()
+
+    def _call(self, method, *args):
+        if self._standalone():
+            return getattr(self._local, method)(*args)
+        return self.client.call("tasks." + method, *args)
+
+    def preset_choices(self):
+        if self._standalone():
+            return self._local.preset_choices()
+        return self.client.call("service.preset_choices")
+
+    def database_tables(self, path):
+        if self._standalone():
+            return self._local.database_tables(path)
+        return self.client.run("database_tables", str(path))
+
     def list_tasks(self):
-        return self.client.call("tasks.list_tasks")
+        return self._call("list_tasks")
+
+    def preview_plan(self, plan, refresh=False, *, cancel=None, source_index=0):
+        if self._standalone():
+            return self._local.preview_plan(plan, refresh, source_index, cancel=cancel)
+        return self.client.run("preview_plan", plan, refresh, source_index, cancel=cancel)
+
+    def clear_preview(self):
+        if "_local" in self.__dict__:
+            self._local.clear_preview()
+        if not self._standalone():
+            self.client.call("clear_preview")
 
     def result_task_choices(self):
-        return self.client.call("tasks.result_task_choices")
+        return self._call("result_task_choices")
 
     def task_choices(self):
-        return self.client.call("tasks.task_choices")
+        return self._call("task_choices")
 
     def get_task(self, task_id):
-        return self.client.call("tasks.get_task", task_id)
+        return self._call("get_task", task_id)
 
     def save_task(self, task):
-        return self.client.call("tasks.save_task", task)
+        return self._call("save_task", task)
 
     def delete_task(self, task_id):
-        return self.client.call("tasks.delete_task", task_id)
+        return self._call("delete_task", task_id)
 
-    def run_task(self, task_id, result=None, cancel=None, *, context=None):
-        return self.client.run("run_task", task_id, result, cancel=cancel, context=context)
+    def run_task(self, task_id, result=None, cancel=None, *, context=None, progress=None):
+        if self._standalone():
+            return self._local.run_task(task_id, result, cancel, context=context, progress=progress)
+        return self.client.run("run_task", task_id, result, cancel=cancel, context=context, on_progress=progress)
 
 
 class RemoteSchedulingService:
@@ -244,6 +283,9 @@ class RemoteApplicationService:
 
     def query_workspace(self, preset_id, sql, cancel=None):
         return self._query("query_workspace", preset_id, sql, cancel)
+
+    def pivot_result(self, snapshot_id, indices, step, cancel=None):
+        return self.client.run("pivot_result", snapshot_id, indices, step, cancel=cancel)
 
     def clipboard(self, snapshot_id, row_indices=None):
         try:

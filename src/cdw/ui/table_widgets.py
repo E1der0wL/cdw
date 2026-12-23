@@ -21,10 +21,13 @@ class TableStyleMixin(StyledWidgetMixin):
         self._fill_column = fill_column
         self._column_widths = tuple(
             max(header.minimumSectionSize(), header.sectionSizeHint(i),
-                self.sizeHintForColumn(i) if i != fill_column else 0)
+                self._content_width(i) if i != fill_column else 0)
             for i in range(header.count())
         )
         self._spread_columns()
+
+    def _content_width(self, column):
+        return self.sizeHintForColumn(column)
 
     def _spread_columns(self):
         widths = self._column_widths

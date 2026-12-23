@@ -1,0 +1,173 @@
+"""DuckDB queries for structured steps. Values and identifiers never become SQL syntax."""
+from uuid import uuid4
+
+from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.i18n import tr
+from cdw.infrastructure.duckdb_session import quote_identifier as col, quote_literal as literal
+
+
+def fields(names):
+    return ", ".join(map(col, names))
+
+
+def aggregate(row):
+    name, function, label = row
+    arg = col(name)
+    if function == "rows":
+        expr = "count(*)"
+    elif function == "distinct":
+        expr = f"count(DISTINCT {arg})"
+    elif function == "concat":
+        expr = f"string_agg(CAST({arg} AS VARCHAR), ', ')"
+    elif function in ("sum", "avg", "min", "max", "count", "median", "stddev", "first", "last"):
+        expr = f"{function}({arg})"
+    else:
+        raise ValueError(tr("plan.invalid"))
+    return expr + (f" AS {col(label)}" if label else "")
+
+
+def _pivot_totals(source, groups, axes, include_subtotals):
+    # Expand only when requested. Re-aggregate original values even for averages and distinct counts.
+    levels = range(len(groups), -1, -1) if include_subtotals else (len(groups), 0)
+    queries = []
+    for level in levels:
+        for total_column in (False, True):
+            labels = {}
+            if level < len(groups):
+                labels[groups[level]] = tr("plan.subtotal") if level else tr("plan.grand")
+                labels.update(dict.fromkeys(groups[level + 1:], ""))
+            if total_column:
+                labels[axes[0]] = tr("plan.grand")
+                labels.update(dict.fromkeys(axes[1:], ""))
+            project = []
+            for key in (*groups, *axes):
+                raw = f"CAST({col(key)} AS VARCHAR)"
+                reserved = literal(tr("plan.grand")) + ", " + literal(tr("plan.subtotal"))
+                expr = (literal(labels[key]) if key in labels else
+                        f"CASE WHEN {raw} IN ({reserved}) THEN error({literal(tr('plan.reserved_total'))}) "
+                        f"ELSE {raw} END")
+                project.append(f"{expr} AS {col(key)}")
+            queries.append(f"SELECT * REPLACE ({', '.join(project)}) FROM {source}")
+    return "(" + " UNION ALL ".join(queries) + ")"
+
+
+def grouped(source, step):
+    groups = step["groups"]
+    values = ", ".join(map(aggregate, step["values"]))
+    if not values:
+        raise ValueError(tr("plan.invalid"))
+    by = " GROUP BY " + fields(groups) if groups else ""
+    if step["kind"] == "pivot":
+        if not step["axes"] or not groups:
+            raise ValueError(tr("plan.invalid"))
+        totals = step.get("totals", "none")
+        if totals != "none":
+            source = _pivot_totals(source, groups, step["axes"], totals == "both")
+        return f"PIVOT {source} ON {fields(step['axes'])} USING {values}{by}"
+    prefix = fields(groups) + ", " if groups else ""
+    return f"SELECT {prefix}{values} FROM {source}{by}"
+
+
+def condition(row):
+    name, op, value = row
+    key = col(name)
+    if op in ("empty", "filled"):
+        return f"{key} IS " + ("NULL" if op == "empty" else "NOT NULL")
+    if op in ("contains", "starts_with", "ends_with"):
+        return f"{op}(CAST({key} AS VARCHAR), {literal(value)})"
+    if op not in ("=", "<>", ">", "<", ">=", "<="):
+        raise ValueError(tr("plan.invalid"))
+    return f"{key} {op} {literal(value)}"
+
+
+def join_sql(left, step):
+    mode = step["mode"]
+    if mode not in ("LEFT", "INNER", "RIGHT", "FULL", "ANTI", "SEMI"):
+        raise ValueError(tr("plan.invalid"))
+    on = " AND ".join(f"a.{col(x)} = b.{col(y)}" for x, y in step["pairs"])
+    if not on:
+        raise ValueError(tr("plan.invalid"))
+    extra = ""
+    if mode not in ("ANTI", "SEMI"):
+        extra = "".join(f", b.{col(key)}" for key in step["columns"]) or ", b.*"
+    return f"SELECT a.*{extra} FROM {left} a {mode} JOIN {col(step['right'])} b ON {on}"
+
+
+def repeated_join_keys(db, step):
+    """Check duplicate keys on both sides without materializing the join."""
+    def repeated(name, keys):
+        return f"(SELECT {fields(keys)} FROM {col(name)} GROUP BY ALL HAVING count(*) > 1)"
+
+    left, right = zip(*step["pairs"])
+    on = " AND ".join(f"a.{col(x)} = b.{col(y)}" for x, y in step["pairs"])
+    return db.execute(f"SELECT 1 FROM {repeated(step['input'], left)} a "
+                      f"JOIN {repeated(step['right'], right)} b ON {on} LIMIT 1").fetchone() is not None
+
+
+def merge_sql(left, step):
+    sql = f"SELECT * FROM {left}"
+    if step["kind"] == "merge":
+        projection = ", ".join(f"{col(old)} AS {col(new)}" for old, new in step.get("pairs", [])) or "*"
+        sql += f" UNION ALL BY NAME SELECT {projection} FROM {col(step['right'])}"
+    if not step.get("keys") or step.get("match") == "any":
+        return sql
+    position = col("_cdw_" + uuid4().hex)
+    order = "DESC" if step["conflict"] == "update" else "ASC"
+    return (f"SELECT * EXCLUDE ({position}) FROM (SELECT row_number() OVER () AS {position}, * FROM ({sql})) "
+            f"QUALIFY row_number() OVER (PARTITION BY {fields(step['keys'])} ORDER BY {position} {order}) = 1 "
+            f"ORDER BY {position}")
+
+
+def step_sql(step):
+    kind = step["kind"]
+    source = col(step["input"])
+    select = f"SELECT * FROM {source}"
+    if kind in ("group", "pivot"):
+        return grouped(source, step)
+    if kind == "join":
+        return join_sql(source, step)
+    if kind in ("merge", "dedup"):
+        return merge_sql(source, step)
+    if kind == "filter":
+        op = " OR " if step.get("any") else " AND "
+        return select + " WHERE " + op.join(map(condition, step["conditions"]))
+    if kind == "sort":
+        keys = [col(key) + (" DESC" if direction == "desc" else " ASC") for key, direction in step["sort"]]
+        return select + " ORDER BY " + ", ".join(keys)
+    if kind == "select":
+        return f"SELECT {fields(step['columns'])} FROM {source}"
+    if kind == "rename":
+        names = ", ".join(f"{col(a)} AS {col(b)}" for a, b in step["pairs"])
+        return f"SELECT * RENAME ({names}) FROM {source}"
+    if kind == "cast":
+        casts = []
+        for key, dtype in step["pairs"]:
+            if dtype not in ("VARCHAR", "BIGINT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN"):
+                raise ValueError(tr("plan.invalid"))
+            casts.append(f"CAST({col(key)} AS {dtype}) AS {col(key)}")
+        return f"SELECT * REPLACE ({', '.join(casts)}) FROM {source}"
+    if kind == "limit" and int(step["count"]) > 0:
+        return select + " LIMIT " + str(int(step["count"]))
+    if kind == "tail" and int(step["count"]) > 0:
+        order = col("_cdw_" + uuid4().hex)
+        return (f"SELECT * EXCLUDE ({order}) FROM (SELECT *, row_number() OVER () AS {order} "
+                f"FROM {source} ORDER BY {order} DESC LIMIT {int(step['count'])}) ORDER BY {order}")
+    if kind == "unpivot":
+        return (f"UNPIVOT {source} ON {fields(step['columns'])} INTO "
+                f"NAME {col(step['key'])} VALUE {col(step['value'])}")
+    if kind == "split":
+        return (f"SELECT *, split_part(CAST({col(step['column'])} AS VARCHAR), "
+                f"{literal(step['separator'])}, {int(step['piece'])}) AS {col(step['label'])} FROM {source}")
+    if kind == "date":
+        return (f"SELECT *, date_part({literal(step['part'])}, CAST({col(step['column'])} AS TIMESTAMP)) "
+                f"AS {col(step['label'])} FROM {source}")
+    if kind in ("replace", "fill"):
+        key, value = col(step["column"]), literal(step["value"])
+        test = f"{key} IS NULL" if kind == "fill" else f"{key} = {literal(step['old'])}"
+        return f"SELECT * REPLACE (CASE WHEN {test} THEN {value} ELSE {key} END AS {key}) FROM {source}"
+    if kind == "calculate":
+        op = step["operator"]
+        if op not in ("+", "-", "*", "/", "||"):
+            raise ValueError(tr("plan.invalid"))
+        return f"SELECT *, {col(step['left'])} {op} {col(step['operand'])} AS {col(step['label'])} FROM {source}"
+    raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.invalid"))

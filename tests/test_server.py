@@ -207,7 +207,7 @@ def test_scheduled_collection_and_external_protocol_work_after_client_closes(rem
     received = tmp_path / "received.json"
     task = TaskDefinition("task", "Receive the table", sys.executable,
         ("-c", COPY_INPUT_PROGRAM, "{input}", str(received)), str(tmp_path), dict(os.environ),
-        TaskInputFormat.JSON, ",", COMMAND_POLICY)
+        TaskInputFormat.CDW_JSON, ",", COMMAND_POLICY)
     service.tasks.save_task(task)
     workflow = WorkflowDefinition("workflow", "Collect and send", preset.id, task.id)
     trigger = TriggerSpec(TriggerKind.ONCE, at=(datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat())
@@ -260,7 +260,7 @@ def test_editing_saved_preset_during_workflow_preserves_captured_collection_and_
     received = tmp_path / "captured-table.json"
     task = TaskDefinition("task", "Receive captured table", sys.executable,
         ("-c", COPY_INPUT_PROGRAM, "{input}", str(received)), str(tmp_path), dict(os.environ),
-        TaskInputFormat.JSON, ",", COMMAND_POLICY)
+        TaskInputFormat.CDW_JSON, ",", COMMAND_POLICY)
     service.tasks.save_task(task)
     workflow = WorkflowDefinition("workflow", "Use captured definition", preset.id, task.id)
     service.schedules.save_workflow(workflow)
@@ -317,7 +317,7 @@ def test_external_task_failure_keeps_successfully_committed_collection(remote, t
     service.save_preset(preset)
     task = TaskDefinition("task", "Fail after receiving table", sys.executable,
         ("-c", FAILING_TASK_PROGRAM, "{input}"), str(tmp_path), dict(os.environ),
-        TaskInputFormat.JSON, ",", COMMAND_POLICY)
+        TaskInputFormat.CDW_JSON, ",", COMMAND_POLICY)
     service.tasks.save_task(task)
     workflow = WorkflowDefinition("workflow", "Committed collection before task", preset.id, task.id)
     service.schedules.save_workflow(workflow)

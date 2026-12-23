@@ -126,7 +126,7 @@ def test_version_two_profile_upgrades_definitions_and_preserves_appearance_and_h
     assert upgraded["runs"] == original["runs"]
     assert upgraded["app_settings"] == original["app_settings"]
     assert json.loads(upgraded["presets"][0][-1])["version"] == 2
-    assert json.loads(upgraded["workspace_tasks"][0][-1])["version"] == 2
+    assert json.loads(upgraded["workspace_tasks"][0][-1])["version"] == 4
 
     # Reopening never overlays a changed host environment on the frozen snapshot.
     monkeypatch.setenv(BASELINE_KEY, "later host value")

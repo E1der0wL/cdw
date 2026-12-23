@@ -28,6 +28,8 @@ JOB_POLICIES = MappingProxyType({
     "query_workspace": JobPolicy(cancellable=True, interrupt_query=True),
     "collect": JobPolicy("collection", cancellable=True),
     "preview": JobPolicy(cancellable=True),
+    "preview_plan": JobPolicy("task", cancellable=True),
+    "pivot_result": JobPolicy(uses_result=True, cancellable=True, interrupt_query=True),
     "run_task": JobPolicy("task", cancellable=True),
 })
 

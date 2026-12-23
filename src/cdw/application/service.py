@@ -128,6 +128,9 @@ class ApplicationService:
     def database_tables(self, path):
         return self._store.database_tables(path)
 
+    def pivot_result(self, snapshot_id, indices, step, cancel=None):
+        return self._store.pivot_result(snapshot_id, indices, step, cancel)
+
     def read_database(self, path, schema, name, cancel):
         return self._store.read_database(path, schema, name, cancel)
 

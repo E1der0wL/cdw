@@ -13,7 +13,6 @@ from cdw.domain.workspace import QuerySnapshot
 from cdw.domain.schedules import WorkflowRunState
 from cdw.infrastructure.database_worker import DatabaseWorker
 from cdw.infrastructure.schedule_repository import ScheduleRepository
-from cdw.infrastructure.task_repository import TaskRepository
 from cdw.i18n import tr
 from cdw.server.jobs import JobQueue, utc_now
 from cdw.server.operations import ClientOperations, Reservations, WorkflowRunner
@@ -36,7 +35,7 @@ class Runtime:
         self._stopping = threading.Event()
         self.service = ApplicationService(config, store=DatabaseWorker())
         self._results = SessionResults(lambda key: self.service.release_result(key))
-        self.tasks = TaskService(config, repository=TaskRepository(self.service.database))
+        self.tasks = TaskService(config, database=self.service.database, metadata=self.service.metadata)
         self.schedules = SchedulingService(repository=ScheduleRepository(self.service.database),
                                            get_preset=self.service.get_preset, get_task=self.tasks.get_task)
         self._queue = JobQueue(self._results, self.service.interrupt_query, workers=self.JOB_WORKERS,
@@ -62,6 +61,8 @@ class Runtime:
         self._results.touch(session)
         if method == "heartbeat":
             return None
+        if method == "clear_preview":
+            return self.tasks.clear_preview(session)
         if method == "status":
             return self.status()
         if method == "job":
@@ -107,6 +108,7 @@ class Runtime:
             self._results.discard(view.result.id)
 
     def close_session(self, session):
+        self.tasks.clear_preview(session)
         self._queue.close_session(session)
 
     def _expire_sessions(self):

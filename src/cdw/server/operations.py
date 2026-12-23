@@ -1,14 +1,17 @@
 """Explicit execution policies for client jobs and scheduled workflows."""
 
 from datetime import datetime, timezone
+from dataclasses import replace
 from functools import partial
 from uuid import uuid4
 import threading
 
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.remote import JOB_POLICIES, RemoteApi
+from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.domain.schedules import WorkflowRunState
 from cdw.domain.tasks import TaskInputContext, TaskInputFormat
+from cdw.domain.workspace import ExportFormat
 from cdw.i18n import tr
 
 
@@ -72,6 +75,10 @@ class ClientOperations:
         def work(cancel, progress):
             if cancel.is_set():
                 raise CdwError(ErrorCode.CANCELLED)
+            if operation == "preview_plan":
+                return self.tasks.preview_plan(*arguments, session=session, cancel=cancel)
+            if operation == "run_task":
+                return self.tasks.run_task(*arguments, cancel=cancel, progress=progress, **keywords)
             return self._handlers[operation](cancel, progress, arguments, keywords)
 
         return self.queue.submit(operation, work, session, input_id=key)
@@ -89,11 +96,14 @@ class ClientOperations:
     def _source_task(self, cancel, progress, args, kwargs):
         task_id, preset_id, path, table = args
         task = self.tasks.get_task(task_id)
-        if not task.requires_input or bool(preset_id) == bool(path):
+        if task.plan or not task.requires_input or bool(preset_id) == bool(path):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
         if path:
             if not isinstance(table, (list, tuple)) or len(table) != 2:
                 raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
+            if task.input_format is TaskInputFormat.DUCKDB:
+                source = PlanSource("source_data", path=str(path), schema=table[0], table=table[1])
+                return self.tasks.run_plan(replace(task, plan=TaskPlan((source,))), cancel, progress)
             data = self.service.read_database(path, *table, cancel)
             context = TaskInputContext(str(uuid4()), table[1], datetime.now(timezone.utc).isoformat())
             return self.tasks.run_definition(task, data, cancel, context=context)
@@ -104,19 +114,26 @@ class ClientOperations:
         try:
             collection = self.service.collect_definition(preset, cancel, progress)
             snapshot = self.service.collection_snapshot(preset, cancel)
-            try:
-                data = snapshot.result
-            finally:
-                self.service.release_result(snapshot.id)
         finally:
             self.reservations.release(key)
-        progress(None)
-        context = TaskInputContext(collection.run_id, preset.table_name, collection.finished_at)
-        return self.tasks.run_definition(task, data, cancel, context=context)
+        try:
+            progress(None)
+            context = TaskInputContext(collection.run_id, preset.table_name, collection.finished_at)
+            if task.input_format is TaskInputFormat.DUCKDB:
+                return self.tasks.run_database(task, lambda path: self.service.export_result(
+                    snapshot.id, path, ExportFormat.DUCKDB), cancel, context=context)
+            return self.tasks.run_definition(task, snapshot.result, cancel, context=context)
+        finally:
+            self.service.release_result(snapshot.id)
 
     def _result_task(self, cancel, progress, args, kwargs):
         snapshot_id, task_id, indices = args
         task = self.tasks.get_task(task_id)
+        if getattr(task, "plan", None):
+            raise CdwError(ErrorCode.INVALID_PRESET, task.name)
+        if getattr(task, "input_format", None) is TaskInputFormat.DUCKDB:
+            return self.tasks.run_database(task, lambda path: self.service.export_result(
+                snapshot_id, path, ExportFormat.DUCKDB, row_indices=indices), cancel)
         data = self.service.result_snapshot(snapshot_id, indices) if task.requires_input else None
         return self.tasks.run_definition(task, data, cancel)
 
@@ -132,9 +149,10 @@ class WorkflowRunner:
 
     def launch(self, request):
         workflow = self.schedules.get_workflow(request.workflow_id)
-        preset = self.service.get_preset(workflow.preset_id)
+        preset = self.service.get_preset(workflow.preset_id) if workflow.preset_id else None
         task = self.tasks.get_task(workflow.task_id) if workflow.task_id else None
-        keys = (("workflow", workflow.id), self.reservations.table(preset))
+        resource = self.reservations.table(preset) if preset else ("task", task.id)
+        keys = (("workflow", workflow.id), resource)
         if not self.reservations.acquire(*keys):
             self.schedules.skipped_overlap(request)
             return
@@ -151,6 +169,17 @@ class WorkflowRunner:
         failure = WorkflowRunState.COLLECTION_FAILED
         try:
             self.schedules.start_run(request)
+            if preset is None:
+                failure = WorkflowRunState.TASK_FAILED
+                if task.plan:
+                    if task.plan.destination:
+                        failure = WorkflowRunState.FILE_FAILED
+                    outcome = self.tasks.run_plan(task, cancel, progress, request.id)
+                else:
+                    outcome = self.tasks.run_definition(task, None, cancel)
+                self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED,
+                                          stdout=outcome.stdout, stderr=outcome.stderr)
+                return request.id
             collection = self.service.collect_definition(preset, cancel, progress)
             if workflow.file_path:
                 failure = WorkflowRunState.FILE_FAILED
@@ -165,7 +194,11 @@ class WorkflowRunner:
                     snapshot = self.service.collection_snapshot(preset, cancel)
                 context = TaskInputContext(run_id=request.id, table_name=preset.table_name, collected_at=collection.finished_at)
                 progress(None)
-                outcome = self.tasks.run_definition(task, snapshot.result if snapshot else None, cancel, context=context)
+                if task.input_format is TaskInputFormat.DUCKDB:
+                    outcome = self.tasks.run_database(task, lambda path: self.service.export_result(
+                        snapshot.id, path, ExportFormat.DUCKDB), cancel, context=context)
+                else:
+                    outcome = self.tasks.run_definition(task, snapshot.result if snapshot else None, cancel, context=context)
                 self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED, collection_run_id=collection.run_id,
                                           stdout=outcome.stdout, stderr=outcome.stderr)
             else:

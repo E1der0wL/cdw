@@ -17,6 +17,7 @@ from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.execution import JobState
 from cdw.domain.remote import RemoteApi
 from cdw.infrastructure.server_wire import WireCodec
+from cdw.server import responses
 from cdw.server.runtime import Runtime
 from cdw.server.__main__ import LocalServer
 
@@ -216,6 +217,47 @@ def finished_snapshot(runtime, sql="SELECT 1"):
     snapshot = view(runtime, identity).result
     runtime.dispatch("forget_job", (identity,), {}, SESSION)
     return snapshot
+
+
+def test_query_batches_preserve_values_order_and_legacy_response(runtime, monkeypatch):
+    monkeypatch.setattr(responses, "MAX_BATCH_ROWS", 2)
+    identity = submit(runtime, "SELECT i, DATE '2026-12-22', NULL, 1.23 FROM range(5) t(i) ORDER BY i")
+    wait_until(lambda: view(runtime, identity).finished)
+    job = view(runtime, identity)
+    assert job.state == JobState.SUCCEEDED
+    codec = WireCodec()
+    request = {"chunked_response": True}
+    left, right = socket.socketpair()
+    with left, right:
+        right.settimeout(2)
+        responses.send_response(codec, left, request, job)
+        assert codec.receive(right, chunked=True) == {"ok": True, "result": job}
+        request["row_batches"] = True
+        responses.send_response(codec, left, request, job)
+        reply = responses.receive_response(codec, right)
+        assert reply["row_count"] == 5
+        assert reply["result"] == job
+        responses.send_response(codec, left, request, job)
+        cancel = threading.Event()
+        cancel.set()
+        with pytest.raises(CdwError) as exc:
+            responses.receive_response(codec, right, cancel)
+        assert exc.value.code == ErrorCode.CANCELLED
+
+
+def test_query_batches_reject_inconsistent_rows(runtime):
+    identity = submit(runtime, "SELECT 1")
+    wait_until(lambda: view(runtime, identity).finished)
+    job = view(runtime, identity)
+    codec = WireCodec()
+    left, right = socket.socketpair()
+    with left, right:
+        right.settimeout(2)
+        codec.send(left, {"ok": True, "result": responses._with_rows(job, ()), "row_count": 1})
+        codec.send(left, ((1, 2),))
+        with pytest.raises(CdwError) as exc:
+            responses.receive_response(codec, right)
+        assert exc.value.code == ErrorCode.INTERNAL
 
 
 def test_release_failure_preserves_ownership_and_close_retries(runtime, monkeypatch):
@@ -462,7 +504,7 @@ def test_result_task_choices_expose_only_identity_and_input_requirement(runtime)
         runtime.tasks.save_task(TaskDefinition(fmt.value, fmt.name, sys.executable, args, None,
             {"SECRET": "private"}, fmt, ",", runtime.config.execution_policy))
     assert runtime.dispatch("tasks.result_task_choices", (), {}, SESSION) == [
-        ("csv", "CSV", True), ("json", "JSON", True), ("none", "NONE", False)]
+        (fmt.value, fmt.name, fmt is not TaskInputFormat.NONE) for fmt in sorted(TaskInputFormat, key=lambda f: f.name)]
 
 
 def test_forgetting_before_a_single_poll_cannot_leak_a_result(runtime):

@@ -124,6 +124,7 @@ class SqlPage(BasePage):
         self.task_button = self.results.task_button
         self.save_table_button = self.results.save_table_button
         self.database_button = self.results.database_button
+        self.pivot_button = self.results.pivot_button
         query_split.addWidget(self.results)
         query_split.setSizes(SqlPage.QUERY_SPLIT_SIZES)
         split.addWidget(query_split)

@@ -98,15 +98,19 @@ class WorkflowDefinition:
 
     id: str
     name: str
-    preset_id: str
+    preset_id: str | None
     task_id: str | None = None
     file_path: str | None = None
     file_mode: WriteMode = WriteMode.REPLACE
     file_keys: KeyPolicy = KeyPolicy()
 
     def __post_init__(self):
-        for field in ("id", "name", "preset_id"):
+        for field in ("id", "name"):
             object.__setattr__(self, field, _identifier(getattr(self, field)))
+        if self.preset_id is not None:
+            object.__setattr__(self, "preset_id", _identifier(self.preset_id))
+        elif not self.task_id:
+            raise ValueError(tr("schedule.invalid_workflow"))
         if self.task_id is not None:
             object.__setattr__(self, "task_id", _identifier(self.task_id))
         if not isinstance(self.file_mode, WriteMode):

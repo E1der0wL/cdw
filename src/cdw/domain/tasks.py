@@ -12,6 +12,7 @@ from cdw.domain.contracts import (
     CdwError, CommandMode, CommandSpec, ExecutionPolicy, validate_definition_identity,
 )
 from cdw.domain.workspace import validate_delimiter
+from cdw.domain.plans import TaskPlan
 from cdw.i18n import tr
 
 INPUT_PLACEHOLDER = "{input}"
@@ -20,8 +21,24 @@ TASK_ENCODING = "utf-8"
 
 class TaskInputFormat(StrEnum):
     NONE = "none"
-    JSON = "json"
+    DUCKDB = "duckdb"
     CSV = "csv"
+    JSON = "json"
+    CDW_JSON = "cdw_json"
+    HTML = "html"
+    TXT = "txt"
+
+    @property
+    def extension(self):
+        return "json" if self is TaskInputFormat.CDW_JSON else self.value
+
+    @property
+    def alias(self):
+        return "CDW_DB" if self is TaskInputFormat.DUCKDB else "CDW_" + self.extension.upper()
+
+
+TASK_VARIABLES = frozenset({"CDW_FILE", "CDW_FORMAT", "CDW_TABLE", "CDW_SEP", "CDW_TASK", "CDW_ID"}
+                           | {fmt.alias for fmt in TaskInputFormat if fmt != TaskInputFormat.NONE})
 
 
 @dataclass(frozen=True)
@@ -48,7 +65,7 @@ class TaskInputContext:
 
 @dataclass(frozen=True)
 class TaskDefinition:
-    TASK_VERSION = 2
+    TASK_VERSION = 4
     PREVIOUS_VERSION = 1
     INVALID_TASK = tr("domain.tasks.invalid_task")
     MISSING_INPUT = tr("tasks.validation.missing_input")
@@ -68,15 +85,28 @@ class TaskDefinition:
     environment: Mapping[str, str]
     input_format: TaskInputFormat
     csv_delimiter: str
-    execution: ExecutionPolicy
+    execution: ExecutionPolicy | None = None
     command_mode: CommandMode = CommandMode.DIRECT
     script: str = ""
+    plan: TaskPlan | None = None
 
     def __post_init__(self):
-        if not isinstance(self.execution, ExecutionPolicy):
+        if self.execution is not None and not isinstance(self.execution, ExecutionPolicy):
             raise ValueError(self.INVALID_TASK)
         if not isinstance(self.input_format, TaskInputFormat):
             raise ValueError(self.INVALID_INPUT_FORMAT)
+        if self.plan is not None:
+            if not isinstance(self.plan, TaskPlan):
+                raise ValueError(self.INVALID_TASK)
+            self.plan.check_connections()
+            if self.plan.destination:
+                if self.input_format != TaskInputFormat.NONE or self.executable or self.script:
+                    raise ValueError(self.INVALID_TASK)
+                object.__setattr__(self, "name", validate_definition_identity(self.id, self.name))
+                object.__setattr__(self, "arguments", tuple(self.arguments))
+                return
+            if self.input_format == TaskInputFormat.NONE:
+                raise ValueError(self.MISSING_INPUT)
         if self.input_format is TaskInputFormat.CSV:
             validate_delimiter(self.csv_delimiter)
         elif not isinstance(self.csv_delimiter, str):
@@ -90,8 +120,6 @@ class TaskDefinition:
                      else any(INPUT_PLACEHOLDER in argument for argument in command.arguments))
         if self.input_format is TaskInputFormat.NONE and has_input:
             raise ValueError(self.UNEXPECTED_INPUT)
-        if self.input_format is not TaskInputFormat.NONE and not has_input:
-            raise ValueError(self.MISSING_INPUT)
         if has_input and command.mode is CommandMode.SHELL:
             self._validate_shell_placeholder(command.script)
         object.__setattr__(self, "name", name)
@@ -137,28 +165,48 @@ class TaskDefinition:
                     quote = None
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "version": self.TASK_VERSION, "id": self.id, "name": self.name, "executable": self.executable,
             "arguments": list(self.arguments), "working_directory": self.working_directory,
             "environment": dict(self.environment), "input_format": self.input_format.value,
             "csv_delimiter": self.csv_delimiter, "command_mode": self.command_mode.value, "script": self.script,
-            "execution": {"timeout_seconds": self.execution.timeout_seconds,
+            "execution": None if self.execution is None else {"timeout_seconds": self.execution.timeout_seconds,
                           "max_output_bytes": self.execution.max_output_bytes},
         }
+        if self.plan:
+            data["plan"] = self.plan.to_dict()
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "TaskDefinition":
         if (not isinstance(data, dict) or type(data.get("version")) is not int
-                or data["version"] != cls.TASK_VERSION or set(data) != cls.TASK_FIELDS | {"version"}):
+                or data["version"] not in (2, 3, cls.TASK_VERSION)):
             raise ValueError(cls.INVALID_TASK)
-        execution = data["execution"]
-        if not isinstance(execution, dict) or set(execution) != cls.EXECUTION_FIELDS:
+        values = dict(data)
+        version = values.pop("version")
+        plan = None
+        if version == 3 or version == cls.TASK_VERSION and "plan" in values:
+            plan = TaskPlan.from_dict(values.pop("plan", None))
+        if set(values) != cls.TASK_FIELDS:
             raise ValueError(cls.INVALID_TASK)
-        values = {key: value for key, value in data.items() if key != "version"}
+        if version < cls.TASK_VERSION and values["input_format"] == "json":
+            # Versions 1–3 only had the typed CDW JSON envelope.
+            values["input_format"] = TaskInputFormat.CDW_JSON
         values["input_format"] = TaskInputFormat(values["input_format"])
         values["command_mode"] = CommandMode(values["command_mode"])
-        values["execution"] = ExecutionPolicy(**execution)
-        return cls(**values)
+        execution = values["execution"]
+        if execution is not None:
+            if not isinstance(execution, dict) or set(execution) != cls.EXECUTION_FIELDS:
+                raise ValueError(cls.INVALID_TASK)
+            policy = ExecutionPolicy(**execution)
+            values["execution"] = policy if version == cls.TASK_VERSION else None
+        task = cls(**values, plan=plan)
+        if version < cls.TASK_VERSION and task.requires_input:
+            # Historical file consumers always required a path argument. Retain
+            # validation on import so incomplete profiles fail atomically.
+            if not any(INPUT_PLACEHOLDER in arg for arg in task.command.argv[1:]):
+                raise ValueError(cls.INVALID_TASK)
+        return task
 
 
 def migrate_task_document_v1(data: dict, baseline_environment: Mapping[str, str]) -> dict:
@@ -170,7 +218,7 @@ def migrate_task_document_v1(data: dict, baseline_environment: Mapping[str, str]
         raise ValueError(TaskDefinition.INVALID_TASK)
     environment = dict(baseline_environment)
     environment.update(data["environment"])
-    upgraded = dict(data, version=TaskDefinition.TASK_VERSION, environment=environment,
+    upgraded = dict(data, version=2, environment=environment,
                     command_mode=CommandMode.DIRECT.value, script="")
     return TaskDefinition.from_dict(upgraded).to_dict()
 
