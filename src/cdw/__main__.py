@@ -19,13 +19,17 @@ GUI_DESCRIPTION = APP_FULL_NAME
 
 
 def run_gui(data_directory: Path | None = None) -> int:
+    # GUI imports can modify PATH and add library-specific environment variables.
+    launch_environment = dict(os.environ)
     os.environ["QT_API"] = QT_BINDING
     from qtpy.QtWidgets import QApplication
     from cdw.server.client import RemoteApplicationService
+    from cdw.ui.command_editor import EnvironmentEditor
     from cdw.ui.main_window import MainWindow
     from cdw.ui.widgets import CdwMessageBox
 
     application = QApplication.instance() or QApplication(sys.argv[:1])
+    EnvironmentEditor.set_launch_environment(application, launch_environment)
     application.setApplicationName(APP_NAME)
     application.setApplicationVersion(__version__)
     application.setOrganizationName(ORGANIZATION_NAME)

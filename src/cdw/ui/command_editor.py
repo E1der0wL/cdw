@@ -2,8 +2,9 @@
 
 import os
 from pathlib import Path
+from types import MappingProxyType
 
-from qtpy.QtWidgets import QAbstractItemView, QTableWidgetItem
+from qtpy.QtWidgets import QAbstractItemView, QApplication, QTableWidgetItem
 
 from cdw.domain.contracts import CommandMode, CommandSpec
 from cdw.i18n import tr
@@ -90,6 +91,11 @@ class CommandEditor(CdwWidget):
 class EnvironmentEditor(CdwWidget):
     NAME_COLUMN = 0
     VALUE_COLUMN = 1
+    LAUNCH_ENVIRONMENT = "_cdw_launch_environment"
+
+    @classmethod
+    def set_launch_environment(cls, application, values):
+        setattr(application, cls.LAUNCH_ENVIRONMENT, MappingProxyType(dict(values)))
 
     def __init__(self, parent=None, *, theme=None):
         super().__init__(parent, theme=theme)
@@ -116,6 +122,8 @@ class EnvironmentEditor(CdwWidget):
         self.capture_current()
 
     def load_environment(self, values):
+        # Display names alphabetically without changing the child's environment order.
+        self._original_order = tuple(values)
         self.table.setRowCount(0)
         for name, value in sorted(values.items()):
             row = self.table.rowCount()
@@ -125,7 +133,7 @@ class EnvironmentEditor(CdwWidget):
         self.table.fit_columns(fill_column=self.VALUE_COLUMN)
 
     def capture_current(self):
-        self.load_environment(dict(os.environ))
+        self.load_environment(getattr(QApplication.instance(), self.LAUNCH_ENVIRONMENT, os.environ))
 
     def add_variable(self):
         row = self.table.rowCount()
@@ -148,4 +156,6 @@ class EnvironmentEditor(CdwWidget):
             if not name or name in result:
                 raise ValueError(tr("collection.environment.invalid"))
             result[name] = value
-        return result
+        ordered = {key: result[key] for key in self._original_order if key in result}
+        ordered.update(result)
+        return ordered

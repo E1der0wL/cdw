@@ -24,6 +24,7 @@ from cdw.domain.contracts import (
 )
 from cdw.i18n import tr
 from cdw.server.client import RemoteApplicationService
+from cdw.ui.command_editor import EnvironmentEditor
 from cdw.ui.controller import Operation
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
@@ -81,6 +82,7 @@ def test_edit_removes_legacy_execution_limits(application, tmp_path):
 def test_exit_after_closing_preset_editor(tmp_path):
     """Exercise Python/Qt teardown in its own process, beyond the pytest Qt fixture."""
     program = """
+import os
 from qtpy.QtCore import QTimer
 from qtpy.QtWidgets import QApplication
 from cdw.__main__ import main
@@ -90,10 +92,12 @@ from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.rules_dialog import RulesDialog, RulesJsonDialog
 
 app = QApplication([])
+os.environ["QT_API"] = "launcher-value"
 opened = []
 def close_editor():
     dialog = app.activeModalWidget()
-    opened.append(isinstance(dialog, PresetDialog))
+    opened.append(isinstance(dialog, PresetDialog) and
+                  dialog.environment_editor.environment().get("QT_API") == "launcher-value")
     if dialog:
         dialog.reject()
 
@@ -168,6 +172,42 @@ def test_shell_preset_edit_preserves_exact_argv_as_direct_command(application, t
         assert dialog.saved_preset.command.argv == ("/bin/bash", "-o", "pipefail", "-c", preset.shell_script)
     finally:
         service.close()
+
+
+def test_launch_environment_isolated_and_ordered_for_remote_preview(application, remote_service, monkeypatch):
+    launch = {"Z_SITE": "first", "LSF_ENVDIR": "launch", "A_SITE": "last"}
+    if "SystemRoot" in os.environ:
+        launch["SystemRoot"] = os.environ["SystemRoot"]
+    monkeypatch.setattr(application, EnvironmentEditor.LAUNCH_ENVIRONMENT, None, raising=False)
+    EnvironmentEditor.set_launch_environment(application, launch)
+    monkeypatch.setenv("LSF_ENVDIR", "modified")
+    monkeypatch.setenv("CDW_ONLY", "gui")
+    original = remote_service.save_preset(replace(make_preset(remote_service.config, memory=True),
+                                                   environment={"ONLY_SAVED": "saved"}))
+    dialog = PresetDialog(remote_service, original)
+    try:
+        editor = dialog.environment_editor
+        assert editor.environment() == {"ONLY_SAVED": "saved"}
+        editor.capture_button.click()
+        assert list(editor.environment().items()) == list(launch.items())
+        assert editor.table.item(0, 0).text() == "A_SITE"
+        dialog.command_edit.setText(
+            f'''"{sys.executable}" -c "import os; print(os.environ['LSF_ENVDIR'], 'CDW_ONLY' in os.environ)"''')
+        dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(OutputFormat.TEXT))
+        candidate = dialog._candidate(preview=True)
+        assert remote_service.preview(candidate).stdout.strip() == "launch False"
+        assert dict(remote_service.get_preset(original.id).environment) == {"ONLY_SAVED": "saved"}
+        editor.table.removeRow(0)
+        editor.add_variable()
+        row = editor.table.rowCount() - 1
+        editor.table.item(row, 0).setText("CUSTOM")
+        editor.table.item(row, 1).setText("value")
+        expected = {name: value for name, value in launch.items() if name != "A_SITE"}
+        expected["CUSTOM"] = "value"
+        remote_service.save_preset(dialog._candidate())
+        assert list(remote_service.get_preset(original.id).environment.items()) == list(expected.items())
+    finally:
+        dialog.close()
 
 
 def test_registration_previews_real_output_and_saves_the_edited_environment(application, tmp_path, monkeypatch):
