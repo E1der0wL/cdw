@@ -407,7 +407,7 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
     dialog = PresetDialog(desktop_service)
     dialog.name_edit.setText("mapped")
     dialog.cwd_edit.setText(str(tmp_path))
-    program = "open('calls','a').write('x');print('id,mem,state\\n?,?,?\\n12,5Mbytes,RUN')"
+    program = "open('calls','a').write('x');print('id,mem,state,code\\n?,?,?,?\\n12,5Mbytes,RUN,007')"
     dialog.command_edit.setText(shlex.join((sys.executable, "-c", program)))
     dialog.show()
 
@@ -420,18 +420,20 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
 
     def configure(editor):
         table = editor.mapping_table
-        for i in range(3):
+        for i in range(4):
             editor.add_mapping.click()
             table.cellWidget(i, 2).setText("?")
         editor.apply_button.click()
         assert editor.isVisible() and editor.feedback.text()
-        for row, name in ((1, "mem"), (2, "state")):
+        for row, name, kind in ((1, "mem", "zero"), (2, "state", "auto"), (3, "code", "string")):
             table.cellWidget(row, 0).setCurrentIndex(1)
             column = table.cellWidget(row, 1)
             assert column.isEnabled() and column.findText(name) >= 0
             column.setCurrentIndex(column.findText(name))
-            table.cellWidget(row, 3).setCurrentIndex(row)
+            action = table.cellWidget(row, 3)
+            action.setCurrentIndex(action.findData(kind))
         table.cellWidget(2, 4).setText("미정")
+        table.cellWidget(3, 4).setText("0")
         editor.apply_button.click()
         assert not editor.isVisible()
 
@@ -440,7 +442,7 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
         wait_preview()
         edit_rules(application, dialog, configure)
         wait_preview()
-        expected = ((None, 0, "미정"), (12, 5000, "RUN"))
+        expected = ((None, 0, "미정", "0"), (12, 5000, "RUN", "007"))
         assert dialog._preview_result.rows == expected
         assert (tmp_path / "calls").read_text() == "x"
         dialog.save_button.click()
@@ -453,7 +455,7 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
             table = editor.mapping_table
             assert table.rules() == saved.parsing.value_mappings
             table.cellWidget(1, 5).click()
-            assert table.rowCount() == 2
+            assert table.rowCount() == 3
             editor.reject()
 
         edit_rules(application, reopened, cancel_edit)
@@ -694,9 +696,9 @@ def test_log_bar_opens_live_log_and_preserves_it_when_reopened(application, desk
     assert not dialog.isVisible()
 
 
-def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(application, tmp_path):
+def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(application, desktop_service):
     from cdw.ui.database_dialogs import SaveDatabaseDialog
-    dialog = SaveDatabaseDialog("test", tmp_path)
+    dialog = SaveDatabaseDialog(desktop_service)
     dialog.show()
     application.processEvents()
     original = dialog.destination.path_edit.text()
@@ -774,9 +776,11 @@ def test_preview_cancel_ignores_late_success_and_waits_for_worker(application, t
         service.close()
 
 
-def test_literal_unique_column_names_apply_only_to_archive(application, desktop_service, monkeypatch, tmp_path):
+def test_literal_unique_column_names_belong_to_schema(application, desktop_service, tmp_path):
     import duckdb
     from cdw.ui.database_dialogs import SaveDatabaseDialog
+    from cdw.domain.schema import Column, TableSchema
+    from cdw.domain.contracts import UniqueKey
 
     names = ('host, name', 'role "A" & type')
     data = json.dumps([dict.fromkeys(names, "one"), dict.fromkeys(names, "one")])
@@ -785,30 +789,23 @@ def test_literal_unique_column_names_apply_only_to_archive(application, desktop_
     desktop_service.save_preset(preset)
     assert desktop_service.collect(preset.id).total_rows == 2
     snapshot = desktop_service.query_workspace(preset.id, f"SELECT * FROM {preset.qualified_table}")
-    dialog = SaveDatabaseDialog("sample", tmp_path, columns=snapshot.result.columns)
+    path = desktop_service.create_database(tmp_path / "items.duckdb")
+    schema = TableSchema("sample", tuple(Column(name, "VARCHAR") for name in names),
+                         keys=UniqueKey(names, KeyMatch.ALL))
+    desktop_service.save_schema(path, schema)
+    dialog = SaveDatabaseDialog(desktop_service)
     dialog.show()
-    tab = dialog.destination.write
-    editor = tab.key_editor
     try:
-        editor.rows[0].field.setText(names[0])
-        assert tab.key_editor.values() == (names[0],)
-        assert tab.match_combo.isHidden()
-        QTest.keyClick(editor.rows[0].field, Qt.Key_Return)
-        assert dialog.isVisible() and len(editor.rows) == 2
-        assert tab.key_editor.values() == (names[0],)
-        def choose(menu, *args):
-            first, second = menu.actions()
-            assert not first.isEnabled() and second.data() == names[1]
-            return second
-        monkeypatch.setattr(CdwMenu, "exec", choose)
-        editor.rows[1].field.action_button.click()
-        assert tab.key_editor.values() == names
-        assert not tab.match_combo.isHidden()
-        tab.conflict_combo.setCurrentIndex(tab.conflict_combo.findData(DuplicatePolicy.IGNORE))
+        dialog.destination.path_edit.setText(path)
+        dialog.destination.load()
+        combo = dialog.destination.conflict_combo
+        assert combo.isVisible() and combo.currentData() == DuplicatePolicy.ERROR
+        combo.setCurrentIndex(combo.findData(DuplicatePolicy.IGNORE))
         dialog._save()
-        assert dialog.keys.unique_columns == names
-        desktop_service.save_database(snapshot.id, dialog.path, dialog.name, dialog.mode, keys=dialog.keys)
-        with duckdb.connect(dialog.path, read_only=True) as db:
+        assert dialog.schema.keys.unique_columns == names
+        assert dialog.target.duplicate_policy == DuplicatePolicy.IGNORE
+        desktop_service.upload_result(snapshot.id, dialog.target, revision=dialog.schema.revision)
+        with duckdb.connect(path, read_only=True) as db:
             assert db.execute("SELECT * FROM sample").fetchall() == [("one", "one")]
         assert desktop_service.collect(preset.id).total_rows == 2
     finally:
@@ -816,28 +813,19 @@ def test_literal_unique_column_names_apply_only_to_archive(application, desktop_
         dialog.close()
 
 
-def test_archive_keys_reset_on_new_dialog(application, tmp_path):
+def test_upload_rejects_unmanaged_or_missing_files(application, desktop_service, tmp_path):
     from cdw.ui.database_dialogs import SaveDatabaseDialog
-    dialog = SaveDatabaseDialog("sample", tmp_path)
-    tab = dialog.destination.write
-    keys = tab.key_editor
-    keys.rows[0].field.setText("hostname")
-    keys.add_button.click()
-    keys.rows[1].field.setText("role")
-    tab.match_combo.setCurrentIndex(tab.match_combo.findData(KeyMatch.ANY))
-    tab.conflict_combo.setCurrentIndex(tab.conflict_combo.findData(DuplicatePolicy.IGNORE))
-    assert tab.policy().unique_columns == ("hostname", "role")
-    assert tab.policy().key_match == KeyMatch.ANY
-    assert tab.policy().duplicate_policy == DuplicatePolicy.IGNORE
-    keys.rows[0].remove_button.click()
-    assert keys.values() == ("role",) and tab.policy().key_match == KeyMatch.ALL
-    keys.rows[0].remove_button.click()
-    assert not keys.values() and tab.policy().duplicate_policy == DuplicatePolicy.ERROR
-    keys.rows[0].field.setText("hostname")
+    dialog = SaveDatabaseDialog(desktop_service)
+    path = tmp_path / "sample.duckdb"
+    dialog.destination.path_edit.setText(str(path))
+    dialog._save()
+    assert dialog.feedback.text() and not path.exists()
+    desktop_service.create_database(path)
+    dialog._save()
+    assert dialog.feedback.text() == tr("schema.empty")
+    assert not dialog.destination.table_combo.count()
+    assert not hasattr(dialog.destination, "write")
     dialog.close()
-    reopened = SaveDatabaseDialog("sample", tmp_path)
-    assert not reopened.destination.write.policy().unique_columns
-    reopened.close()
 
 
 def test_busy_overlay_blocks_content_and_restores_input_on_cancel(application, desktop_service, monkeypatch):

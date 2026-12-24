@@ -132,6 +132,15 @@ class QueryResultsTabs(CdwTabWidget):
                 pane.deleteLater()
                 return
 
+    def file_panes(self, path):
+        return [self.widget(i) for i in range(self.count()) if self.widget(i).snapshot.editable_file == path]
+
+    def detach_database(self, path):
+        for pane in self.file_panes(path):
+            pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="")
+            pane.source_model.editable = False
+            pane.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+
     def confirm_discard(self):
         for index in range(self.count()):
             if self.widget(index).dirty:

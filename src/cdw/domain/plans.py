@@ -2,7 +2,7 @@
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from cdw.domain.contracts import DuplicatePolicy, KeyMatch, KeyPolicy, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.contracts import DuplicatePolicy, TABLE_NAME_PATTERN, WriteMode
 from cdw.i18n import tr
 
 
@@ -42,13 +42,15 @@ class PlanSource:
 class Destination:
     path: str
     table: str
-    mode: WriteMode = WriteMode.REPLACE
-    keys: KeyPolicy = KeyPolicy()
+    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
+    mode: WriteMode = WriteMode.APPEND
 
     def __post_init__(self):
         if (not Path(self.path).is_absolute() or not TABLE_NAME_PATTERN.fullmatch(self.table)
-                or not isinstance(self.mode, WriteMode) or not isinstance(self.keys, KeyPolicy)):
+                or not isinstance(self.mode, WriteMode)):
             raise ValueError(tr("dbfile.invalid"))
+        if not isinstance(self.duplicate_policy, DuplicatePolicy):
+            raise ValueError(tr("keys.invalid"))
 
 
 @dataclass(frozen=True)
@@ -108,9 +110,12 @@ class TaskPlan:
             raise ValueError(tr("plan.invalid"))
         target = data["destination"]
         if target is not None:
-            keys = target["keys"]
-            target = Destination(target["path"], target["table"], WriteMode(target["mode"]),
-                                 KeyPolicy(tuple(keys["unique_columns"]), KeyMatch(keys["key_match"]),
-                                           DuplicatePolicy(keys["duplicate_policy"])))
+            # Older tasks stored the action alongside the key definition.
+            legacy = target.get("keys", {})
+            if not isinstance(legacy, dict):
+                raise ValueError(tr("plan.invalid"))
+            action = target.get("duplicate_policy", legacy.get("duplicate_policy", DuplicatePolicy.ERROR))
+            mode = WriteMode(target.get("mode", WriteMode.APPEND))
+            target = Destination(target["path"], target["table"], DuplicatePolicy(action), mode)
         return cls(tuple(PlanSource(**s) for s in data["sources"]), tuple(data["steps"]),
                    data["sql"], data["manual"], target)

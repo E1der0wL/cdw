@@ -16,12 +16,15 @@ from cdw.application.tasks import TaskService
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ExecutionPolicy, WriteMode
 from cdw.domain.plans import Destination, PlanSource, TaskPlan
+from cdw.domain.schema import Column, TableSchema
+from cdw.infrastructure.plan_engine import private_files
 from cdw.domain.schedules import WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.ui.pages.base import PageId
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.schedule_dialog import ScheduleDialog
 from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwMessageBox
 from cdw.i18n import tr
 from helpers import make_preset
 from test_result_workflow_ui import application, idle, query, window
@@ -47,6 +50,13 @@ PIVOT = dict(kind="pivot", name="summary", input="joined", groups=["username"],
 def save_task(plan):
     return TaskDefinition("saved", "Stats", "", (), None, {}, TaskInputFormat.NONE, ",",
                           ExecutionPolicy(10, 65536), plan=plan)
+
+
+def register_table(target, fields):
+    definition = TableSchema(target.table, tuple(Column(*item) for item in fields))
+    with private_files() as files:
+        files.create_database(target.path, ())
+        files.save_schema(target.path, definition, None, ())
 
 
 def wait_for(check):
@@ -203,6 +213,7 @@ def test_manual_sql_and_buttons_share_one_editable_query(application, window, so
     assert "cpu * 2" in combined and "WHERE cpu > 10" in combined and '"doubled" >' in combined
     assert ed.preview.model().result.rows == ((2, 44, "한글;"),), ed.status.text()
     target = Destination(str(tmp_path / "edited.duckdb"), "saved")
+    register_table(target, [("id", "INTEGER"), ("doubled", "INTEGER"), ("label", "VARCHAR")])
     task = service.save_task(save_task(ed.plan(target)))
     assert task.plan.sql == combined
     ed.sql.undo()
@@ -307,6 +318,59 @@ def test_task_loading_overlay_guards_the_dialog(window, sources, monkeypatch, ac
         dialog.reject()
 
 
+def test_connect_task_output_edit_original_and_detach(application, window, sources, tmp_path, monkeypatch):
+    service = window.service
+    path = tmp_path / "task's output.duckdb"
+    destination = Destination(str(path), "people")
+    register_table(destination, [("id", "INTEGER"), ("username", "VARCHAR")])
+    task = service.tasks.save_task(save_task(TaskPlan(sources[1:2], destination=destination)))
+    service.tasks.run_task(task.id)
+    page = window.page(PageId.SQL)
+    idle(application, window)
+    monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
+    for _ in range(2):
+        page.attach_button.click()
+        idle(application, window)
+        assert page.schema_tree.topLevelItemCount() == 1
+    file = page.schema_tree.topLevelItem(0)
+    assert file.text(1) == path.name and file.childCount() == 1
+    page.schema_tree.setCurrentItem(file)
+    assert page.detach_button.isEnabled() and not page.drop_button.isEnabled()
+    item = file.child(0)
+    page.schema_tree.setCurrentItem(item)
+    assert item.text(1) == "people" and page.drop_button.isEnabled()
+    page.schema_tree.itemDoubleClicked.emit(item, 1)
+    sql = page.sql_editor.toPlainText()
+    pane = query(application, window, sql)
+    assert pane.proxy.setData(pane.proxy.index(0, 1), "edited")
+    changed_id = pane.snapshot.result.rows[0][0]
+    warnings = []
+    monkeypatch.setattr(CdwMessageBox, "warning", lambda *args: warnings.append(args))
+    page.detach_button.click()
+    assert warnings and pane.dirty and page.schema_tree.topLevelItemCount() == 1
+    page.save_table_button.click()
+    idle(application, window)
+    assert not pane.dirty
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
+    table = service.workspace_tables()[0].name
+    page.sql_editor.setPlainText(f"INSERT INTO {table} VALUES (3,'new')")
+    page.query_button.click()
+    idle(application, window)
+    page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
+    page.detach_button.click()
+    idle(application, window)
+    assert not page.schema_tree.topLevelItemCount() and not pane.source_model.editable
+    assert not pane.proxy.setData(pane.proxy.index(0, 1), "stale")
+    with duckdb.connect(str(path)) as db:
+        assert db.execute("SELECT username FROM people WHERE id=?", [changed_id]).fetchone() == ("edited",)
+        assert db.execute("SELECT username FROM people WHERE id=3").fetchone() == ("new",)
+    page.attach_button.click()
+    idle(application, window)
+    with pytest.raises(CdwError):
+        service.save_edits(pane.snapshot.id, [(0, 1, "stale")])
+    assert query(application, window, sql).source_model.editable
+
+
 def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window):
     dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
     dialog.show()
@@ -393,11 +457,16 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         dialog.grab().save(str(Path(output) / "plan-example.png"))
     dialog.tabs.setCurrentIndex(1)
     dialog.action_combo.setCurrentIndex(1)
+    register_table(Destination(str(target), "summary"), [("username", "VARCHAR"),
+                   ("PEND", "HUGEINT"), ("RUN", "HUGEINT")])
     dialog.destination.path_edit.setText(str(target))
-    dialog.destination.table_edit.setText("summary")
+    dialog.destination.path_edit.editingFinished.emit()
+    assert dialog.destination.table_combo.currentData() == "summary"
+    assert dialog.destination.mode_combo.currentData() == "append"
     dialog.save_button.click()
     assert dialog.saved_task, dialog.feedback.text()
-    assert not target.exists()
+    with duckdb.connect(str(target)) as db:
+        assert db.execute("SELECT count(*) FROM summary").fetchone() == (0,)
     task = service.tasks.get_task(dialog.saved_task.id)
     assert task == dialog.saved_task
     service.tasks.run_task(task.id)
@@ -412,7 +481,8 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     assert sched.saved_schedule, sched.feedback.text()
     key = sched.saved_schedule.definition.workflow_id
     assert service.schedules.get_workflow(key).preset_id is None
-    service.tasks.save_task(replace(task, plan=replace(task.plan, destination=Destination(str(target), "summary", WriteMode.APPEND))))
+    assert task.plan.to_dict()["destination"] == {"path": str(target), "table": "summary",
+                                                  "duplicate_policy": "error", "mode": "append"}
     assert not service.schedules.server_status()["running"]
     service.schedules.start_server()
     run = service.schedules.run_workflow(key)
@@ -421,10 +491,37 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     assert record.state == WorkflowRunState.SUCCEEDED, record.details
     with duckdb.connect(str(target)) as db:
         assert db.execute("SELECT count(*) FROM summary").fetchone() == (4,)
+    replacement = replace(task.plan.destination, mode=WriteMode.REPLACE)
+    service.tasks.save_task(replace(task, plan=replace(task.plan, destination=replacement)))
+    run = service.schedules.run_workflow(key)
+    wait_for(lambda: service.schedules.get_run(run).finished_at)
+    record = service.schedules.get_run(run)
+    assert record.state == WorkflowRunState.SUCCEEDED, record.details
+    with duckdb.connect(str(target)) as db:
+        assert db.execute("SELECT * FROM summary ORDER BY username").fetchall() == [("kim", 18, 10), ("lee", 22, None)]
     with pytest.raises(CdwError):
         service.tasks.delete_task(task.id)
     dialog.deleteLater()
     sched.deleteLater()
+
+
+def test_saved_pivot_still_runs_without_creation_buttons(application, window, sources, tmp_path):
+    tasks = window.service.tasks
+    destination = Destination(str(tmp_path / "legacy.duckdb"), "summary")
+    task = tasks.save_task(save_task(TaskPlan(sources[:2], (JOIN, PIVOT), destination=destination)))
+    dialog = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    dialog.show()
+    try:
+        editor = dialog.data_editor
+        for area in (window.page(PageId.SQL).results, editor.actions):
+            assert tr("plan.pivot") not in [b.text() for b in area.findChildren(CdwButton)]
+        assert tr("plan.pivot") not in [action.text() for action in editor.menu.actions()]
+        assert editor.steps[-1]["kind"] == "pivot"
+        editor.run_button.click()
+        wait_for(lambda: editor.worker is None)
+        assert sorted(editor.preview.model().result.rows) == [("kim", 18, 10), ("lee", 22, None)]
+    finally:
+        dialog.reject()
 
 
 def test_result_pivot_respects_selection_and_preserves_source(application, window):
@@ -432,15 +529,8 @@ def test_result_pivot_respects_selection_and_preserves_source(application, windo
                                          "('lee','PEND',18)) t(username,status,cpu)")
     from cdw.domain.filtering import ColumnFilter, FilterOperator
     original.proxy.apply_filter(2, ColumnFilter(FilterOperator.GREATER, "10"))
-    def fill():
-        step = application.activeModalWidget()
-        step.fields["groups"].rows[0].field.setText("username")
-        step.fields["axes"].rows[0].field.setText("status")
-        step.fields["values"].rows[0][0].setCurrentText("cpu")
-        step.submit_button.click()
-    QTimer.singleShot(40, fill)
     page = window.page(PageId.SQL)
-    page.pivot_button.click()
+    assert window.controller.pivot(original.snapshot.id, original.proxy.selection(), PIVOT)
     idle(application, window)
     pivot = page.result_tabs.current_pane()
     assert pivot is not original and pivot.proxy.result.columns == ("username", "PEND")
@@ -452,6 +542,7 @@ def test_offline_task_page_runs_without_starting_scheduler(application, window, 
     service = window.service
     service.schedules.stop_server()
     dest = Destination(str(tmp_path / "standalone.duckdb"), "output")
+    register_table(dest, [("id", "INTEGER"), ("status", "VARCHAR"), ("cpu", "INTEGER")])
     task = save_task(TaskPlan(sources[:1], destination=dest))
     service.tasks.save_task(task)
     assert service.tasks.preview_plan(task.plan)[0].rows[0] == (1, "RUN", 10)
@@ -514,6 +605,7 @@ def test_two_distinct_files_mapped_merge_steps_and_failure_before_write(tmp_path
         db.execute("CREATE TABLE fresh AS SELECT 1 AS new_id, 45 AS n, 'DONE' AS state")
     source = PlanSource("new", path=second, schema="main", table="fresh")
     dest = Destination(str(tmp_path / "copy.duckdb"), "res")
+    register_table(dest, [("id", "INTEGER"), ("status", "VARCHAR"), ("cpu, usage", "INTEGER"), ("twice", "INTEGER")])
     merge = dict(kind="merge", name="merged", input="jobs", right="new", keys=["id"], conflict="update",
                  pairs=[["new_id", "id"], ["n", "cpu"], ["state", "status"]])
     rename = dict(kind="rename", name="renamed", input="merged", pairs=[["cpu", "cpu, usage"]])

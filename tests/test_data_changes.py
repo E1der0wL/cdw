@@ -3,6 +3,7 @@
 from dataclasses import replace
 from uuid import uuid4
 
+import duckdb
 import polars as pl
 import pytest
 
@@ -162,6 +163,39 @@ def test_missing_file_cannot_redirect_writes_to_memory(tmp_path):
             db.execute_change(missing.storage, "DELETE FROM source.host_inventory", presets)
         assert query(db, memory).result.rows == ((1, 1, "old"),)
         assert db.execute_change(missing.storage, "DELETE FROM memory.source.host_inventory", presets) == 1
+    finally:
+        db.close()
+
+
+def test_linked_files_remain_distinct_and_do_not_initialize_source_schemas(tmp_path):
+    db = DuckDBStore()
+    paths = [tmp_path / name / "jobs.duckdb" for name in ("one", "two")]
+    try:
+        with pytest.raises(CdwError):
+            db.attach_database(paths[0], None)
+        assert not paths[0].exists()
+        for i, path in enumerate(paths):
+            path.parent.mkdir()
+            with duckdb.connect(str(path)) as conn:
+                conn.execute('CREATE TABLE "job list" AS SELECT ? AS id', [i])
+            with pytest.raises(CdwError):
+                db.attach_database(path, path)
+            db.attach_database(path, None)
+            assert db.database_tables(path) == [("main", "job list")]
+            assert db.read_database(path, "main", "job list", None).rows == ((i,),)
+        tables = {t.storage_key: t.name for t in db.workspace_tables([])}
+        first, second = [tables[str(p.resolve())] for p in paths]
+        assert first != second
+        joined = db.query_workspace(None, f"SELECT a.id, b.id AS other FROM {first} a CROSS JOIN {second} b", [])
+        assert joined.result.rows == ((0, 1),) and not joined.editable_table
+        db.detach_database(paths[0])
+        assert [t.name for t in db.workspace_tables([])] == [second]
+        with duckdb.connect(str(paths[0])) as conn:
+            assert not conn.execute("SELECT schema_name FROM duckdb_schemas() WHERE schema_name IN "
+                                    "('source', 'cdw_internal', 'cdw_results')").fetchall()
+        db.execute_change(None, f"DROP TABLE {second}", [])
+        db.detach_database(paths[1])
+        assert not db.workspace_tables([])
     finally:
         db.close()
 

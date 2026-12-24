@@ -152,6 +152,38 @@ def test_mappings_override_numeric_date_and_text_defaults_without_chaining():
         ValueMapping("-", "N/A"), ValueMapping("N/A", "unknown")]).rows() == [("N/A",), ("unknown",)]
 
 
+def test_typed_replacements_apply_only_to_matching_columns_and_persist():
+    mappings = (
+        ValueMapping("?", "001", target_type="string"),
+        ValueMapping("?", "0", "count", "integer"),
+        ValueMapping("?", "2", "total", "float"),
+        ValueMapping("?", "2026-12-23", "day", "date"),
+        ValueMapping("?", "18:59:04", "clock", "time"),
+        ValueMapping("?", "Dec 23 18:59:04 2026 L", "end", "datetime"),
+        ValueMapping("?", "-1", "mem", "integer"),
+    )
+    raw = "id,count,total,day,clock,end,mem,other\n?,?,?,?,?,?,?,3\n012,1,2,2026-12-21,12:00,2026-12-21 12:00,2MB,4\n"
+    preset = collection_preset(raw, parsing=ParseSpec(value_mappings=mappings))
+    saved = preset_from_dict(json.loads(json.dumps(preset_to_dict(preset))))
+    assert saved.parsing.value_mappings == mappings
+    frame = OutputParser().parse(raw.encode(), saved)
+    assert frame.dtypes == [pl.String, pl.Int64, pl.Float64, pl.Date, pl.Time, pl.Datetime, pl.Float64, pl.Int64]
+    assert frame.row(0) == ("001", 0, 2., date(2026, 12, 23), time(18, 59, 4), datetime(2026, 12, 23, 18, 59, 4), -1., 3)
+    assert frame.row(1)[0] == "012" and frame.row(1)[6] == 2000.
+
+
+def test_mapping_type_conflicts_and_explicit_column_override():
+    entries = [ValueMapping("x", "1", target_type="integer"), ValueMapping("y", "2", target_type="float")]
+    raw = "v\nx\ny\n"
+    assert parse_default(raw, value_mappings=entries).dtypes == [pl.Float64]
+    assert parse_default("v\nx\n2.5\n", value_mappings=entries, null_on_mismatch=True).rows() == [(1.,), (2.5,)]
+    assert parse_default(raw, value_mappings=entries, column_types={"v": "string"}).rows() == [("1",), ("2",)]
+    entries.append(ValueMapping("z", "003", target_type="string"))
+    assert parse_default(raw + "z\n", value_mappings=entries, null_on_mismatch=True).rows() == [("1",), ("2",), ("003",)]
+    assert parse_default("v\nx\nunknown\n", value_mappings=entries, null_on_mismatch=True).rows() == [(1,), (None,)]
+    assert parse_default("v\nx\nunknown\n", value_mappings=entries).rows() == [("1",), ("unknown",)]
+
+
 def test_json_mappings_by_column_and_preset_precedence(tmp_path):
     data = json.loads(EXAMPLE_RULES.read_text(encoding="utf-8"))
     data["value_mappings"] = [{"source": "?", "target": 0},
@@ -172,6 +204,13 @@ def test_json_mappings_by_column_and_preset_precedence(tmp_path):
     None, {}, [1], [{"source": "x"}], [{"source": "x", "target": False}],
     [{"source": "x", "column": " ", "target": None}],
     [{"source": "x", "target": None, "col": "id"}],
+    [{"source": "x", "target": "1", "target_type": "unknown"}],
+    [{"source": "x", "target": "9223372036854775808", "target_type": "integer"}],
+    [{"source": "x", "target": "1.5", "target_type": "integer"}],
+    [{"source": "x", "target": "1e999", "target_type": "float"}],
+    [{"source": "x", "target": "2026-02-30", "target_type": "date"}],
+    [{"source": "x", "target": "2026-12-23", "target_type": "datetime"}],
+    [{"source": "x", "target": None, "target_type": "time"}],
     [{"source": "x", "target": 0}, {"source": " x ", "target": None}],
     [{"source": "-", "target": 1, "column": "ID"}, {"source": "-", "target": 0, "column": "id"}],
 ])

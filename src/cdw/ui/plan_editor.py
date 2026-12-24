@@ -15,7 +15,6 @@ from cdw.ui.design.spec import LayoutRole
 from cdw.ui.plan_step import KINDS, StepDialog
 from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import CdwResultTableView
-from cdw.ui.row_editor import RowAddButton
 from cdw.ui.background import ServerAction
 from cdw.ui.widgets import (CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit,
                             CdwListTable, CdwMenu, CdwQueryEditor, CdwSectionSplitter, CdwVBoxLayout, CdwWidget)
@@ -56,7 +55,6 @@ def change_reference(steps, old, new):
 
 
 class PlanEditor(CdwWidget):
-    columnsChanged = Signal(object)
     busyChanged = Signal(bool)
 
     def __init__(self, service, plan, theme):
@@ -83,9 +81,7 @@ class PlanEditor(CdwWidget):
         content.addWidget(self.sidebar, 2)
         sources = self._bar(left, tr("plan.sources"))
         self.source_table = self._table(left, tr("plan.alias"), tr("dbfile.source"))
-        add_source = RowAddButton(theme=self.theme)
-        add_source.clicked.connect(lambda: self.source())
-        sources.addWidget(add_source)
+        self._icon(sources, IconName.ADD, tr("common.add"), lambda: self.source())
         self._icon(sources, IconName.EDIT, tr("common.edit"), lambda: self.source(True))
         self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
         self.source_table.cellDoubleClicked.connect(lambda *_: self.source(True))
@@ -94,13 +90,9 @@ class PlanEditor(CdwWidget):
         self.step_buttons = [
             self._icon(steps, IconName.EDIT, tr("common.edit"), self.edit),
             self._icon(steps, IconName.DELETE, tr("common.delete"), self.delete_step),
+            self._icon(steps, IconName.CHEVRON_DOWN, tr("plan.up"), lambda: self.move(-1), rotation=180),
+            self._icon(steps, IconName.CHEVRON_DOWN, tr("plan.down"), lambda: self.move(1)),
         ]
-        for label, delta in (("↑", -1), ("↓", 1)):
-            b = CdwButton(label, theme=self.theme)
-            b.setAccessibleName(tr("plan.up") if delta < 0 else tr("plan.down"))
-            b.clicked.connect(lambda checked=False, d=delta: self.move(d))
-            steps.addWidget(b)
-            self.step_buttons.append(b)
         self.step_table.cellDoubleClicked.connect(lambda *_: self.edit())
         self.inspect_timer = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval())
         self.inspect_timer.timeout.connect(self._inspect)
@@ -123,14 +115,17 @@ class PlanEditor(CdwWidget):
         self.actions = CdwWidget(theme=self.theme)
         tools = CdwHBoxLayout(self.actions, role=LayoutRole.ROW, theme=self.theme)
         right.addWidget(self.actions)
-        for kind in ("merge", "join", "group", "filter", "sort", "pivot"):
+        toolbar_kinds = ("merge", "join", "group", "filter", "sort")
+        for kind in toolbar_kinds:
             b = CdwButton(KINDS[kind], theme=self.theme)
             b.clicked.connect(lambda checked=False, k=kind: self.configure(k))
             tools.addWidget(b)
         more = CdwButton(tr("plan.more"), theme=self.theme)
         self.menu = CdwMenu(more, theme=self.theme)
-        for kind in list(KINDS)[6:]:
-            self.menu.addAction(KINDS[kind]).triggered.connect(lambda checked=False, k=kind: self.configure(k))
+        for kind, label in KINDS.items():
+            if kind in toolbar_kinds or kind == "pivot":
+                continue
+            self.menu.addAction(label).triggered.connect(lambda checked=False, k=kind: self.configure(k))
         more.clicked.connect(lambda: self.menu.popup(more.mapToGlobal(more.rect().bottomLeft())))
         tools.addWidget(more)
         tools.addStretch()
@@ -158,8 +153,8 @@ class PlanEditor(CdwWidget):
         layout.addLayout(bar)
         return bar
 
-    def _icon(self, layout, icon, label, callback):
-        button = CdwIconButton(label, icon=icon, theme=self.theme)
+    def _icon(self, layout, icon, label, callback, *, rotation=0):
+        button = CdwIconButton(label, icon=icon, icon_rotation=rotation, theme=self.theme)
         button.clicked.connect(callback)
         layout.addWidget(button)
         return button
@@ -175,7 +170,6 @@ class PlanEditor(CdwWidget):
     def _sql_changed(self):
         self.inspect_timer.stop()
         self._preview_sql = None
-        self.columnsChanged.emit(())
         self._step_controls()
 
     def _step_controls(self):
@@ -247,7 +241,6 @@ class PlanEditor(CdwWidget):
         self._preview_sql = None
         if not preserve:
             self._write_query(generated)
-        self.columnsChanged.emit(())
         if sources_changed:
             self.schemas = {}
         self._refresh()
@@ -429,7 +422,6 @@ class PlanEditor(CdwWidget):
         self.schemas.update(schemas)
         self.actions.setEnabled(True)
         if self._final:
-            self.columnsChanged.emit(result.columns)
             self._preview_sql = self.sql.toPlainText()
         self.preview.model().set_result(result)
         self.preview.fit_columns()

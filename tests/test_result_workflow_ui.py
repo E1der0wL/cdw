@@ -466,6 +466,9 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
     pane = query(application, window, "SELECT i AS n FROM range(4) t(i)")
     pane.proxy.sort(0, Qt.DescendingOrder)
     output = tmp_path / "selected.duckdb"
+    from cdw.domain.schema import Column, TableSchema
+    window.service.create_database(output)
+    window.service.save_schema(output, TableSchema("chosen", (Column("n", "BIGINT"),)))
 
     assert page.save_table_button.text() == "저장"
     assert page.database_button.text() == "올리기"
@@ -473,10 +476,10 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
     def choose_file(dialog):
         assert dialog.windowTitle() == dialog.submit_button.text() == "올리기"
         dialog.destination.path_edit.setText(str(output))
-        dialog.destination.table_edit.setText("chosen")
-        keys = dialog.destination.write.key_editor
-        assert keys.columns == ("n",)
-        keys.rows[0].field.setText("n")
+        dialog.destination.path_edit.editingFinished.emit()
+        assert dialog.destination.table_combo.currentData() == "chosen"
+        assert dialog.destination.conflict_combo.isHidden()
+        assert not hasattr(dialog.destination, "write")
 
     modal(application, page.database_button.click, SaveDatabaseDialog, choose_file)
     idle(application, window)

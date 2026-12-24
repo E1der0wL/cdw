@@ -128,6 +128,27 @@ class ApplicationService:
     def database_tables(self, path):
         return self._store.database_tables(path)
 
+    def create_database(self, path):
+        return self._store.create_database(path, (self.config.metadata_database,))
+
+    def schema_tables(self, path):
+        return self._store.schema_tables(path)
+
+    def table_schema(self, path, name, *, allow_unmanaged=False):
+        return self._store.table_schema(path, name, allow_unmanaged=allow_unmanaged)
+
+    def save_schema(self, path, schema, previous=None):
+        return self._store.save_schema(path, schema, previous, (self.config.metadata_database,))
+
+    def upload_result(self, snapshot_id, target, row_indices=None, *, revision=None):
+        return self._store.upload_result(snapshot_id, target, row_indices, (self.config.metadata_database,), revision)
+
+    def attach_database(self, path):
+        return self._store.attach_database(path, self.config.metadata_database)
+
+    def detach_database(self, path):
+        return self._store.detach_database(path)
+
     def pivot_result(self, snapshot_id, indices, step, cancel=None):
         return self._store.pivot_result(snapshot_id, indices, step, cancel)
 

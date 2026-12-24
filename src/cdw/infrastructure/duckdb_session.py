@@ -73,6 +73,7 @@ class DuckDBSession:
         self._engine: duckdb.DuckDBPyConnection | None = None
         self._catalogs: dict[str, str] = {":memory:": MEMORY_CATALOG}
         self._readonly: set[str] = set()
+        self._linked: dict[str, str] = {}
         self._updates: dict[tuple[str, str, str], str] = {}
         self._owner: int | None = None
 
@@ -159,6 +160,55 @@ class DuckDBSession:
     def file_paths(self) -> tuple[str, ...]:
         return tuple(key for key in self._catalogs if key != MEMORY_TARGET.key)
 
+    def attach_database(self, path, protected):
+        """Open an existing user file without initializing CDW schemas in it."""
+        self.check_thread()
+        try:
+            target = StorageTarget(StorageMode.FILE, str(Path(path).expanduser()))
+            file = Path(target.key)
+            if not file.is_file():
+                raise CdwError(ErrorCode.NOT_FOUND, self.READ_DATABASE_MISSING_MESSAGE)
+            if protected and Path(protected).exists() and file.samefile(protected):
+                raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.protected"))
+            for key in self.file_paths():
+                if file == Path(key) or (Path(key).is_file() and file.samefile(key)):
+                    if key not in self._linked:
+                        raise CdwError(ErrorCode.STORAGE_FAILED, tr("dbfile.in_use"))
+                    return key, key in self._readonly
+            self.connection(target, create=False)
+            self._linked[target.key] = self._catalogs[target.key]
+            return target.key, target.key in self._readonly
+        except (duckdb.Error, OSError, TypeError, ValueError, RuntimeError) as exc:
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
+
+    def linked_file(self, catalog):
+        return next((path for path, alias in self._linked.items() if alias == catalog), "")
+
+    def linked_catalog(self, path):
+        return self._linked.get(str(path))
+
+    def is_read_only(self, path):
+        return path in self._readonly
+
+    def detach_database(self, path):
+        self.check_thread()
+        path = str(path)
+        if path not in self._linked:
+            path = str(Path(path).expanduser().resolve())
+        if path not in self._linked:
+            raise CdwError(ErrorCode.NOT_FOUND, str(path))
+        catalog = self._linked[path]
+        try:
+            db = self.connection(MEMORY_TARGET, create=False)
+            db.execute(f"DETACH {quote_identifier(catalog)}")
+        except duckdb.Error as exc:
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
+        del self._linked[path]
+        del self._catalogs[path]
+        self._readonly.discard(path)
+        self._updates = {key: value for key, value in self._updates.items() if key[0] != catalog}
+        return path
+
     def record_change(self, catalog, schema, name, *, dropped=False):
         key = (catalog, schema, name)
         if dropped:
@@ -183,6 +233,7 @@ class DuckDBSession:
             self._engine = None
         self._catalogs = {":memory:": MEMORY_CATALOG}
         self._updates.clear()
+        self._linked.clear()
         self._readonly.clear()
         self._owner = None
 

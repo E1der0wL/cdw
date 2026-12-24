@@ -5,15 +5,13 @@ from qtpy.QtWidgets import QTableWidgetItem
 
 from cdw.i18n import tr
 from cdw.ui.models import ResultTableModel
+from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS
 from cdw.ui.widgets import CdwMenu, CdwTableWidget
 
 
 class PreviewTable(CdwTableWidget):
     column_type_selected = Signal(str, str)
-    TYPE_LABELS = {
-        "string": tr("units.string"), "integer": tr("units.integer"), "float": tr("units.float"),
-        "date": tr("units.date"), "datetime": tr("units.datetime"), "time": tr("units.time"),
-    }
+    TYPE_LABELS = COLUMN_TYPE_LABELS
     PREVIEW_TYPES = {"String": "string", "Int64": "integer", "Float64": "float",
                      "Date": "date", "Datetime": "datetime", "Time": "time"}
 

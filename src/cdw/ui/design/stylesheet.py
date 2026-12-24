@@ -26,6 +26,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background: {surface}; color: 
     padding: {padding_y}px {padding_x}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {accent}; }}
 QComboBox {{ padding-right: {field_button_width}px; }}
+QComboBox:editable {{ padding-right: 0; }}
 QComboBox:enabled:hover, QComboBox:enabled:on {{ border-color: {accent}; }}
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
 QPlainTextEdit:disabled, QTextEdit:disabled {{

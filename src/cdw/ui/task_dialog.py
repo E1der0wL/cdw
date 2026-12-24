@@ -5,10 +5,9 @@ from __future__ import annotations
 from uuid import uuid4
 
 from cdw.application.tasks import TaskService
-from cdw.domain.contracts import CdwError, CommandMode, KeyPolicy
-from cdw.domain.plans import Destination
+from cdw.domain.contracts import CdwError, CommandMode, WriteMode
 from cdw.ui.busy_overlay import BusyOverlay
-from cdw.ui.database_dialogs import DatabaseDestination
+from cdw.ui.database_dialogs import CollectionDestination
 from cdw.ui.plan_editor import PlanEditor
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER
@@ -19,7 +18,7 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.widgets import (
     CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwFormLayout, CdwLabel,
-    CdwLineEdit, CdwScrollArea, CdwTabWidget, CdwVBoxLayout, CdwWidget,
+    CdwLineEdit, CdwMessageBox, CdwScrollArea, CdwTabWidget, CdwVBoxLayout, CdwWidget,
 )
 
 
@@ -66,14 +65,10 @@ class TaskDialog(CdwDialog):
         self.file_page = CdwWidget(theme=self.theme)
         file_form = CdwFormLayout(self.file_page, theme=self.theme)
         target = plan.destination if plan else None
-        self.destination = DatabaseDestination(file_form, self, target.path if target else "",
-                                               table=target.table if target else "",
-                                               keys=target.keys if target else KeyPolicy())
+        self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
+        self.destination = CollectionDestination(file_form, self, service, target)
         if target:
-            mode = self.destination.mode_combo
-            mode.setCurrentIndex(mode.findData(target.mode))
             self.action_combo.setCurrentIndex(1)
-        self.data_editor.columnsChanged.connect(self.destination.write.key_editor.set_columns)
         action_layout.addWidget(self.file_page)
         self.program_page = CdwWidget(theme=self.theme)
         action_layout.addWidget(self.program_page)
@@ -100,7 +95,6 @@ class TaskDialog(CdwDialog):
         self._action_changed()
         self.format_combo.currentIndexChanged.connect(self._format_changed)
 
-        self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         buttons = CdwDialogButtonBox(theme=self.theme)
@@ -194,13 +188,17 @@ class TaskDialog(CdwDialog):
         try:
             identifier = self.original.id if self.original else str(uuid4())
             if self.action_combo.currentData() == "file":
-                path, mode, keys = self.destination.values()
-                target = Destination(path, self.destination.table_edit.text().strip(), mode, keys)
+                target, _ = self.destination.values()
                 plan = self.data_editor.plan(target)
                 if not plan:
                     raise ValueError(tr("plan.source_missing"))
                 task = TaskDefinition(identifier, self.name_edit.text(), "", (), None, {}, TaskInputFormat.NONE,
                                       DEFAULT_EXPORT_DELIMITER, plan=plan)
+                previous = self.original.plan.destination if self.original and self.original.plan else None
+                if target.mode == WriteMode.REPLACE and target != previous:
+                    prompt = tr("plan.confirm_replace").format(path=target.path, name=target.table)
+                    if CdwMessageBox.question(self, tr("plan.collection"), prompt) != CdwMessageBox.Yes:
+                        return
             else:
                 task = self._external_task(identifier)
             self.saved_task = self.service.save_task(task)

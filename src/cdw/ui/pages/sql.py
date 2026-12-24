@@ -11,8 +11,9 @@ from cdw.ui.controller import Operation
 from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import ButtonVariant
-from cdw.ui.widgets import CdwButton, CdwComboBox, CdwMessageBox, CdwQueryEditor, CdwSection, CdwSectionGroup, CdwSectionSplitter
+from cdw.ui.design.spec import ButtonVariant, LayoutRole
+from cdw.ui.widgets import (CdwButton, CdwComboBox, CdwFileDialog, CdwIconButton, CdwMessageBox, CdwQueryEditor,
+                            CdwSection, CdwSectionSplitter, CdwVBoxLayout)
 
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 
@@ -65,8 +66,8 @@ class SqlPage(BasePage):
         return self.preset_combo.currentData()
 
     def build_content(self):
-        layout = self.content
-        sections = CdwSectionGroup()
+        sections = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
+        self.content.addLayout(sections, 1)
         card = CdwSection(SqlPage.TEXT["preset_section"])
         box = card.content
         self.preset_combo = CdwComboBox()
@@ -83,18 +84,20 @@ class SqlPage(BasePage):
         box.addWidget(self.preset_combo)
         for button in (self.new_button, self.edit_button, self.collect_button):
             card.header.addWidget(button)
-        sections.add_section(card)
+        sections.addWidget(card)
 
         split = CdwSectionSplitter(Qt.Horizontal)
         catalog = CdwSection(SqlPage.TEXT["catalog"])
-        self.refresh_tables_button = CdwButton("", icon=IconName.REFRESH)
-        self.refresh_tables_button.setToolTip(SqlPage.TEXT["refresh_catalog"])
-        self.refresh_tables_button.setAccessibleName(SqlPage.TEXT["refresh_catalog"])
+        self.attach_button = CdwIconButton(tr("dbfile.attach"), icon=IconName.FOLDER)
+        self.attach_button.clicked.connect(self.attach_database)
+        self.detach_button = CdwIconButton(tr("dbfile.detach"), icon=IconName.CLOSE)
+        self.detach_button.clicked.connect(self.detach_database)
+        self.refresh_tables_button = CdwIconButton(SqlPage.TEXT["refresh_catalog"], icon=IconName.REFRESH)
         self.refresh_tables_button.clicked.connect(self.refresh_tables)
-        self.drop_button = CdwButton("", icon=IconName.DELETE)
-        self.drop_button.setToolTip(tr("data.drop"))
-        self.drop_button.setAccessibleName(tr("data.drop"))
+        self.drop_button = CdwIconButton(tr("data.drop"), icon=IconName.DELETE)
         self.drop_button.clicked.connect(self.drop_table)
+        catalog.header.addWidget(self.attach_button)
+        catalog.header.addWidget(self.detach_button)
         catalog.header.addWidget(self.drop_button)
         catalog.header.addWidget(self.refresh_tables_button)
         self.schema_tree = CatalogTree(theme=self.theme)
@@ -125,15 +128,13 @@ class SqlPage(BasePage):
         self.task_button = self.results.task_button
         self.save_table_button = self.results.save_table_button
         self.database_button = self.results.database_button
-        self.pivot_button = self.results.pivot_button
         query_split.addWidget(self.results)
         query_split.setStretchFactor(1, 1)
         query_split.setSizes(SqlPage.QUERY_SPLIT_SIZES)
         split.addWidget(query_split)
         split.setStretchFactor(1, 1)
         split.setSizes(SqlPage.SCHEMA_SPLIT_SIZES)
-        sections.add_section(split, 1)
-        layout.addWidget(sections, 1)
+        sections.addWidget(split, 1)
 
     def refresh_presets(self, selected_id: str | None = None) -> None:
         selected_id = selected_id or self.selected_preset_id
@@ -199,15 +200,40 @@ class SqlPage(BasePage):
             self.log(SqlPage.TEXT["working"])
             self._set_busy()
 
+    def attach_database(self):
+        if self.controller.busy:
+            return
+        path, _ = CdwFileDialog.getOpenFileName(self, tr("dbfile.attach"), str(self.service.config.data_directory),
+                                                 tr("ui.preset_dialog.file_filter"))
+        if path:
+            self.controller.attach_database(path)
+
+    def detach_database(self):
+        path = self.schema_tree.selected_file()
+        if not path or self.controller.busy:
+            return
+        if any(pane.dirty for pane in self.result_tabs.file_panes(path)):
+            CdwMessageBox.warning(self, tr("dbfile.detach"), tr("dbfile.pending"))
+            return
+        self.controller.detach_database(path)
+
     def _drop_state(self):
         selected = self.schema_tree.selectedItems()
-        self.drop_button.setEnabled(bool(selected and selected[0].parent() is None and not self.controller.busy))
+        path = self.schema_tree.selected_file()
+        self.detach_button.setVisible(bool(self.schema_tree.linked_files))
+        self.detach_button.setEnabled(bool(path and not self.controller.busy))
+        writable = not self.schema_tree.linked_files.get(path, False)
+        self.drop_button.setEnabled(bool(selected and selected[0].data(0, Qt.UserRole)
+                                         and writable and not self.controller.busy))
 
     def drop_table(self):
         selected = self.schema_tree.selectedItems()
-        if selected and selected[0].parent() is None and not self.controller.busy:
+        if selected and self.drop_button.isEnabled() and not self.controller.busy:
             name = selected[0].data(0, Qt.UserRole)
-            self._confirm_change(f"DROP TABLE {name}", tr("data.confirm_drop").format(table=name))
+            path = self.schema_tree.selected_file()
+            message = (tr("dbfile.drop").format(table=name, path=path) if path
+                       else tr("data.confirm_drop").format(table=name))
+            self._confirm_change(f"DROP TABLE {name}", message)
 
     def _confirm_change(self, sql, message):
         if CdwMessageBox.question(self, tr("data.confirm"), message) == CdwMessageBox.Yes:
@@ -234,6 +260,7 @@ class SqlPage(BasePage):
         self.query_button.setEnabled(not busy)
         self.sql_editor.setReadOnly(busy)
         self.schema_tree.setEnabled(not busy)
+        self.attach_button.setEnabled(not busy)
         self.refresh_tables_button.setEnabled(not busy)
         self._drop_state()
 
@@ -248,13 +275,24 @@ class SqlPage(BasePage):
             self.refresh_presets()
         elif operation == Operation.CONTEXT:
             self.schema_tree.show_tables(value)
+        elif operation == Operation.ATTACH_DATABASE:
+            path, readonly = value
+            self.schema_tree.linked_files[path] = readonly
+            self.log((tr("dbfile.readonly") if readonly else tr("dbfile.attached")).format(path=path))
+            self.controller.context()
+        elif operation == Operation.DETACH_DATABASE:
+            self.schema_tree.linked_files.pop(value, None)
+            self.result_tabs.detach_database(value)
+            self.log(tr("dbfile.detached").format(path=value))
+            self.controller.context()
         elif operation == Operation.COLLECT:
             result, tables = value
             self.schema_tree.show_tables(tables)
             self.log(SqlPage.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
             if result.stderr:
                 self.log_details_requested.emit(result.stderr)
-        elif operation in (Operation.CHANGE, Operation.SAVE_EDITS, Operation.TASK):
+        elif operation in (Operation.CHANGE, Operation.SAVE_EDITS, Operation.TASK,
+                           Operation.SCHEMA_SAVE, Operation.SAVE_DATABASE):
             if operation == Operation.CHANGE:
                 self.log(tr("data.dropped") if value is None else tr("data.changed").format(count=value))
             self.controller.context()

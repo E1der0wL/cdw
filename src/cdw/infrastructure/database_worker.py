@@ -11,6 +11,9 @@ class DatabaseWorker:
     THREAD_NAME = "cdw-database"
     METHODS = frozenset(("write", "query", "tables", "committed", "query_workspace", "workspace_tables", "pivot_result",
                          "database_tables", "read_database", "save_database", "save_collection_file",
+                         "attach_database", "detach_database",
+                         "create_database", "schema_tables", "table_schema", "save_schema",
+                         "read_arrow", "collect_arrow", "upload_result",
                          "save_edits", "execute_change", "result_snapshot", "export_result", "copy_result", "clipboard", "release_result"))
     QUERY_METHODS = frozenset(("query", "query_workspace", "pivot_result"))
     CANCEL_POSITION = 3

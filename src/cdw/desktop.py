@@ -40,7 +40,7 @@ class DesktopService(ApplicationService):
     def __init__(self, config):
         database = MetadataDatabase(config.metadata_database)
         super().__init__(config, database=database, store=DatabaseWorker())
-        self.tasks = TaskService(config, database=database, metadata=self.metadata)
+        self.tasks = TaskService(config, database=database, metadata=self.metadata, file_store=self._store)
         self.schedules = DesktopSchedules(self, self.tasks)
         self._interactive = InteractiveTasks(self, self.tasks, Reservations())
 

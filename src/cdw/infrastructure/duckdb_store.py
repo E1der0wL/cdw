@@ -120,6 +120,36 @@ class DuckDBStore:
     def database_tables(self, path):
         return self._files.tables(path)
 
+    def create_database(self, path, protected):
+        return self._files.create_database(path, protected)
+
+    def schema_tables(self, path):
+        return self._files.schema_tables(path)
+
+    def table_schema(self, path, name, *, allow_unmanaged=False):
+        return self._files.table_schema(path, name, allow_unmanaged=allow_unmanaged)
+
+    def save_schema(self, path, schema, previous, protected):
+        return self._files.save_schema(path, schema, previous, protected)
+
+    def read_arrow(self, path, schema, name):
+        return self._files.read_arrow(path, schema, name)
+
+    def collect_arrow(self, target, data, protected):
+        return self._files.collect_arrow(target, data, protected)
+
+    def upload_result(self, snapshot_id, target, row_indices, protected, revision):
+        selection = self._snapshots.selection(snapshot_id, row_indices)
+        return self._files.collect(target, selection.sql, selection.parameters, protected, revision)
+
+    def attach_database(self, path, protected):
+        return self._session.attach_database(path, protected)
+
+    def detach_database(self, path):
+        path = self._session.detach_database(path)
+        self._snapshots.detach_database(path)
+        return path
+
     def pivot_result(self, snapshot_id, indices, step, cancel):
         return self._snapshots.pivot(snapshot_id, indices, step, cancel)
 

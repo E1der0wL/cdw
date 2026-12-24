@@ -5,12 +5,11 @@ from datetime import date, datetime, time
 import polars as pl
 
 from cdw.domain.parsing import ColumnUnit, ParseSpec
+from cdw.domain.temporal import MAX_TEMPORAL_LENGTH, TEMPORAL, parse_temporal
 from cdw.domain.unit_rules import UnitRules
 from cdw.domain.value_mappings import index_mappings
-from cdw.infrastructure.temporal import parse_temporal
 
 
-TEMPORAL = {"date": date, "time": time, "datetime": datetime}
 QUANTITY = (r"^(?<number>[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
             r"\s*(?<unit>[^0-9\s.].*)$")
 
@@ -25,7 +24,7 @@ def _temporal(source, kind=None):
         if text is None:
             values.append(None)
             continue
-        value = parse_temporal(text) if len(text) <= 256 else None
+        value = parse_temporal(text) if len(text) <= MAX_TEMPORAL_LENGTH else None
         if expected is None and value is not None:
             expected = type(value)
         if value is None or type(value) is not expected:
@@ -65,6 +64,17 @@ def _resolve(column, values, category, unit, source, policy, threshold):
     return (values.rename(column.name) if convert else column), report
 
 
+def _matched_type(original, matches, mappings):
+    # A column has one physical type. Only replacements that actually ran can influence it.
+    if all(rule.target_type == "auto" for rule in mappings.values()):
+        return None
+    kinds = {mappings[key].target_type for key in original.filter(matches).unique()}
+    kinds.discard("auto")
+    if len(kinds) <= 1:
+        return next(iter(kinds), None)
+    return "float" if kinds == {"integer", "float"} else "string"
+
+
 def _map_cells(column, rules, mappings):
     # Built-in markers and explicit replacements both match the original token.
     original = column.str.strip_chars()
@@ -72,22 +82,27 @@ def _map_cells(column, rules, mappings):
     nulls = original.is_in(list(rules.null_values.difference(mappings))) | original.eq("")
     text = original
     mapped = None
+    target_type = None
     if mappings:
         matches = original.is_in(list(mappings)).fill_null(False)
         if matches.any():
             mapped = matches
-            column = original.replace_strict(mappings, default=column, return_dtype=pl.String)
+            target_type = _matched_type(original, matches, mappings)
+            targets = {key: rule.target for key, rule in mappings.items()}
+            column = original.replace_strict(targets, default=column, return_dtype=pl.String)
             text = column.str.strip_chars()
             nulls = nulls | text.is_null()
             zeros = zeros | (mapped & text.eq("0").fill_null(False))
-    return column, text, nulls, zeros, mapped
+    return column, text, nulls, zeros, mapped, target_type
 
 
 def _convert_column(column, rules, policy, mappings):
     kind = policy.column_types.get(column.name)
     if kind == "string" and not mappings:
         return column, None
-    column, text, nulls, zeros, mapped = _map_cells(column, rules, mappings)
+    column, text, nulls, zeros, mapped, target_type = _map_cells(column, rules, mappings)
+    use_mapping_type = kind is None and target_type is not None
+    kind = kind or target_type
     if kind == "string":
         return column, None
     source = text.set((nulls | zeros).fill_null(True), None)
@@ -95,6 +110,15 @@ def _convert_column(column, rules, policy, mappings):
     if kind in ("integer", "float", None):
         numeric = _numbers(numeric_text, kind)
         if kind:
+            if use_mapping_type and numeric.null_count() > numeric_text.null_count():
+                # An integer replacement can coexist with decimals or quantities.
+                if kind == "integer":
+                    widened = _numbers(numeric_text, None)
+                    if widened is not None and widened.null_count() == numeric_text.null_count():
+                        return _resolve(column, widened, "float", "", source, policy, 0)
+                quantity, report = _convert_quantity(column, source, zeros, None, rules, policy, mapped)
+                if report is not None:
+                    return quantity, report
             return _resolve(column, numeric, kind, "", source, policy, 0)
         if (numeric is not None and numeric.null_count() < len(column)
                 and numeric.null_count() == numeric_text.null_count()):

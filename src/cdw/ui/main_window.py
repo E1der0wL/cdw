@@ -157,7 +157,8 @@ class MainWindow(CdwMainWindow):
         if self._closed:
             event.accept()
             return
-        if self.controller.state.operation in (Operation.SAVE_EDITS, Operation.SAVE_DATABASE, Operation.CHANGE) or not self.page(PageId.SQL).result_tabs.confirm_discard():
+        writing = (Operation.SAVE_EDITS, Operation.SAVE_DATABASE, Operation.SCHEMA_SAVE, Operation.CHANGE)
+        if self.controller.state.operation in writing or not self.page(PageId.SQL).result_tabs.confirm_discard():
             event.ignore()
             return
         self._closing = True

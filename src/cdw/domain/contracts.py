@@ -230,20 +230,29 @@ def validate_definition_identity(identifier: str, name: str) -> str:
 
 
 @dataclass(frozen=True)
-class KeyPolicy:
+class UniqueKey:
     unique_columns: tuple[str, ...] = ()
     key_match: KeyMatch = KeyMatch.ALL
-    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
 
     def __post_init__(self):
         if (not isinstance(self.unique_columns, (tuple, list))
                 or any(not isinstance(c, str) or not c.strip() or "\0" in c for c in self.unique_columns)
                 or len({c.casefold() for c in self.unique_columns}) != len(self.unique_columns)
-                or not isinstance(self.key_match, KeyMatch)
-                or not isinstance(self.duplicate_policy, DuplicatePolicy)
-                or (not self.unique_columns and self.duplicate_policy != DuplicatePolicy.ERROR)):
+                or not isinstance(self.key_match, KeyMatch)):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
         object.__setattr__(self, "unique_columns", tuple(self.unique_columns))
+
+
+@dataclass(frozen=True)
+class KeyPolicy(UniqueKey):
+    """Effective rule for one write, combining the table key and the writer's action."""
+    duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (not isinstance(self.duplicate_policy, DuplicatePolicy)
+                or (not self.unique_columns and self.duplicate_policy != DuplicatePolicy.ERROR)):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
 
 
 @dataclass(frozen=True)

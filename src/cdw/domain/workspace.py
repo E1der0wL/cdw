@@ -35,6 +35,7 @@ class QuerySnapshot:
     result: QueryResult
     created_at: str
     editable_table: str = ""
+    editable_file: str = ""
 
 
 @dataclass(frozen=True, slots=True)

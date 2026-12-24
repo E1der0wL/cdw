@@ -1,6 +1,8 @@
 """Table catalog and actions belonging to a query result tab."""
 
+from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
 from qtpy.QtCore import QMimeData, Qt, Signal
 from qtpy.QtGui import QFontMetrics
@@ -15,16 +17,17 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.formatting import EMPTY_VALUE, format_time
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
-from cdw.ui.plan_step import StepDialog
 from cdw.ui.widgets import CdwButton, CdwMenu, CdwSection, CdwTreeWidget
 
 
 class CatalogTree(CdwTreeWidget):
+    FILE_ROLE = Qt.UserRole + 1
     CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
     CATALOG_TYPE_LABELS = {StorageMode.FILE: tr('storage.file'), StorageMode.MEMORY: tr('storage.memory')}
 
     def __init__(self, *, theme):
         super().__init__(theme=theme)
+        self.linked_files = {}
         self.setHeaderLabels(self.CATALOG_COLUMNS)
         self.setRootIsDecorated(True)
         self.setTreePosition(1)
@@ -42,17 +45,52 @@ class CatalogTree(CdwTreeWidget):
         self.setColumnWidth(0, max(style.metric("catalog_type_width"), type_width + padding))
         self.setColumnWidth(2, max(style.metric("catalog_time_width"), time_width + padding))
 
+    def selected_file(self):
+        selected = self.selectedItems()
+        if not selected:
+            return None
+        item = selected[0]
+        while item.parent() is not None:
+            item = item.parent()
+        return item.data(0, self.FILE_ROLE)
+
     def show_tables(self, tables) -> None:
+        selected_file = self.selected_file()
+        current = self.currentItem()
+        selected_table = current.data(0, Qt.UserRole) if selected_file and current else None
         self.clear()
+        groups = {}
+        names = Counter(Path(path).name.casefold() for path in self.linked_files)
+        for path, readonly in self.linked_files.items():
+            name = Path(path).name
+            if names[name.casefold()] > 1:
+                name = str(Path(*Path(path).parts[-2:]))
+            if readonly:
+                name = tr("dbfile.readonly_name").format(name=name)
+            group = QTreeWidgetItem([tr("storage.file"), name, ""])
+            group.setData(0, self.FILE_ROLE, path)
+            group.setData(1, Qt.AccessibleDescriptionRole, path)
+            self.addTopLevelItem(group)
+            if selected_file == path:
+                self.setCurrentItem(group)
+            groups[path] = group
         for table in tables:
             kind = self.CATALOG_TYPE_LABELS[table.storage_mode]
-            item = QTreeWidgetItem([kind, table.display_name, format_time(table.updated_at) if table.updated_at else EMPTY_VALUE])
+            group = groups.get(table.storage_key)
+            item = QTreeWidgetItem([kind if group is None else "", table.display_name,
+                                    format_time(table.updated_at) if table.updated_at else EMPTY_VALUE])
             item.setData(0, Qt.UserRole, table.name)
             item.setData(1, Qt.AccessibleDescriptionRole, f"{table.name}\n{table.storage_key}")
             for name, dtype in table.columns:
                 child = QTreeWidgetItem([dtype, name, ""])
                 item.addChild(child)
-            self.addTopLevelItem(item)
+            if group is None:
+                self.addTopLevelItem(item)
+            else:
+                group.addChild(item)
+                group.setExpanded(True)
+                if selected_table == table.name:
+                    self.setCurrentItem(item)
             item.setExpanded(False)
 
 
@@ -86,8 +124,6 @@ class QueryResultsSection(CdwSection):
         self.save_table_button = CdwButton(self.TEXT["save_table"], icon=IconName.CHECK)
         self.database_button = CdwButton(tr("dbfile.upload"), icon=IconName.DATABASE)
         self.database_button.clicked.connect(self.save_database)
-        self.pivot_button = CdwButton(tr("plan.pivot"), icon=IconName.TABLE)
-        self.pivot_button.clicked.connect(self.pivot)
         self.revert_button = CdwButton("", icon=IconName.RESET)
         self.revert_button.setToolTip(tr("data.revert"))
         self.revert_button.setAccessibleName(tr("data.revert"))
@@ -95,7 +131,7 @@ class QueryResultsSection(CdwSection):
         self.share_button.clicked.connect(self.share_result)
         self.task_button.clicked.connect(self.run_result_task)
         self.save_table_button.clicked.connect(self.save_edits)
-        for button in (self.pivot_button, self.share_button, self.task_button, self.revert_button, self.save_table_button, self.database_button):
+        for button in (self.share_button, self.task_button, self.revert_button, self.save_table_button, self.database_button):
             self.header.addWidget(button)
         self.result_tabs = QueryResultsTabs(theme=self.theme)
         self.result_tabs.setObjectName("query_results_tabs")
@@ -112,23 +148,12 @@ class QueryResultsSection(CdwSection):
         available = pane is not None and not self.controller.busy
         dirty = pane is not None and pane.dirty
         self.share_button.setEnabled(available and not dirty)
-        self.pivot_button.setEnabled(available and not dirty)
         self.database_button.setEnabled(available and not dirty)
         self.task_button.setEnabled(available and not dirty)
         self.revert_button.setVisible(dirty)
         self.revert_button.setEnabled(available)
         self.save_table_button.setEnabled(available and dirty)
         self.result_tabs.setEnabled(self.controller.state.operation != Operation.SAVE_EDITS)
-
-    def pivot(self):
-        pane = self.result_tabs.current_pane()
-        if pane is None or pane.dirty or self.controller.busy:
-            return
-        dialog = StepDialog("pivot", {"source": pane.proxy.result.columns},
-                            {"input": "source", "name": "pivot"}, self, standalone=True)
-        if dialog.exec():
-            self.controller.pivot(pane.snapshot.id, pane.proxy.selection(), dialog.step)
-        dialog.deleteLater()
 
     def _revert(self):
         pane = self.result_tabs.current_pane()
@@ -181,10 +206,9 @@ class QueryResultsSection(CdwSection):
         pane = self.result_tabs.current_pane()
         if pane is None or pane.dirty or self.controller.busy:
             return
-        dialog = SaveDatabaseDialog(pane.snapshot.title, self.directory, self,
-                                    columns=pane.snapshot.result.columns, theme=self.theme)
-        if dialog.exec() and self.controller.save_database(pane.snapshot.id, dialog.path, dialog.name,
-                                                          dialog.mode, pane.proxy.selection(), dialog.keys):
+        dialog = SaveDatabaseDialog(self.controller.service, self, theme=self.theme)
+        if dialog.exec() and self.controller.upload_result(pane.snapshot.id, dialog.target,
+                                                          pane.proxy.selection(), dialog.schema.revision):
             self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
 

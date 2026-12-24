@@ -5,6 +5,7 @@ from qtpy.QtWidgets import QHeaderView, QSizePolicy
 
 from cdw.domain.value_mappings import ValueMapping, normalize_mappings
 from cdw.i18n import tr
+from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS
 from cdw.ui.row_editor import RowDeleteButton
 from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwListTable
 
@@ -53,7 +54,8 @@ class ValueMappingTable(CdwListTable):
         row = self.rowCount()
         self.insertRow(row)
         scope = CdwComboBox(theme=self.theme)
-        scope.setMinimumContentsLength(6)
+        scope.setMinimumContentsLength(0)
+        scope.setSizeAdjustPolicy(CdwComboBox.SizeAdjustPolicy.AdjustToContents)
         scope.addItems((tr("units.all_columns"), tr("units.one_column")))
         column = CdwComboBox(theme=self.theme)
         column.setEditable(True)
@@ -65,17 +67,25 @@ class ValueMappingTable(CdwListTable):
         scope.currentIndexChanged.connect(lambda i: column.setEnabled(i == 1))
         source = CdwLineEdit(theme=self.theme)
         action = CdwComboBox(theme=self.theme)
-        action.setMinimumContentsLength(6)
-        action.addItems(("NULL", "0", tr("units.custom_value")))
+        action.setMinimumContentsLength(0)
+        action.setSizeAdjustPolicy(CdwComboBox.SizeAdjustPolicy.AdjustToContents)
+        action.addItem("NULL", "null")
+        action.addItem("0", "zero")
+        action.addItem(tr("units.custom_value"), "auto")
+        for kind, label in COLUMN_TYPE_LABELS.items():
+            action.addItem(label, kind)
         target = CdwLineEdit(theme=self.theme)
         target.setEnabled(False)
-        action.currentIndexChanged.connect(lambda i: target.setEnabled(i == 2))
+        action.currentIndexChanged.connect(lambda: target.setEnabled(action.currentData() not in ("null", "zero")))
         remove = RowDeleteButton(theme=self.theme, fill_cell=True)
         index = QPersistentModelIndex(self.model().index(row, self.columnCount() - 1))
         remove.clicked.connect(lambda: self.removeRow(index.row()))
         for position, field in enumerate((scope, column, source, action, target, remove)):
             self.setCellWidget(row, position, field)
         if rule is None:
+            # An empty, visible table measured only the headers before the first widgets existed.
+            if row == 0:
+                self.horizontalHeader().resizeSections()
             self.setCurrentCell(row, 2)
             self.scrollToBottom()
             source.setFocus()
@@ -84,10 +94,10 @@ class ValueMappingTable(CdwListTable):
             scope.setCurrentIndex(1)
             column.setEditText(rule.column)
         source.setText(rule.source)
-        if rule.target == "0":
-            action.setCurrentIndex(1)
+        if rule.target == "0" and rule.target_type == "auto":
+            action.setCurrentIndex(action.findData("zero"))
         elif rule.target is not None:
-            action.setCurrentIndex(2)
+            action.setCurrentIndex(action.findData(rule.target_type))
             target.setText(rule.target)
 
     def rules(self):
@@ -95,6 +105,9 @@ class ValueMappingTable(CdwListTable):
         for row in range(self.rowCount()):
             scope, column, source, action, target = (self.cellWidget(row, i) for i in range(5))
             name = column.currentText() if scope.currentIndex() == 1 else None
-            value = (None, "0", target.text())[action.currentIndex()]
-            values.append(ValueMapping(source.text(), value, name))
+            kind = action.currentData()
+            if kind in ("null", "zero"):
+                values.append(ValueMapping(source.text(), None if kind == "null" else "0", name))
+            else:
+                values.append(ValueMapping(source.text(), target.text(), name, kind))
         return normalize_mappings(values)

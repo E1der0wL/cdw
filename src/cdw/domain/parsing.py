@@ -7,7 +7,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar
 
-from cdw.domain.value_mappings import ValueMapping, normalize_mappings
+from cdw.domain.value_mappings import VALUE_TYPES, ValueMapping, normalize_mappings
 from cdw.i18n import tr
 
 
@@ -49,7 +49,7 @@ class ColumnUnit:
 @dataclass(frozen=True)
 class ParseSpec:
     GENERATED_COLUMN: ClassVar[str] = "column_{index}"
-    COLUMN_TYPES: ClassVar = frozenset(("string", "integer", "float", "date", "datetime", "time"))
+    COLUMN_TYPES: ClassVar = VALUE_TYPES
 
     has_header: bool = True
     column_mode: ColumnCountMode = ColumnCountMode.DYNAMIC

@@ -1,26 +1,29 @@
 """DuckDB destination fields and input choice for a one-off table task."""
 
 from pathlib import Path
+from weakref import ref
 
-from cdw.domain.contracts import CdwError, KeyPolicy, TABLE_NAME_PATTERN, WriteMode
+from qtpy.QtCore import QSignalBlocker
+
+from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyPolicy, WriteMode
+from cdw.domain.plans import Destination
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
-from cdw.ui.result_actions import ResultActionDialog, suggested_name
-from cdw.ui.unique_columns import WriteFields
-from cdw.ui.widgets import CdwActionLineEdit, CdwComboBox, CdwFileDialog, CdwLineEdit, CdwMessageBox
+from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.unique_columns import WriteFields, duplicate_policy_combo
+from cdw.ui.widgets import CdwActionLineEdit, CdwComboBox, CdwFileDialog, CdwMessageBox
 
 
 class DatabaseDestination:
-    def __init__(self, form, parent, default="", *, table=None, keys=KeyPolicy()):
+    """Compatibility fields for direct preset schedules without a task."""
+
+    def __init__(self, form, parent, default="", *, keys=KeyPolicy()):
         self.form = form
         self.parent = parent
         self.path_edit = CdwActionLineEdit(str(default), action_text=tr("common.choose"),
                                           action_icon=IconName.FOLDER, theme=parent.theme)
         self.path_edit.action_button.clicked.connect(self._browse)
         form.addRow(tr("dbfile.file"), self.path_edit)
-        if table is not None:
-            self.table_edit = CdwLineEdit(table, theme=parent.theme)
-            form.addRow(tr("ui.preset_dialog.labels.table"), self.table_edit)
         self.write = WriteFields(form, parent.theme, keys)
         self.mode_combo = self.write.mode_combo
 
@@ -46,26 +49,128 @@ class DatabaseDestination:
         return str(path), WriteMode(self.mode_combo.currentData()), self.write.policy()
 
 
+class CollectionDestination:
+    """Only registered tables are selectable. Never silently retarget a missing table."""
+
+    def __init__(self, form, parent, service, target=None):
+        self._parent = ref(parent)
+        self.form = form
+        self.service = service
+        self.loaded = None
+        self.schema = None
+        self.path_edit = CdwActionLineEdit(action_text=tr("common.choose"), action_icon=IconName.FOLDER,
+                                          theme=parent.theme)
+        self.table_combo = CdwComboBox(theme=parent.theme)
+        self.table_combo.setEnabled(False)
+        self.mode_combo = CdwComboBox(theme=parent.theme)
+        self.mode_combo.addItem(tr("ui.preset_dialog.write_labels_2"), WriteMode.APPEND)
+        self.mode_combo.addItem(tr("ui.preset_dialog.write_labels"), WriteMode.REPLACE)
+        self.mode_combo.setEnabled(False)
+        self.conflict_combo = duplicate_policy_combo(parent.theme)
+        form.addRow(tr("dbfile.file"), self.path_edit)
+        form.addRow(tr("schema.table"), self.table_combo)
+        form.addRow(tr("ui.preset_dialog.labels.write"), self.mode_combo)
+        form.addRow(tr("keys.conflict"), self.conflict_combo)
+        form.setRowVisible(self.conflict_combo, False)
+        self.table_combo.currentIndexChanged.connect(self._select_table)
+        self.path_edit.action_button.clicked.connect(self._browse)
+        self.path_edit.textChanged.connect(self._clear)
+        self.path_edit.editingFinished.connect(self.load)
+        if target:
+            self.path_edit.setText(target.path)
+            self.load(target.table)
+            if self.schema:
+                self.mode_combo.setCurrentIndex(self.mode_combo.findData(target.mode))
+            if self.schema and self.schema.keys.unique_columns:
+                self.conflict_combo.setCurrentIndex(self.conflict_combo.findData(target.duplicate_policy))
+
+    def _select_table(self):
+        self.schema = None
+        self.mode_combo.setCurrentIndex(self.mode_combo.findData(WriteMode.APPEND))
+        self.mode_combo.setEnabled(False)
+        self.conflict_combo.setCurrentIndex(0)
+        self.form.setRowVisible(self.conflict_combo, False)
+        name = self.table_combo.currentData()
+        if not name or not self.loaded:
+            return
+        self._parent().feedback.clear()
+        try:
+            self.schema = self.service.table_schema(self.loaded, name)
+        except CdwError as exc:
+            self._parent().feedback.setText(exc.details or str(exc))
+            return
+        self.mode_combo.setEnabled(True)
+        self.form.setRowVisible(self.conflict_combo, bool(self.schema.keys.unique_columns))
+
+    def _clear(self):
+        self.loaded = None
+        self.table_combo.clear()
+        self.table_combo.setEnabled(False)
+        self._parent().feedback.clear()
+
+    def _browse(self):
+        folder = self.path_edit.text() or str(self.service.config.data_directory)
+        path, _ = CdwFileDialog.getOpenFileName(self._parent(), tr("dbfile.file"), folder,
+                                                tr("ui.preset_dialog.file_filter"))
+        if path:
+            self.path_edit.setText(path)
+            self.load()
+
+    def load(self, selected=None):
+        path = self.path_edit.text().strip()
+        if not path or self.loaded == path:
+            return
+        self._clear()
+        try:
+            tables = self.service.schema_tables(path)
+        except CdwError as exc:
+            self._parent().feedback.setText(exc.details or str(exc))
+            return
+        self.loaded = path
+        with QSignalBlocker(self.table_combo):
+            for name, managed in tables:
+                if managed:
+                    self.table_combo.addItem(name, name)
+            if selected:
+                self.table_combo.setCurrentIndex(self.table_combo.findData(selected))
+            elif self.table_combo.count() > 1:
+                self.table_combo.setCurrentIndex(-1)
+        self.table_combo.setEnabled(bool(self.table_combo.count()))
+        self._select_table()
+        if selected and self.table_combo.currentIndex() < 0:
+            self._parent().feedback.setText(tr("schema.missing").format(name=selected))
+        elif not self.table_combo.count():
+            self._parent().feedback.setText(tr("schema.empty"))
+
+    def values(self):
+        self.load()
+        name = self.table_combo.currentData()
+        if not name or not self.loaded or not self.schema:
+            raise ValueError(self._parent().feedback.text() or tr("schema.pick"))
+        policy = (DuplicatePolicy(self.conflict_combo.currentData()) if self.schema.keys.unique_columns
+                  else DuplicatePolicy.ERROR)
+        target = Destination(str(Path(self.loaded).expanduser().resolve()), name, policy,
+                             WriteMode(self.mode_combo.currentData()))
+        if self.service.table_schema(target.path, target.table).revision != self.schema.revision:
+            raise ValueError(tr("schema.invalid"))
+        return target, self.schema
+
+
 class SaveDatabaseDialog(ResultActionDialog):
-    def __init__(self, title, directory, parent=None, *, columns=(), theme=None):
-        super().__init__(tr("dbfile.upload"), parent, theme=theme, scrollable=True)
-        name = title if TABLE_NAME_PATTERN.fullmatch(title) else suggested_name(title)
-        self.destination = DatabaseDestination(self.form, self, Path(directory) / (name + ".duckdb"), table=name)
-        self.destination.write.key_editor.set_columns(columns)
+    def __init__(self, service, parent=None, *, theme=None):
+        super().__init__(tr("dbfile.upload"), parent, theme=theme)
+        self.destination = CollectionDestination(self.form, self, service)
         self.finish(tr("dbfile.upload"), self._save)
 
     def _save(self):
         try:
-            self.path, self.mode, self.keys = self.destination.values()
-            self.name = self.destination.table_edit.text().strip()
-            if not TABLE_NAME_PATTERN.fullmatch(self.name):
-                raise ValueError(tr("dbfile.invalid"))
-            if self.mode == WriteMode.REPLACE and Path(self.path).exists():
-                prompt = tr("dbfile.confirm").format(path=self.path, name=self.name)
+            self.target, self.schema = self.destination.values()
+            if self.target.mode == WriteMode.REPLACE:
+                prompt = tr("dbfile.confirm").format(path=self.target.path, name=self.target.table)
                 if CdwMessageBox.question(self, tr("dbfile.upload"), prompt) != CdwMessageBox.Yes:
                     return
         except (CdwError, ValueError, RuntimeError, OSError) as exc:
-            self.feedback.setText(str(exc))
+            self.feedback.setText(exc.details if isinstance(exc, CdwError) and exc.details else str(exc))
             return
         self.accept()
 

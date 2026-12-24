@@ -71,9 +71,10 @@ def validate_query(db, sql):
 
 
 class PlanEngine:
-    def __init__(self, get_preset, config):
+    def __init__(self, get_preset, config, file_store=None):
         self.get_preset = get_preset
         self.config = config
+        self.file_store = file_store
         self.runner = SubprocessRunner()
         self.parser = OutputParser()
 
@@ -92,6 +93,8 @@ class PlanEngine:
                 check(cancel)
                 frame, _ = self.parser.parse_with_units(output.stdout, preset, rules)
                 frames[key] = input_table(frame)
+            elif self.file_store is not None:
+                frames[key] = self.file_store.read_arrow(source.path, source.schema, source.table)
             else:
                 with private_files() as files:
                     frames[key] = files.read_arrow(source.path, source.schema, source.table)
@@ -157,11 +160,10 @@ class PlanEngine:
             data = cursor.fetch_arrow_table()
         check(cancel)
         target = plan.destination
+        if saving:
+            saving()
+        protected = (self.config.metadata_database,)
+        if self.file_store is not None:
+            return self.file_store.collect_arrow(target, data, protected)
         with private_files() as files:
-            db = files.session.engine
-            db.register("_output", data)
-            check(cancel)
-            if saving:
-                saving()
-            return files.write(target.path, target.table, target.mode, "SELECT * FROM _output", (),
-                               (self.config.metadata_database,), target.keys)
+            return files.collect_arrow(target, data, protected)

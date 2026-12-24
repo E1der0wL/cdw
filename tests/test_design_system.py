@@ -34,7 +34,8 @@ from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.rules_dialog import RulesDialog
 from cdw.ui.task_dialog import TaskDialog
 from cdw.ui.unique_columns import UniqueColumns
-from cdw.ui.widgets import CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwLabel, CdwLineEdit, CdwListTable, CdwSection, CdwTitleArea, CdwVBoxLayout
+from cdw.ui.widgets import (CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwDivider, CdwIconButton,
+                            CdwLabel, CdwLineEdit, CdwListTable, CdwSection, CdwTitleArea, CdwVBoxLayout)
 
 
 @pytest.fixture(scope="module")
@@ -116,6 +117,50 @@ def test_data_views_keep_their_background_when_disabled(application, window):
                 assert viewport.palette().color(QPalette.AlternateBase).name() == window.theme.current.colors["subtle"]
     finally:
         tree.setEnabled(True)
+        dialog.reject()
+
+
+def test_narrow_panel_actions_and_preset_section(window):
+    page = window.page(PageId.SQL)
+    assert not page.findChildren(CdwDivider)
+    assert page.new_button.text() and page.query_button.text()
+    dialog = TaskDialog(window.service.tasks, parent=window)
+    try:
+        buttons = dialog.data_editor.sidebar.findChildren(CdwButton)
+        assert any(button.icon_name == IconName.ADD for button in buttons)
+        for button in (*buttons, page.drop_button, page.refresh_tables_button):
+            assert isinstance(button, CdwIconButton) and not button.text() and not button.icon().isNull()
+            assert button.toolTip() and button.toolTip() == button.accessibleName()
+    finally:
+        dialog.reject()
+
+
+def test_first_mapping_displays_choices_and_validates_typed_target(application, window):
+    dialog = RulesDialog(window, None, None, False)
+    dialog.show()
+    application.processEvents()
+    try:
+        for _ in range(2):
+            dialog.add_mapping.click()
+            application.processEvents()
+            table = dialog.mapping_table
+            scope, column, source, action, target, remove = (table.cellWidget(0, i) for i in range(6))
+            for field in (scope, action):
+                assert field.width() >= field.sizeHint().width()
+            assert scope.currentText() == tr("units.all_columns") and action.currentText() == "NULL"
+            scope.setCurrentIndex(1)
+            column.setEditText("code")
+            source.setText("?")
+            action.setCurrentIndex(action.findData("date"))
+            target.setText("2026-02-30")
+            dialog.apply_button.click()
+            assert dialog.isVisible() and dialog.feedback.text()
+            action.setCurrentIndex(action.findData("string"))
+            target.setText("0")
+            assert table.rules() == (ValueMapping("?", "0", "code", "string"),)
+            remove.click()
+            application.processEvents()
+    finally:
         dialog.reject()
 
 
@@ -501,6 +546,11 @@ def test_spin_buttons_and_compact_log_bar_follow_font_settings(application, wind
 def test_sidebar_collapses_keeps_navigation_and_shows_names_on_hover(application, window):
     assert window.windowTitle().startswith("CDW")
     assert window.nav_buttons[PageId.SQL].text() == "데이터"
+    assert window.nav_buttons[PageId.PIVOT].text() == "피벗"
+    window.nav_buttons[PageId.PIVOT].click()
+    assert window.pages.currentWidget().widget() is window.page(PageId.PIVOT)
+    assert window.page(PageId.PIVOT).content.count() == 0
+    window.nav_buttons[PageId.SQL].click()
     for page_id in window.nav_buttons:
         page = window.page(page_id)
         assert page.accessibleName() == page.SPEC.title

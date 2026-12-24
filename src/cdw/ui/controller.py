@@ -20,11 +20,15 @@ class Operation(StrEnum):
     BOOT = "boot"
     COLLECT = "collect"
     CONTEXT = "context"
+    ATTACH_DATABASE = "attach_database"
+    DETACH_DATABASE = "detach_database"
     QUERY = "query"
     COPY = "copy"
     EXPORT = "export"
     SAVE_EDITS = "save_edits"
     SAVE_DATABASE = "save_database"
+    SCHEMA_LOAD = "schema_load"
+    SCHEMA_SAVE = "schema_save"
     CHANGE = "change"
     TASK = "task"
     RELEASE_RESULT = "release_result"
@@ -142,6 +146,12 @@ class Controller(QObject):
     def context(self):
         return self.submit(Operation.CONTEXT, self.service.workspace_tables)
 
+    def attach_database(self, path):
+        return self.submit(Operation.ATTACH_DATABASE, lambda: self.service.attach_database(path))
+
+    def detach_database(self, path):
+        return self.submit(Operation.DETACH_DATABASE, lambda: self.service.detach_database(path))
+
     def query(self, preset_id, sql):
         return self.submit(Operation.QUERY, lambda: self.service.query_workspace(preset_id, sql, self._cancel))
 
@@ -159,9 +169,9 @@ class Controller(QObject):
         return self.submit(Operation.EXPORT, lambda: self.service.export_result(
             snapshot_id, path, format, delimiter=delimiter, row_indices=row_indices))
 
-    def save_database(self, snapshot_id, path, name, mode, row_indices, keys=None):
-        return self.submit(Operation.SAVE_DATABASE, lambda: self.service.save_database(
-            snapshot_id, path, name, mode, row_indices, keys=keys))
+    def upload_result(self, snapshot_id, target, row_indices, revision):
+        return self.submit(Operation.SAVE_DATABASE, lambda: self.service.upload_result(
+            snapshot_id, target, row_indices, revision=revision))
 
     def run_source_task(self, task_id, **source):
         return self.submit(Operation.TASK, lambda: self.service.run_source_task(task_id, cancel=self._cancel, **source))

@@ -8,12 +8,14 @@ from uuid import uuid4
 import duckdb
 
 from cdw.domain.contracts import CdwError, ErrorCode, KeyPolicy, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.plans import Destination
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_queries import fetch_result
 from cdw.infrastructure.duckdb_session import (
     INTERNAL_SCHEMA, MAIN_SCHEMA, MEMORY_TARGET, RESULT_SCHEMA, qualified, quote_identifier, quote_literal, transaction,
 )
 from cdw.infrastructure.unique_keys import write_archive_rows
+from cdw.infrastructure.table_schema import collect_rows, define_table, read_schema, registered_tables
 
 
 class DatabaseFiles:
@@ -21,21 +23,32 @@ class DatabaseFiles:
         self.session = session
 
     @contextmanager
-    def _open(self, path, *, writing=False, protected=()):
+    def _open(self, path, *, writing=False, protected=(), existing=False):
         try:
             candidate_path = Path(path).expanduser()
             if not candidate_path.is_absolute():
                 raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.invalid"))
             destination = candidate_path.resolve()
+            linked = self.session.linked_catalog(destination)
+            if existing and not destination.is_file():
+                raise CdwError(ErrorCode.NOT_FOUND, tr("schema.no_file"))
             if writing:
                 for other in (*protected, *self.session.file_paths()):
                     candidate = Path(other).resolve()
+                    if existing and linked and candidate == destination and other not in protected:
+                        if self.session.is_read_only(str(destination)):
+                            raise CdwError(ErrorCode.STORAGE_FAILED, self.session.READ_ONLY_MESSAGE)
+                        continue
                     if destination == candidate or (destination.exists() and candidate.exists() and destination.samefile(candidate)):
                         raise CdwError(ErrorCode.STORAGE_FAILED, tr("infrastructure.duckdb_store.protected_export_path"))
-                destination.parent.mkdir(parents=True, exist_ok=True)
+                if not existing:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
             elif not destination.is_file():
                 raise CdwError(ErrorCode.NOT_FOUND, str(destination))
             db = self.session.connection(MEMORY_TARGET, create=False)
+            if linked:
+                yield db, linked, destination
+                return
             catalog = "_cdw_file_" + uuid4().hex
             alias = quote_identifier(catalog)
             option = "" if writing else " (READ_ONLY)"
@@ -58,6 +71,42 @@ class DatabaseFiles:
         with self._open(path) as (db, catalog, _):
             return self._tables(db, catalog)
 
+    def create_database(self, path, protected):
+        if Path(path).expanduser().exists():
+            raise CdwError(ErrorCode.STORAGE_FAILED, tr("schema.file_exists"))
+        with self._open(path, writing=True, protected=protected) as (_, _, destination):
+            return str(destination)
+
+    def schema_tables(self, path):
+        with self._open(path) as (db, catalog, _):
+            return registered_tables(db, catalog)
+
+    def table_schema(self, path, name, *, allow_unmanaged=False):
+        with self._open(path) as (db, catalog, _):
+            return read_schema(db, catalog, name, allow_unmanaged=allow_unmanaged)
+
+    def save_schema(self, path, schema, previous, protected):
+        with self._open(path, writing=True, existing=True, protected=protected) as (db, catalog, _):
+            with transaction(db):
+                return define_table(db, catalog, schema, previous)
+
+    def collect(self, target, sql, parameters, protected, revision=None):
+        with self._open(target.path, writing=True, existing=True, protected=protected) as (db, catalog, destination):
+            with transaction(db):
+                collect_rows(db, catalog, target, sql, parameters, revision)
+            if self.session.linked_catalog(destination):
+                self.session.record_change(catalog, MAIN_SCHEMA, target.table)
+            return str(destination)
+
+    def collect_arrow(self, target, data, protected):
+        db = self.session.connection(MEMORY_TARGET, create=False)
+        alias = "_cdw_output_" + uuid4().hex
+        db.register(alias, data)
+        try:
+            return self.collect(target, f"SELECT * FROM {alias}", (), protected)
+        finally:
+            db.unregister(alias)
+
     def read(self, path, schema, name, cancel):
         with self._open(path) as (db, catalog, _):
             if (schema, name) not in self._tables(db, catalog):
@@ -79,6 +128,11 @@ class DatabaseFiles:
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.invalid"))
         with self._open(path, writing=True, protected=protected) as (db, catalog, destination):
             table = qualified(catalog, MAIN_SCHEMA, name)
+            if (name, True) in registered_tables(db, catalog):
+                target = Destination(str(destination), name, (keys or KeyPolicy()).duplicate_policy, mode)
+                with transaction(db):
+                    collect_rows(db, catalog, target, sql, parameters)
+                return str(destination)
             exists = any(schema == MAIN_SCHEMA and original.lower() == name for schema, original in self._tables(db, catalog))
             append = exists and mode == WriteMode.APPEND
             if append:

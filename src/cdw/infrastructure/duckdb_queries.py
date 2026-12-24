@@ -76,6 +76,9 @@ class SnapshotStore:
 
     def create(self, relation, title, started, cancel, target=None) -> QuerySnapshot:
         connection = self._session.engine
+        path = self._session.linked_file(target.catalog) if target else ""
+        if path and self._session.is_read_only(path):
+            target, path = None, ""
         snapshot_id = uuid4().hex
         table = qualified(MEMORY_CATALOG, RESULT_SCHEMA, self.SNAPSHOT_TABLE_PREFIX + snapshot_id)
         if target:
@@ -98,7 +101,7 @@ class SnapshotStore:
                 connection.execute(f"DROP VIEW IF EXISTS {view}")
             cursor = connection.execute(f"SELECT * EXCLUDE ({index}) FROM {table} ORDER BY {index}")
             result = fetch_result(cursor, started, cancel)
-            snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "")
+            snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "", path)
             self._snapshots[snapshot_id] = _SnapshotState(snapshot, table, index_column, target)
             return snapshot
         finally:
@@ -124,6 +127,13 @@ class SnapshotStore:
         finally:
             for name in (output, source):
                 db.execute(f"DROP TABLE IF EXISTS {name}")
+
+    def detach_database(self, path):
+        # Old tabs must not write into a newly attached file with the same path and table IDs.
+        for key, state in self._snapshots.items():
+            if state.snapshot.editable_file == path:
+                snapshot = replace(state.snapshot, editable_table="", editable_file="")
+                self._snapshots[key] = replace(state, snapshot=snapshot, target=None)
 
     def save_edits(self, snapshot_id, edits):
         state = self._snapshots.get(snapshot_id)

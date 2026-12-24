@@ -100,6 +100,16 @@ class UniqueColumns(RowEditor):
         menu.deleteLater()
 
 
+def duplicate_policy_combo(theme, selected=DuplicatePolicy.ERROR):
+    combo = CdwComboBox(theme=theme)
+    for value, label in ((DuplicatePolicy.ERROR, tr("keys.error")),
+                         (DuplicatePolicy.IGNORE, tr("keys.ignore")),
+                         (DuplicatePolicy.UPDATE, tr("keys.update"))):
+        combo.addItem(label, value)
+    combo.setCurrentIndex(combo.findData(selected))
+    return combo
+
+
 class WriteFields:
     """File write settings shared by manual archives and schedules."""
 
@@ -114,12 +124,7 @@ class WriteFields:
         self.match_combo.addItem(tr("keys.all"), KeyMatch.ALL)
         self.match_combo.addItem(tr("keys.any"), KeyMatch.ANY)
         self.match_combo.setCurrentIndex(self.match_combo.findData(policy.key_match))
-        self.conflict_combo = CdwComboBox(theme=theme)
-        for value, label in ((DuplicatePolicy.ERROR, tr("keys.error")),
-                             (DuplicatePolicy.IGNORE, tr("keys.ignore")),
-                             (DuplicatePolicy.UPDATE, tr("keys.update"))):
-            self.conflict_combo.addItem(label, value)
-        self.conflict_combo.setCurrentIndex(self.conflict_combo.findData(policy.duplicate_policy))
+        self.conflict_combo = duplicate_policy_combo(theme, policy.duplicate_policy)
         form.addRow(tr("ui.preset_dialog.labels.write"), self.mode_combo)
         form.addRow(tr("keys.columns"), self.key_editor)
         form.addRow(tr("keys.match"), self.match_combo)

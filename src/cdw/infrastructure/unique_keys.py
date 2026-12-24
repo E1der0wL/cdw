@@ -81,6 +81,12 @@ def _merge_any(db, table, source, keys, update):
         WHERE {ordinal} IN (SELECT unnest(?::BIGINT[])) ORDER BY {ordinal}""", [json.dumps(chosen)]).fetchone()[0]
 
 
+def write_indexed_rows(db, policy, table, columns, source):
+    """Persistent unique indexes already enforce uniqueness across all stored rows."""
+    keys = _source_keys(db, source, columns, policy.unique_columns)
+    return _apply_rows(db, policy, table, columns, source, keys)
+
+
 def write_archive_rows(db, policy, table, columns, source, *, append):
     """Check this write's keys without leaving constraints in the user's file."""
     keys = _source_keys(db, source, columns, policy.unique_columns)

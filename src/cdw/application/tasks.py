@@ -47,14 +47,15 @@ class TaskService:
         return []
 
     def __init__(self, config: AppConfig, *, database: MetadataDatabase | None = None,
-                 runner: TaskRunner | None = None, repository: TaskStore | None = None, metadata=None):
+                 runner: TaskRunner | None = None, repository: TaskStore | None = None, metadata=None, file_store=None):
         self.config = config
         if database is None and (repository is None or metadata is None):
             database = MetadataDatabase(config.metadata_database)
         self._repository = repository if repository is not None else TaskRepository(database)
         self.metadata = metadata if metadata is not None else MetadataRepository(database)
         self._runner = runner if runner is not None else TableTaskRunner()
-        self._plans = PlanEngine(self.metadata.get_preset, config)
+        self._file_store = file_store
+        self._plans = PlanEngine(self.metadata.get_preset, config, file_store)
         self._previews = {}
         self._active = set()
         self._lock = threading.Lock()
@@ -63,8 +64,22 @@ class TaskService:
         return self.metadata.preset_choices()
 
     def database_tables(self, path):
+        if self._file_store is not None:
+            return self._file_store.database_tables(path)
         with private_files() as files:
             return files.tables(path)
+
+    def schema_tables(self, path):
+        if self._file_store is not None:
+            return self._file_store.schema_tables(path)
+        with private_files() as files:
+            return files.schema_tables(path)
+
+    def table_schema(self, path, name):
+        if self._file_store is not None:
+            return self._file_store.table_schema(path, name)
+        with private_files() as files:
+            return files.table_schema(path, name)
 
     def preview_plan(self, plan, refresh=False, source_index=0, *, cancel=None, session=None):
         cancel = cancel or threading.Event()
