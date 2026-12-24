@@ -1,6 +1,8 @@
 """DuckDB queries for structured steps. Values and identifiers never become SQL syntax."""
 from uuid import uuid4
 
+import duckdb
+
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import quote_identifier as col, quote_literal as literal
@@ -118,8 +120,42 @@ def merge_sql(left, step):
             f"ORDER BY {position}")
 
 
+def query_body(text):
+    """Remove only a terminating semicolon, respecting literals and comments."""
+    raw = text.encode("utf-8")
+    tokens = duckdb.tokenize(text)
+    for offset, _ in tokens:
+        if raw[offset:offset + 1] == b";":
+            if offset != tokens[-1][0]:
+                raise CdwError(ErrorCode.INVALID_QUERY)
+            return (raw[:offset] + raw[offset + 1:]).decode("utf-8")
+    return text
+
+
+def requires_materialization(step):
+    return step["kind"] in ("merge", "dedup") and step.get("keys") and step.get("match") == "any"
+
+
+def plan_sql(sources, steps):
+    """Render editable CTEs after any ordered conflict-resolution operation."""
+    if not sources:
+        return ""
+    name = sources[0].alias
+    statements = []
+    for step in steps:
+        name = step["name"]
+        if requires_materialization(step):
+            statements.clear()
+        else:
+            statements.append(f"{col(name)} AS (\n  {step_sql(step)}\n)")
+    prefix = "WITH " + ",\n".join(statements) + "\n" if statements else ""
+    return prefix + f"SELECT * FROM {col(name)}"
+
+
 def step_sql(step):
     kind = step["kind"]
+    if kind == "sql":
+        return query_body(step["sql"])
     source = col(step["input"])
     select = f"SELECT * FROM {source}"
     if kind in ("group", "pivot"):

@@ -304,6 +304,23 @@ class CdwSqlEditor(CdwPlainTextEdit):
         super().__init__(*args, role=TextRole.SQL_CODE, **kwargs)
 
 
+class CdwQueryEditor(CdwSqlEditor):
+    """Let the results take the editor's full height while the section header stays visible."""
+
+    def __init__(self, *, theme=None):
+        super().__init__(theme=theme)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        self.setMinimumHeight(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # A zero-height text field must not accept invisible edits or Tab focus.
+        self.setEnabled(event.size().height() > 0)
+
+
 class CdwCard(StyledWidgetMixin, QFrame):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -625,14 +642,16 @@ class CdwSplitter(StyledWidgetMixin, QSplitter):
 class CdwSectionSplitterHandle(StyledWidgetMixin, QSplitterHandle):
     """The resize hit area stays wide; only its central divider is visible."""
 
-    def __init__(self, orientation, parent, *, theme=None):
+    def __init__(self, orientation, parent, *, theme=None, inset=True):
         super().__init__(orientation, parent)
+        self.line_padding = "section_padding" if inset else "zero"
         self._bind_theme(theme)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         line_orientation = Qt.Vertical if self.orientation() == Qt.Horizontal else Qt.Horizontal
-        _paint_divider(painter, self.rect(), line_orientation, self.theme.current, active=self.underMouse())
+        _paint_divider(painter, self.rect(), line_orientation, self.theme.current,
+                       padding_metric=self.line_padding, active=self.underMouse())
         painter.end()
 
     def event(self, event):
@@ -647,12 +666,15 @@ class CdwSectionSplitter(CdwSplitter):
 
     HANDLE_METRIC = "section_gap"
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, inset=True, **kwargs):
+        # Direct children already share the outer layout's section padding.
+        self._inset = inset
         super().__init__(*args, **kwargs)
         self.setProperty("cdwSectionSplit", True)
 
     def createHandle(self):
-        return CdwSectionSplitterHandle(self.orientation(), self, theme=getattr(self, "theme", None))
+        return CdwSectionSplitterHandle(self.orientation(), self, theme=getattr(self, "theme", None),
+                                        inset=self._inset)
 
     def sizeHint(self):
         # Wrapped page headings make QScrollArea consult height-for-width.

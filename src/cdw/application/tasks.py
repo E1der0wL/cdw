@@ -16,6 +16,7 @@ from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.task_runner import TableTaskRunner
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.infrastructure.plan_engine import PlanEngine, private_files
+from cdw.infrastructure.plan_sql import plan_sql, requires_materialization
 from cdw.i18n import tr
 
 
@@ -35,6 +36,16 @@ class TaskRunner(Protocol):
 
 
 class TaskService:
+    plan_sql = staticmethod(plan_sql)
+
+    @staticmethod
+    def sql_inputs(steps):
+        """Keep steps that supply tables unavailable in standalone SQL."""
+        for i in range(len(steps) - 1, -1, -1):
+            if requires_materialization(steps[i]):
+                return steps[:i + 1]
+        return []
+
     def __init__(self, config: AppConfig, *, database: MetadataDatabase | None = None,
                  runner: TaskRunner | None = None, repository: TaskStore | None = None, metadata=None):
         self.config = config
@@ -57,19 +68,24 @@ class TaskService:
 
     def preview_plan(self, plan, refresh=False, source_index=0, *, cancel=None, session=None):
         cancel = cancel or threading.Event()
+        keys = {source.key for source in plan.sources}
         with self._lock:
-            previous = self._previews.get(session)
-            if previous is None or refresh or previous[0] != plan.sources:
-                token = object()
-                self._previews[session] = (plan.sources, None, token)
-                inputs = None
-            else:
-                _, inputs, token = previous
-        if inputs is None:
-            inputs = self._plans.capture(plan.sources, cancel)
+            if cancel.is_set():
+                raise CdwError(ErrorCode.CANCELLED)
+            retained = {} if refresh else {
+                key: table for key, table in self._previews.get(session, {}).items() if key in keys
+            }
+            self._previews[session] = retained
+        # Only copy references to the loaded Arrow tables. A failed addition
+        # must not force a second run of successful preset commands.
+        frames = retained.copy()
+        try:
+            inputs = self._plans.capture(plan.sources, cancel, frames=frames)
+        finally:
             with self._lock:
-                if self._previews.get(session, (None, None, None))[2] is token:
-                    self._previews[session] = (plan.sources, inputs, token)
+                # A closed editor or a newer request invalidates this capture.
+                if self._previews.get(session) is retained:
+                    self._previews[session] = frames
         return self._plans.evaluate(plan, inputs, cancel, preview=True, source_index=source_index)
 
     def clear_preview(self, session=None):

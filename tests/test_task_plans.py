@@ -8,7 +8,7 @@ import time
 
 import duckdb
 import pytest
-from qtpy.QtCore import Qt, QTimer
+from qtpy.QtCore import QCoreApplication, QPoint, Qt, QTimer
 from qtpy.QtTest import QTest
 
 from cdw.application.tasks import TaskService
@@ -51,7 +51,8 @@ def save_task(plan):
 def wait_for(check):
     deadline = time.monotonic() + 15
     while not check() and time.monotonic() < deadline:
-        QTest.qWait(15)
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
     assert check()
 
 
@@ -74,7 +75,7 @@ def test_merge_and_branching(tmp_path, sources, mode, expected):
         assert len(result.rows) == 3 and not generated
 
 
-def test_join_group_sort_filter_and_preview_limit(tmp_path, sources):
+def test_join_group_sort_filter_and_full_preview(tmp_path, sources):
     service = TaskService(build_config(tmp_path))
     steps = (JOIN, dict(kind="filter", name="chosen", input="joined", conditions=[["cpu", ">", "11"]]),
              dict(kind="group", name="by user", input="chosen", groups=["username"],
@@ -83,7 +84,9 @@ def test_join_group_sort_filter_and_preview_limit(tmp_path, sources):
     plan = TaskPlan(sources[:2], steps)
     assert service.preview_plan(plan)[0].rows == (("lee", 22, 1), ("kim", 18, 1))
     manual = replace(plan, manual=True, sql="select * from jobs cross join range(1000)")
-    assert service.preview_plan(manual)[0].truncated
+    preview = service.preview_plan(manual)[0]
+    assert not preview.truncated and len(preview.rows) == 3000
+    assert len(service.preview_plan(replace(manual, sql=manual.sql + " LIMIT 25"))[0].rows) == 25
     assert service.preview_plan(replace(manual, sql="select count(*) from jobs cross join range(1000)"))[0].rows == ((3000,),)
     for bad in ("drop table jobs", "SELECT 1; SELECT 2", "SELECT * FROM read_csv('missing.csv')"):
         with pytest.raises(CdwError):
@@ -114,6 +117,164 @@ def test_fresh_preset_inputs_and_external_program(window, tmp_path):
     assert not tasks.result_task_choices()
 
 
+def test_editor_only_runs_new_presets_until_explicit_refresh(application, window, tmp_path):
+    service = window.service
+    log = tmp_path / "commands"
+    command = ("import sys; open(sys.argv[1], 'a').write(sys.argv[2]); "
+               "print('[{\"id\": 1}]')")
+    presets = [service.save_preset(replace(make_preset(service.config, memory=True),
+               name=name, table_name=name, arguments=("-c", command, str(log), name))) for name in ("a", "b")]
+    dialog = TaskDialog(service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    preview = ed.preview
+    for preset, alias, expected in ((presets[0], "first", "a"), (presets[1], "second", "ab"),
+                                    (presets[0], "again", "ab")):
+        def choose():
+            picker = application.activeModalWidget()
+            picker.preset_combo.setCurrentIndex(picker.preset_combo.findData(preset.id))
+            picker.alias_edit.setText(alias)
+            picker.submit_button.click()
+        QTimer.singleShot(30, choose)
+        ed.source()
+        wait_for(lambda: ed.worker is None)
+        assert ed.actions.isEnabled() and alias in ed.schemas, ed.status.text()
+        assert log.read_text() == expected
+    ed.run_button.click()
+    wait_for(lambda: ed.worker is None)
+    assert log.read_text() == "ab"
+    ed.load_button.click()
+    wait_for(lambda: ed.worker is None)
+    assert log.read_text() == "abab"
+    while ed.sources:
+        ed.source_table.selectRow(0)
+        ed.delete_source()
+        wait_for(lambda: ed.worker is None)
+    assert log.read_text() == "abab"
+    assert ed.preview is preview and preview.isVisible() and preview.model().result is None
+    assert not ed.actions.isEnabled() and ed.sql.isVisible()
+    dialog.reject()
+
+
+def test_file_preview_survives_failed_addition_and_alias_change(tmp_path, sources):
+    service = TaskService(build_config(tmp_path))
+    first = sources[0]
+    original = service.preview_plan(TaskPlan((first,)))[0]
+    with duckdb.connect(first.path) as db:
+        db.execute("DELETE FROM jobs")
+    missing = replace(sources[1], path=str(tmp_path / "missing.duckdb"))
+    with pytest.raises(CdwError):
+        service.preview_plan(TaskPlan((first, missing)))
+    plan = TaskPlan((replace(first, alias="renamed"), sources[1]))
+    result, schemas, *_ = service.preview_plan(plan)
+    assert result.rows == original.rows and set(schemas) == {"renamed", "people"}
+    assert service.preview_plan(plan, session="other")[0].rows == ()
+    service.clear_preview()
+    assert service.preview_plan(plan)[0].rows == ()
+
+
+def test_manual_sql_and_buttons_share_one_editable_query(application, window, sources, tmp_path):
+    service = window.service.tasks
+    dialog = TaskDialog(service, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    ed._commit([sources[0]], [], source_index=0)
+    wait_for(lambda: ed.worker is None)
+    raw = "SELECT id, cpu * 2 AS doubled, '한글;' AS label FROM jobs WHERE cpu > 10; -- keep"
+    ed.sql.setPlainText(raw)
+    ed._commit(list(sources[:2]), [], source_index=1)
+    wait_for(lambda: ed.worker is None)
+    assert ed.sql.toPlainText() == raw and ed.actions.isEnabled()
+    from test_result_workflow_ui import modal
+
+    def configure_filter(step):
+        column, op, value = step.fields["conditions"].rows[0]
+        column.setCurrentText("doubled")
+        assert column.currentText() == "doubled"
+        op.setCurrentText(">")
+        value.setText("40")
+
+    ed.run_button.click()
+    wait_for(lambda: ed.worker is None)
+    modal(application, lambda: ed.configure("filter"), StepDialog, configure_filter)
+    wait_for(lambda: ed.worker is None)
+    combined = ed.sql.toPlainText()
+    assert "cpu * 2" in combined and "WHERE cpu > 10" in combined and '"doubled" >' in combined
+    assert ed.preview.model().result.rows == ((2, 44, "한글;"),), ed.status.text()
+    target = Destination(str(tmp_path / "edited.duckdb"), "saved")
+    task = service.save_task(save_task(ed.plan(target)))
+    assert task.plan.sql == combined
+    ed.sql.undo()
+    assert ed.sql.toPlainText() == raw and ed.plan().manual
+    ed.sql.redo()
+    assert ed.sql.toPlainText() == combined
+    ed.sql.setPlainText(combined + " LIMIT 0")
+    assert service.preview_plan(ed.plan())[0].rows == ()
+    dialog.reject()
+    reopened = TaskDialog(service, service.get_task(task.id), parent=window.page(PageId.TASKS))
+    assert reopened.data_editor.sql.toPlainText() == combined
+    reopened.reject()
+    service.run_task(task.id)
+    with duckdb.connect(target.path) as db:
+        assert db.execute("SELECT * FROM saved").fetchall() == [(2, 44, "한글;")]
+
+
+def test_task_table_shows_last_row_for_source_sql_and_step(window, sources):
+    with duckdb.connect(sources[0].path) as db:
+        db.execute("CREATE OR REPLACE TABLE jobs AS SELECT i AS id FROM range(2501) r(i)")
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    ed._commit([sources[0]], [], source_index=0)
+    wait_for(lambda: ed.worker is None)
+    model = ed.preview.model()
+    assert model.rowCount() == 2501 and not model.result.truncated
+    ed.sql.setPlainText("SELECT id FROM jobs ORDER BY id DESC")
+    ed.run_button.click()
+    wait_for(lambda: ed.worker is None)
+    assert model.rowCount() == 2501 and model.index(2500, 0).data() == "0"
+    ed._commit(ed.sources, [dict(kind="sort", name="ordered", input="jobs", sort=[["id", "asc"]])])
+    wait_for(lambda: ed.worker is None)
+    assert model.rowCount() == 2501 and model.index(2500, 0).data() == "2500"
+    ed.preview.scrollToBottom()
+    QTest.qWait(30)
+    assert ed.preview.visualRect(model.index(2500, 0)).intersects(ed.preview.viewport().rect())
+    assert tr("plan.show_rows").format(rows=2501, cols=1) in ed.status.text()
+    dialog.reject()
+
+
+def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    QTest.qWait(100)
+    ed.sql.setPlainText("SELECT 42")
+    handle = ed.split.handle(1)
+    assert handle.width() == ed.preview.width() == ed.sql.width()
+    image = handle.grab().toImage()
+    y = round(handle.rect().center().y() * image.devicePixelRatio())
+    line = image.pixelColor(image.width() // 2, y)
+    assert line != image.pixelColor(image.width() // 2, 0)
+    assert image.pixelColor(0, y) == line == image.pixelColor(image.width() - 1, y)
+
+    def drag(dy):
+        center = handle.rect().center()
+        QTest.mousePress(handle, Qt.LeftButton, pos=center)
+        QTest.mouseMove(handle, center + QPoint(0, dy), delay=20)
+        QTest.mouseRelease(handle, Qt.LeftButton, pos=center)
+        application.processEvents()
+
+    height = ed.sql.height()
+    before = ed.preview.height()
+    drag(-ed.split.height())
+    assert ed.sql.height() == 0 and not ed.sql.isEnabled()
+    assert ed.preview.height() >= before + height
+    assert ed.actions.isVisible() and ed.run_button.isVisible()
+    drag(height)
+    assert ed.sql.height() > 0 and ed.sql.isEnabled() and ed.sql.toPlainText() == "SELECT 42"
+    dialog.reject()
+
+
 def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_path):
     target = tmp_path / "stats.duckdb"
     page = window.page(PageId.TASKS)
@@ -122,6 +283,10 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     dialog.show()
     ed = dialog.data_editor
     dialog.name_edit.setText("Scheduled summaries")
+    preview = ed.preview
+    assert preview.isVisible() and preview.model().result is None
+    assert ed.sql.isVisible() and not ed.sql.isReadOnly()
+    assert not ed.actions.isEnabled()
     for source in sources[:2]:
         def choose():
             picker = application.activeModalWidget()
@@ -132,16 +297,20 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
             picker.submit_button.click()
         QTimer.singleShot(40, choose)
         ed.source()
+        wait_for(lambda: ed.worker is None)
+        assert ed.preview is preview and ed.actions.isEnabled(), ed.status.text()
+        assert ed.preview.model().result.columns == ed.schemas[source.alias]
+        assert sources[0].alias in ed.sql.toPlainText()
     assert ed.sources == list(sources[:2])
-    ed.run_preview()
-    wait_for(lambda: ed.worker is None)
-    assert ed.preview is not None, ed.status.text()
     for spec in (JOIN, PIVOT):
         def fill():
             step = application.activeModalWidget()
             assert isinstance(step, StepDialog)
             step.name_edit.setText(spec["name"])
             if spec == JOIN:
+                assert step.right.currentData() == "people"
+                step.right.setCurrentText("jobs")
+                step.right.setCurrentText("people")
                 step.fields["columns"].rows[0].field.setText("username")
             else:
                 step.fields["groups"].rows[0].field.setText("username")
@@ -151,7 +320,8 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         QTimer.singleShot(40, fill)
         ed.configure(spec["kind"])
         wait_for(lambda: ed.worker is None)
-        assert ed.preview is not None, ed.status.text()
+        assert ed.preview.model().result is not None, ed.status.text()
+        assert spec["name"] in ed.sql.toPlainText()
     assert sorted(ed.preview.model().result.rows) == [("kim", 18, 10), ("lee", 22, None)]
     if output := os.getenv("CDW_CAPTURE_DIR"):
         dialog.resize(1100, 720)
@@ -254,6 +424,23 @@ def test_pivot_totals_use_original_rows_and_can_be_unpivoted(tmp_path, sources):
     unpivot = dict(kind="unpivot", name="tall", input="summary", columns=["PEND", "RUN"], key="state", value="average")
     result = service.preview_plan(replace(plan, steps=(*plan.steps, unpivot)))[0]
     assert result.columns[-2:] == ("state", "average")
+
+
+def test_edited_dynamic_pivot_is_a_valid_input_to_next_button(tmp_path, sources):
+    service = TaskService(build_config(tmp_path))
+    inputs = sources[:2]
+    sql = service.plan_sql(inputs, (JOIN, PIVOT)) + " WHERE username = 'lee';"
+    original = TaskPlan(inputs, sql=sql, manual=True)
+    expected = service.preview_plan(original)[0]
+    assert expected.rows == (("lee", 22, None),)
+    base = dict(kind="sql", name="current", sql=sql, input="jobs")
+    step = dict(kind="select", name="picked", input="current", columns=["PEND"])
+    plan = TaskPlan(inputs, (base, step))
+    assert service.preview_plan(plan)[0].rows == ((22,),)
+    assert service.preview_plan(replace(original, sql=service.plan_sql(inputs, plan.steps)))[0].rows == ((22,),)
+    for bad in ("DELETE FROM jobs", "SELECT 1; SELECT 2", "SELECT '한글'; DROP TABLE jobs"):
+        with pytest.raises(CdwError):
+            service.preview_plan(replace(plan, steps=(dict(base, sql=bad),)))
 
 
 def test_two_distinct_files_mapped_merge_steps_and_failure_before_write(tmp_path, sources):

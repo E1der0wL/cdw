@@ -128,6 +128,10 @@ class StepDialog(ResultActionDialog):
             field = CdwLineEdit(str(saved or ""), theme=self.theme)
         self.fields[key] = field
         self.form.addRow(label, field)
+        # Newly inserted rows otherwise remain hidden until Qt's next event.
+        # _submit uses row visibility to omit only intentionally hidden options.
+        if self.isVisible():
+            field.show()
         return field
 
     def _rebuild(self):

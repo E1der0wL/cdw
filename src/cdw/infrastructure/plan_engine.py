@@ -13,7 +13,7 @@ from cdw.infrastructure.duckdb_queries import fetch_result
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.parsers import OutputParser
-from cdw.infrastructure.plan_sql import repeated_join_keys, step_sql
+from cdw.infrastructure.plan_sql import query_body, repeated_join_keys, requires_materialization, step_sql
 from cdw.infrastructure.runner import SubprocessRunner
 from cdw.infrastructure.unique_keys import write_archive_rows
 
@@ -58,6 +58,18 @@ def computing(cancel, database=None):
         db.close()
 
 
+def validate_query(db, sql):
+    """Validate one query and report whether a dynamic pivot needs a table."""
+    statements = db.extract_statements(sql)
+    if not statements or statements[-1].type.name != "SELECT":
+        raise CdwError(ErrorCode.INVALID_QUERY)
+    # DuckDB expands a single dynamic PIVOT into internal enum creation and
+    # SELECT. query_body already rejects statement separators in the input.
+    if any(s.type.name != "CREATE" or s.query for s in statements[:-1]):
+        raise CdwError(ErrorCode.INVALID_QUERY)
+    return len(statements) > 1
+
+
 class PlanEngine:
     def __init__(self, get_preset, config):
         self.get_preset = get_preset
@@ -65,11 +77,12 @@ class PlanEngine:
         self.runner = SubprocessRunner()
         self.parser = OutputParser()
 
-    def capture(self, sources, cancel):
-        frames = {}
+    def capture(self, sources, cancel, *, frames=None):
+        if frames is None:
+            frames = {}
         for source in sources:
             check(cancel)
-            key = source.preset_id or (source.path, source.schema, source.table)
+            key = source.key
             if key in frames:
                 continue
             if source.preset_id:
@@ -82,7 +95,7 @@ class PlanEngine:
             else:
                 with private_files() as files:
                     frames[key] = files.read_arrow(source.path, source.schema, source.table)
-        return {s.alias: frames[s.preset_id or (s.path, s.schema, s.table)] for s in sources}
+        return {s.alias: frames[s.key] for s in sources}
 
     @staticmethod
     def _steps(db, plan, schemas, cancel, source_index, warnings):
@@ -94,10 +107,11 @@ class PlanEngine:
             last = step["name"]
             name = col(last)
             sql = step_sql(step)
+            dynamic_pivot = step["kind"] == "sql" and validate_query(db, sql)
             if (warnings is not None and step["kind"] == "join" and step["mode"] not in ("SEMI", "ANTI")
                     and repeated_join_keys(db, step)):
                 warnings.append(last)
-            if step["kind"] in ("merge", "dedup") and step.get("keys") and step.get("match") == "any":
+            if requires_materialization(step):
                 # The any-key rule can release keys on update. Use the archive conflict resolver.
                 source = col("_cdw_" + uuid4().hex)
                 db.execute(f"CREATE TEMP TABLE {source} AS {sql}")
@@ -107,8 +121,8 @@ class PlanEngine:
                 write_archive_rows(db, policy, name, columns, source, append=False)
                 generated = False
             else:
-                storage = "TABLE" if step["kind"] == "pivot" else "VIEW"
-                db.execute(f"CREATE TEMP {storage} {name} AS {sql}")
+                storage = "TABLE" if step["kind"] == "pivot" or dynamic_pivot else "VIEW"
+                db.execute(f"CREATE TEMP {storage} {name} AS {sql}\n")
             schemas[last] = tuple(c[0] for c in db.execute(f"SELECT * FROM {name} LIMIT 0").description)
             statements.append(f"{name} AS (\n  {sql}\n)")
         query = f"SELECT * FROM {col(last)}"
@@ -124,16 +138,13 @@ class PlanEngine:
                 db.register(alias, table)
                 schemas[alias] = tuple(table.column_names)
             if plan.manual:
-                statements = db.extract_statements(plan.sql)
-                if len(statements) != 1 or statements[0].type.name != "SELECT":
-                    raise CdwError(ErrorCode.INVALID_QUERY)
-                query, generated = plan.sql, ""
+                query, generated = query_body(plan.sql), ""
+                validate_query(db, query)
             else:
                 query, generated = self._steps(db, plan, schemas, cancel, source_index, warnings if preview else None)
             check(cancel)
             if preview:
-                limit = self.config.query_policy.preview_rows
-                result = fetch_result(db.sql(query).limit(limit + 1), started, cancel, limit)
+                result = fetch_result(db.execute(query), started, cancel)
                 return result, schemas, generated, tuple(warnings)
             if database:
                 # Only the final table is persistent. All step intermediates are temporary.

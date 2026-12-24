@@ -5,7 +5,6 @@ import re
 from cdw.i18n import tr
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QKeySequence, QShortcut
-from qtpy.QtWidgets import QSizePolicy
 
 from cdw.domain.contracts import CdwError, StorageMode
 from cdw.ui.controller import Operation
@@ -13,26 +12,9 @@ from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant
-from cdw.ui.widgets import CdwButton, CdwComboBox, CdwMessageBox, CdwSqlEditor, CdwSection, CdwSectionGroup, CdwSectionSplitter
+from cdw.ui.widgets import CdwButton, CdwComboBox, CdwMessageBox, CdwQueryEditor, CdwSection, CdwSectionGroup, CdwSectionSplitter
 
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
-
-
-class _QueryEditor(CdwSqlEditor):
-    """Let the results take the editor's full height while the section header stays visible."""
-
-    def __init__(self):
-        super().__init__()
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
-
-    def apply_style(self, style):
-        super().apply_style(style)
-        self.setMinimumHeight(0)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # A zero-height text field must not accept invisible edits or Tab focus.
-        self.setEnabled(event.size().height() > 0)
 
 
 class SqlPage(BasePage):
@@ -124,7 +106,7 @@ class SqlPage(BasePage):
         query_split.setObjectName("query_split")
         editor_panel = CdwSection(SqlPage.TEXT["editor_section"])
         editor_layout = editor_panel.content
-        self.sql_editor = _QueryEditor()
+        self.sql_editor = CdwQueryEditor()
         self.sql_editor.setObjectName("sql_editor")
         self.sql_editor.setPlaceholderText(SqlPage.TEXT["sql_hint"])
         editor_layout.addWidget(self.sql_editor, 1)

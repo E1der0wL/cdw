@@ -20,6 +20,11 @@ class PlanSource:
     schema: str = ""
     table: str = ""
 
+    @property
+    def key(self) -> str | tuple[str, str, str]:
+        """Aliases of the same physical input share a capture."""
+        return self.preset_id or (self.path, self.schema, self.table)
+
     def __post_init__(self):
         _name(self.alias)
         if self.preset_id:
@@ -66,6 +71,8 @@ class TaskPlan:
         for step in self.steps:
             if not isinstance(step, dict) or not step.get("kind"):
                 raise ValueError(tr("plan.invalid"))
+            if step["kind"] == "sql" and (not isinstance(step.get("sql"), str) or not step["sql"].strip()):
+                raise ValueError(tr("plan.invalid"))
             name = _name(step.get("name"))
             if name in names:
                 raise ValueError(tr("plan.duplicate"))
@@ -86,6 +93,9 @@ class TaskPlan:
         for step in reversed(self.steps):
             if step["name"] not in required:
                 raise ValueError(tr("plan.disconnected"))
+            if step["kind"] == "sql":
+                # As for a direct query, DuckDB resolves the SQL input references.
+                return
             required.add(step["input"])
             if "right" in step:
                 required.add(step["right"])
