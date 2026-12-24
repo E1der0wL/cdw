@@ -28,10 +28,9 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTe
 QComboBox {{ padding-right: {field_button_width}px; }}
 QComboBox:enabled:hover, QComboBox:enabled:on {{ border-color: {accent}; }}
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
-QPlainTextEdit:disabled, QTextEdit:disabled, QTableView:disabled, QTreeWidget:disabled {{
+QPlainTextEdit:disabled, QTextEdit:disabled {{
     color: {disabled_text}; background: {disabled_bg}; border-color: {disabled_border};
     selection-background-color: {disabled_border}; selection-color: {disabled_text}; }}
-QTableView:disabled, QTreeWidget:disabled {{ alternate-background-color: {disabled_bg}; }}
 QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: top right;
     width: {field_button_width}px; background: transparent; border: none;
     border-radius: {underline_radius}px; }}
@@ -100,7 +99,8 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QToolTip, QToolTip[cdwSurface="popup"] {{ background: {tooltip_bg}; color: {tooltip_text}; border: none; border-radius: {popup_radius}px; padding: {padding_y}px; }}
 QMenu {{ background: {surface}; color: {text}; border: none; border-radius: {popup_radius}px; }}
 QMenu::item:selected {{ background: {selection}; color: {selection_text}; }}
-QMenu::item:disabled, QTreeWidget::item:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
+QMenu::item:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
+QTreeWidget::item:disabled {{ color: {disabled_text}; }}
 """
 
 

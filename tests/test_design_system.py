@@ -32,6 +32,7 @@ from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.rules_dialog import RulesDialog
+from cdw.ui.task_dialog import TaskDialog
 from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwLabel, CdwLineEdit, CdwListTable, CdwSection, CdwTitleArea, CdwVBoxLayout
 
@@ -89,6 +90,33 @@ def capture(app, widget, name):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         assert widget.grab().save(str(path / f"{name}.png"))
+
+
+def test_data_views_keep_their_background_when_disabled(application, window):
+    window.show_page(PageId.SQL)
+    wait_idle(application, window)
+    wait_motion(application, window)
+    tree = window.page(PageId.SQL).schema_tree
+    dialog = TaskDialog(window.service.tasks, parent=window)
+    dialog.show()
+    editor = dialog.data_editor
+    try:
+        for mode in ThemeMode:
+            window.theme.set_preferences(AppearanceSettings(mode=mode))
+            for view in (tree, editor.step_table, editor.preview):
+                view.setEnabled(True)
+                application.processEvents()
+                viewport = view.viewport()
+                image = viewport.grab().toImage()
+                center = image.rect().center()
+                background = image.pixelColor(center)
+                view.setEnabled(False)
+                application.processEvents()
+                assert viewport.grab().toImage().pixelColor(center) == background
+                assert viewport.palette().color(QPalette.AlternateBase).name() == window.theme.current.colors["subtle"]
+    finally:
+        tree.setEnabled(True)
+        dialog.reject()
 
 
 def test_mapping_fields_follow_disabled_colors_and_restore_on_selection(application, window):
