@@ -179,6 +179,8 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     key = sched.saved_schedule.definition.workflow_id
     assert service.schedules.get_workflow(key).preset_id is None
     service.tasks.save_task(replace(task, plan=replace(task.plan, destination=Destination(str(target), "summary", WriteMode.APPEND))))
+    assert not service.schedules.server_status()["running"]
+    service.schedules.start_server()
     run = service.schedules.run_workflow(key)
     wait_for(lambda: service.schedules.get_run(run).finished_at)
     record = service.schedules.get_run(run)

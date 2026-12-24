@@ -23,7 +23,7 @@ def run_gui(data_directory: Path | None = None) -> int:
     launch_environment = dict(os.environ)
     os.environ["QT_API"] = QT_BINDING
     from qtpy.QtWidgets import QApplication
-    from cdw.server.client import RemoteApplicationService
+    from cdw.desktop import DesktopService
     from cdw.ui.command_editor import EnvironmentEditor
     from cdw.ui.main_window import MainWindow
     from cdw.ui.widgets import CdwMessageBox
@@ -35,10 +35,13 @@ def run_gui(data_directory: Path | None = None) -> int:
     application.setOrganizationName(ORGANIZATION_NAME)
     config = build_config(data_directory)
     try:
-        service = RemoteApplicationService(config)
-        window = MainWindow(service)
-        window.show()
-        exit_code = application.exec()
+        service = DesktopService(config)
+        try:
+            window = MainWindow(service)
+            window.show()
+            exit_code = application.exec()
+        finally:
+            service.close()
         # Release cycles containing Qt widgets and pixmaps while Qt is still alive.
         del window
         gc.collect()

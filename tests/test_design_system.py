@@ -16,7 +16,7 @@ from qtpy.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QTableWidg
 
 from helpers import make_preset, stop_server
 from cdw.application.service import ApplicationService
-from cdw.server.client import RemoteApplicationService
+from cdw.desktop import DesktopService
 from cdw.config import build_config
 from cdw.domain.appearance import AppearanceSettings, ColorOverrides, ThemeMode
 from cdw.domain.contracts import CdwError
@@ -62,7 +62,7 @@ def window(application, tmp_path):
     config = build_config(tmp_path)
     window = None
     try:
-        window = MainWindow(RemoteApplicationService(config))
+        window = MainWindow(DesktopService(config))
         window.show()
         wait_idle(application, window)
         yield window
@@ -169,7 +169,7 @@ def test_settings_change_existing_and_new_widgets_and_survive_restart(applicatio
     capture(application, window, "settings-dark-violet-125")
     saved_config = window.service.config
     window.close()
-    reopened = MainWindow(RemoteApplicationService(saved_config))
+    reopened = MainWindow(DesktopService(saved_config))
     try:
         wait_idle(application, reopened)
         assert reopened.theme.preferences == expected
@@ -290,7 +290,7 @@ def test_custom_colors_apply_globally_and_survive_mode_switch_and_restart(applic
     saved = window.theme.preferences
     config = window.service.config
     window.close()
-    reopened = MainWindow(RemoteApplicationService(config))
+    reopened = MainWindow(DesktopService(config))
     try:
         wait_idle(application, reopened)
         assert reopened.theme.preferences == saved

@@ -1,0 +1,95 @@
+"""Ad hoc collection and task inputs shared by interactive workspaces."""
+
+from datetime import datetime, timezone
+from dataclasses import replace
+from uuid import uuid4
+import threading
+
+from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.domain.plans import PlanSource, TaskPlan
+from cdw.domain.tasks import TaskInputContext, TaskInputFormat
+from cdw.domain.workspace import ExportFormat
+from cdw.i18n import tr
+
+
+class Reservations:
+    def __init__(self):
+        self._mutex = threading.Lock()
+        self._resources = set()
+
+    @staticmethod
+    def table(preset):
+        return ("table", preset.storage.key, preset.table_name)
+
+    def acquire(self, *keys):
+        with self._mutex:
+            if self._resources.intersection(keys):
+                return False
+            self._resources.update(keys)
+            return True
+
+    def release(self, *keys):
+        with self._mutex:
+            self._resources.difference_update(keys)
+
+
+class InteractiveTasks:
+    def __init__(self, service, tasks, reservations):
+        self.service = service
+        self.tasks = tasks
+        self.reservations = reservations
+
+    def collect(self, preset_id, cancel=None, progress=None):
+        preset = self.service.get_preset(preset_id)
+        key = self.reservations.table(preset)
+        if not self.reservations.acquire(key):
+            raise CdwError(ErrorCode.INTERNAL, tr("server.table_busy"))
+        try:
+            return self.service.collect_definition(preset, cancel, progress)
+        finally:
+            self.reservations.release(key)
+
+    def run_source_task(self, task_id, preset_id=None, path=None, table=None, *, cancel=None, progress=None):
+        cancel = cancel or threading.Event()
+        task = self.tasks.get_task(task_id)
+        if task.plan or not task.requires_input or bool(preset_id) == bool(path):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
+        if path:
+            if not isinstance(table, (list, tuple)) or len(table) != 2:
+                raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
+            if task.input_format is TaskInputFormat.DUCKDB:
+                source = PlanSource("source_data", path=str(path), schema=table[0], table=table[1])
+                return self.tasks.run_plan(replace(task, plan=TaskPlan((source,))), cancel, progress)
+            data = self.service.read_database(path, *table, cancel)
+            context = TaskInputContext(str(uuid4()), table[1], datetime.now(timezone.utc).isoformat())
+            return self.tasks.run_definition(task, data, cancel, context=context)
+        preset = self.service.get_preset(preset_id)
+        key = self.reservations.table(preset)
+        if not self.reservations.acquire(key):
+            raise CdwError(ErrorCode.INTERNAL, tr("server.table_busy"))
+        try:
+            collection = self.service.collect_definition(preset, cancel, progress)
+            snapshot = self.service.collection_snapshot(preset, cancel)
+        finally:
+            self.reservations.release(key)
+        try:
+            if progress:
+                progress(None)
+            context = TaskInputContext(collection.run_id, preset.table_name, collection.finished_at)
+            if task.input_format is TaskInputFormat.DUCKDB:
+                return self.tasks.run_database(task, lambda path: self.service.export_result(
+                    snapshot.id, path, ExportFormat.DUCKDB), cancel, context=context)
+            return self.tasks.run_definition(task, snapshot.result, cancel, context=context)
+        finally:
+            self.service.release_result(snapshot.id)
+
+    def run_result_task(self, task_id, snapshot_id, indices, cancel=None):
+        cancel = cancel or threading.Event()
+        task = self.tasks.get_task(task_id)
+        if getattr(task, "plan", None):
+            raise CdwError(ErrorCode.INVALID_PRESET, task.name)
+        if getattr(task, "input_format", None) is TaskInputFormat.DUCKDB:
+            return self.tasks.run_database(task, lambda path: self.service.export_result(
+                snapshot_id, path, ExportFormat.DUCKDB, row_indices=indices), cancel)
+        data = self.service.result_snapshot(snapshot_id, indices) if task.requires_input else None
+        return self.tasks.run_definition(task, data, cancel)

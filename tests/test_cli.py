@@ -9,6 +9,7 @@ import pytest
 from cdw.config import build_config
 from cdw.domain.serialization import preset_to_dict
 from helpers import make_preset, stop_server
+from cdw.server.client import WorkspaceClient
 
 
 def invoke(directory, *arguments):
@@ -21,6 +22,7 @@ def invoke(directory, *arguments):
 @pytest.fixture
 def workspace(tmp_path):
     yield tmp_path
+    WorkspaceClient(build_config(tmp_path)).stop()
     stop_server(build_config(tmp_path))
 
 
@@ -70,7 +72,12 @@ def test_cli_server_lifecycle_and_memory_lifetime(workspace):
     assert stopped.returncode == 0, stopped.stderr
     assert json.loads(stopped.stdout)["running"] is False
     assert json.loads(invoke(workspace, "server", "stop").stdout)["running"] is False
-    # A regular command starts a fresh server; definitions survive, memory data does not.
+    # Scheduler and CLI workspace have separate lifetimes.
+    query = invoke(workspace, "query", preset.id, "--sql", "SELECT count(*) FROM source.host_inventory")
+    assert json.loads(query.stdout)["rows"] == [[5]]
+    assert not json.loads(invoke(workspace, "server", "status").stdout)["running"]
+    assert json.loads(invoke(workspace, "workspace", "status").stdout)["running"]
+    assert not json.loads(invoke(workspace, "workspace", "stop").stdout)["running"]
     presets = invoke(workspace, "presets")
     assert json.loads(presets.stdout)[0]["id"] == preset.id
     query = invoke(workspace, "query", preset.id, "--sql", "SELECT * FROM source.host_inventory")

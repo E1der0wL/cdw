@@ -66,6 +66,8 @@ class MetadataDatabase:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
+            # A desktop and a scheduler can open an empty or old profile together.
+            connection.execute("BEGIN IMMEDIATE")
             version = connection.execute(self.VERSION_SQL).fetchone()[0]
             if version == self.SCHEMA_VERSION:
                 connection.execute(self.RUN_INDEX_SQL)
@@ -73,7 +75,11 @@ class MetadataDatabase:
                 return
             if version not in (0, 2) or (version == 0 and connection.execute(self.HAS_SCHEMA_SQL).fetchone()[0]):
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr('infrastructure.metadata_database.metadatadatabase.init'))
-            connection.executescript("BEGIN IMMEDIATE;\n" + self.SCHEMA_SQL + self.CREATE_TABLE_SQL + ";\n" + self.SCHEDULE_SCHEMA_SQL)
+            # executescript would implicitly commit the lock before migration.
+            for script in (self.SCHEMA_SQL, self.CREATE_TABLE_SQL, self.SCHEDULE_SCHEMA_SQL):
+                for statement in script.split(";"):
+                    if statement.strip():
+                        connection.execute(statement)
             connection.execute(self.RUN_INDEX_SQL)
             if version == 2:
                 self._migrate_definitions(connection, dict(os.environ))

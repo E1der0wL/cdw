@@ -15,7 +15,8 @@ from cdw.infrastructure.database_worker import DatabaseWorker
 from cdw.infrastructure.schedule_repository import ScheduleRepository
 from cdw.i18n import tr
 from cdw.server.jobs import JobQueue, utc_now
-from cdw.server.operations import ClientOperations, Reservations, WorkflowRunner
+from cdw.application.interactive import Reservations
+from cdw.server.operations import ClientOperations, WorkflowRunner
 from cdw.server.sessions import SessionResults
 
 
@@ -29,25 +30,31 @@ class Runtime:
     CLOSED_SESSION_SECONDS = 60
     UNCLAIMED_RESULT_SECONDS = 600
 
-    def __init__(self, config):
+    def __init__(self, config, *, scheduler=False):
         self.config = config
         self.started_at = utc_now()
         self._stopping = threading.Event()
         self.service = ApplicationService(config, store=DatabaseWorker())
         self._results = SessionResults(lambda key: self.service.release_result(key))
         self.tasks = TaskService(config, database=self.service.database, metadata=self.service.metadata)
-        self.schedules = SchedulingService(repository=ScheduleRepository(self.service.database),
-                                           get_preset=self.service.get_preset, get_task=self.tasks.get_task)
+        self.schedules = None
         self._queue = JobQueue(self._results, self.service.interrupt_query, workers=self.JOB_WORKERS,
                                limit=self.MAX_PENDING_JOBS, retained=self.RETAINED_JOBS)
         reservations = Reservations()
-        self._operations = ClientOperations(self.service, self.tasks, self._queue, reservations)
-        self._workflows = WorkflowRunner(self.service, self.tasks, self.schedules, self._queue, reservations, self._results)
+        self._operations = None
+        self._scheduler = None
         self.service.recover()
-        self.schedules.recover_interrupted()
-        self._scheduler = threading.Thread(target=self._tick, name="cdw-scheduler", daemon=True)
+        if scheduler:
+            self.schedules = SchedulingService(repository=ScheduleRepository(self.service.database),
+                                               get_preset=self.service.get_preset, get_task=self.tasks.get_task)
+            self._workflows = WorkflowRunner(self.service, self.tasks, self.schedules, self._queue,
+                                             reservations, self._results)
+            self.schedules.recover_interrupted()
+            self._scheduler = threading.Thread(target=self._tick, name="cdw-scheduler", daemon=True)
+            self._scheduler.start()
+        else:
+            self._operations = ClientOperations(self.service, self.tasks, self._queue, reservations)
         self._maintenance = threading.Thread(target=self._maintain, name="cdw-maintenance", daemon=True)
-        self._scheduler.start()
         self._maintenance.start()
 
     def status(self):
@@ -56,6 +63,10 @@ class Runtime:
                 "active_runs": len(self._queue.active_sessions())}
 
     def dispatch(self, method, arguments, keywords, session):
+        if method == "status":
+            return self.status()
+        if self._scheduler is not None:
+            return self._dispatch_schedule(method, arguments, keywords)
         if method == "close_session":
             return self.close_session(session)
         self._results.touch(session)
@@ -63,8 +74,6 @@ class Runtime:
             return None
         if method == "clear_preview":
             return self.tasks.clear_preview(session)
-        if method == "status":
-            return self.status()
         if method == "job":
             return self._queue.view(arguments[0], session)
         if method == "forget_job":
@@ -75,6 +84,11 @@ class Runtime:
             raise CdwError(ErrorCode.INTERNAL, tr("server.stopping"))
         if method == "submit":
             return self._operations.submit(arguments[0], arguments[1], arguments[2], session)
+        return self._dispatch_service(method, arguments, keywords, session)
+
+    def _dispatch_schedule(self, method, arguments, keywords):
+        if self._stopping.is_set():
+            raise CdwError(ErrorCode.INTERNAL, tr("server.stopping"))
         if method == "schedule_dashboard":
             return self.status(), self.schedules.dashboard(arguments[0])
         if method == "run_workflow":
@@ -85,7 +99,10 @@ class Runtime:
                 self.schedules.finish_run(request.id, WorkflowRunState.COLLECTION_FAILED, details=str(error))
                 raise
             return request.id
-        return self._dispatch_service(method, arguments, keywords, session)
+        prefix, _, name = method.partition(".")
+        if prefix == "schedules" and name in RemoteApi.SCHEDULE_METHODS:
+            return getattr(self.schedules, name)(*arguments, **keywords)
+        raise CdwError(ErrorCode.NOT_FOUND, method)
 
     def _dispatch_service(self, method, arguments, keywords, session):
         prefix, _, name = method.partition(".")
@@ -95,7 +112,6 @@ class Runtime:
         for namespace, allowed, service in (
             ("service", RemoteApi.SERVICE_METHODS, self.service),
             ("tasks", RemoteApi.TASK_METHODS, self.tasks),
-            ("schedules", RemoteApi.SCHEDULE_METHODS, self.schedules),
         ):
             if prefix == namespace and name in allowed:
                 return getattr(service, name)(*arguments, **keywords)
@@ -145,7 +161,8 @@ class Runtime:
 
     def close(self):
         self.request_stop()
-        self._scheduler.join()
+        if self._scheduler is not None:
+            self._scheduler.join()
         self._maintenance.join()
         self._queue.close()
         self.service.close()

@@ -1,4 +1,4 @@
-"""GUI-thread execution state; closing this client never stops server jobs."""
+"""GUI-thread execution state for the desktop's own worker."""
 from __future__ import annotations
 
 from cdw.i18n import tr

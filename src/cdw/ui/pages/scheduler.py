@@ -54,9 +54,6 @@ class SchedulerPage(BasePage):
         self.server_details.setWordWrap(True)
         server.content.addWidget(self.server_state)
         server.content.addWidget(self.server_details)
-        help_label = CdwLabel(tr("schedule.ui.server_help"), role=TextRole.MUTED, theme=self.theme)
-        help_label.setWordWrap(True)
-        server.content.addWidget(help_label)
         sections.add_section(server)
 
         schedules = CdwSection(tr("schedule.ui.schedules"), theme=self.theme)
@@ -116,9 +113,10 @@ class SchedulerPage(BasePage):
         self.start_button.setEnabled(available and not self._online)
         self.stop_button.setEnabled(available and self._online)
         self.refresh_button.setEnabled(available)
-        self.new_button.setEnabled(available and self._online)
-        for button in (self.edit_button, self.pause_button, self.run_button, self.delete_button):
-            button.setEnabled(available and self._online and entry is not None)
+        self.new_button.setEnabled(available)
+        self.run_button.setEnabled(available and self._online and entry is not None)
+        for button in (self.edit_button, self.pause_button, self.delete_button):
+            button.setEnabled(available and entry is not None)
         self.pause_button.setText(tr("schedule.ui.pause") if entry is None or entry.definition.enabled else tr("schedule.ui.resume"))
 
     def _failure(self, exc):
@@ -150,7 +148,7 @@ class SchedulerPage(BasePage):
             self.server_details.setText(tr("schedule.ui.server_details").format(
                 pid=status.get("pid") or SchedulePresentation.EMPTY, active=status.get("active_runs", 0),
                 directory=status.get("data_directory", SchedulePresentation.EMPTY)))
-            if not self._online:
+            if data is None:
                 return
             self._tables.render(*data)
             count = len(self._tables.entries)
@@ -192,8 +190,6 @@ class SchedulerPage(BasePage):
             self._failure(error)
 
     def _edit(self, entry=None):
-        if not self._online:
-            return
         self._timer.stop()
         try:
             dialog = ScheduleDialog(self.service, self.application_service, self.task_service, entry, self, theme=self.theme)

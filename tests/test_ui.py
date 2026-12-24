@@ -23,7 +23,7 @@ from cdw.domain.contracts import (
     Progress, RunState, StorageMode,
 )
 from cdw.i18n import tr
-from cdw.server.client import RemoteApplicationService
+from cdw.desktop import DesktopService
 from cdw.ui.command_editor import EnvironmentEditor
 from cdw.ui.controller import Operation
 from cdw.ui.main_window import MainWindow
@@ -55,8 +55,8 @@ def wait_idle(application, window):
 
 
 @pytest.fixture
-def remote_service(tmp_path):
-    service = RemoteApplicationService(build_config(tmp_path))
+def desktop_service(tmp_path):
+    service = DesktopService(build_config(tmp_path))
     try:
         yield service
     finally:
@@ -174,7 +174,7 @@ def test_shell_preset_edit_preserves_exact_argv_as_direct_command(application, t
         service.close()
 
 
-def test_launch_environment_isolated_and_ordered_for_remote_preview(application, remote_service, monkeypatch):
+def test_launch_environment_isolated_and_ordered_for_remote_preview(application, desktop_service, monkeypatch):
     launch = {"Z_SITE": "first", "LSF_ENVDIR": "launch", "A_SITE": "last"}
     if "SystemRoot" in os.environ:
         launch["SystemRoot"] = os.environ["SystemRoot"]
@@ -182,9 +182,9 @@ def test_launch_environment_isolated_and_ordered_for_remote_preview(application,
     EnvironmentEditor.set_launch_environment(application, launch)
     monkeypatch.setenv("LSF_ENVDIR", "modified")
     monkeypatch.setenv("CDW_ONLY", "gui")
-    original = remote_service.save_preset(replace(make_preset(remote_service.config, memory=True),
+    original = desktop_service.save_preset(replace(make_preset(desktop_service.config, memory=True),
                                                    environment={"ONLY_SAVED": "saved"}))
-    dialog = PresetDialog(remote_service, original)
+    dialog = PresetDialog(desktop_service, original)
     try:
         editor = dialog.environment_editor
         assert editor.environment() == {"ONLY_SAVED": "saved"}
@@ -195,8 +195,8 @@ def test_launch_environment_isolated_and_ordered_for_remote_preview(application,
             f'''"{sys.executable}" -c "import os; print(os.environ['LSF_ENVDIR'], 'CDW_ONLY' in os.environ)"''')
         dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(OutputFormat.TEXT))
         candidate = dialog._candidate(preview=True)
-        assert remote_service.preview(candidate).stdout.strip() == "launch False"
-        assert dict(remote_service.get_preset(original.id).environment) == {"ONLY_SAVED": "saved"}
+        assert desktop_service.preview(candidate).stdout.strip() == "launch False"
+        assert dict(desktop_service.get_preset(original.id).environment) == {"ONLY_SAVED": "saved"}
         editor.table.removeRow(0)
         editor.add_variable()
         row = editor.table.rowCount() - 1
@@ -204,8 +204,8 @@ def test_launch_environment_isolated_and_ordered_for_remote_preview(application,
         editor.table.item(row, 1).setText("value")
         expected = {name: value for name, value in launch.items() if name != "A_SITE"}
         expected["CUSTOM"] = "value"
-        remote_service.save_preset(dialog._candidate())
-        assert list(remote_service.get_preset(original.id).environment.items()) == list(expected.items())
+        desktop_service.save_preset(dialog._candidate())
+        assert list(desktop_service.get_preset(original.id).environment.items()) == list(expected.items())
     finally:
         dialog.close()
 
@@ -333,8 +333,8 @@ def test_rules_json_editor_validates_and_saves_a_copy(application, tmp_path, mon
         service.close()
 
 
-def test_json_unit_rules_preview_and_collect_over_server(application, remote_service):
-    dialog = PresetDialog(remote_service)
+def test_json_unit_rules_preview_and_collect_locally(application, desktop_service):
+    dialog = PresetDialog(desktop_service)
     path = str(Path(__file__).resolve().parents[1] / "docs" / "units.example.json")
     dialog.name_edit.setText("unit rules")
     dialog.command_edit.setText(f'''"{sys.executable}" -c "print('size\\n1m\\n10 MB\\n-\\nN/A\\nunknown' + '\\n2kb'*7)"''')
@@ -387,12 +387,12 @@ def test_json_unit_rules_preview_and_collect_over_server(application, remote_ser
         assert not dialog.preview_table.horizontalHeader().toolTip()
         assert tr("units.unmatched").format(count=1) in dialog.preview_status.text()
         dialog.save_button.click()
-        saved = remote_service.get_preset(dialog.saved_preset.id)
+        saved = desktop_service.get_preset(dialog.saved_preset.id)
         assert saved.parsing.null_on_mismatch and Path(saved.parsing.unit_rules_path) == Path(path)
-        remote_service.collect(saved.id)
-        assert remote_service.query(saved.id, "SELECT * FROM source.command_result").rows == (
+        desktop_service.collect(saved.id)
+        assert desktop_service.query(saved.id, "SELECT * FROM source.command_result").rows == (
             (1000,), (10000,), (0,), (None,), (None,)) + ((2,),) * 7
-        reopened = PresetDialog(remote_service, saved)
+        reopened = PresetDialog(desktop_service, saved)
         assert reopened._candidate() == saved
         reopened.infer_types_combo.setCurrentIndex(1)
         assert reopened._candidate().parsing.unit_rules_path is None
@@ -402,8 +402,8 @@ def test_json_unit_rules_preview_and_collect_over_server(application, remote_ser
         application.processEvents()
 
 
-def test_value_mappings_reparse_preview_and_persist_on_server(application, remote_service, tmp_path):
-    dialog = PresetDialog(remote_service)
+def test_value_mappings_reparse_preview_and_persist_locally(application, desktop_service, tmp_path):
+    dialog = PresetDialog(desktop_service)
     dialog.name_edit.setText("mapped")
     dialog.cwd_edit.setText(str(tmp_path))
     program = "open('calls','a').write('x');print('id,mem,state\\n?,?,?\\n12,5Mbytes,RUN')"
@@ -444,8 +444,8 @@ def test_value_mappings_reparse_preview_and_persist_on_server(application, remot
         assert (tmp_path / "calls").read_text() == "x"
         dialog.save_button.click()
         assert dialog.saved_preset is not None, dialog.feedback.text()
-        saved = remote_service.get_preset(dialog.saved_preset.id)
-        reopened = PresetDialog(remote_service, saved)
+        saved = desktop_service.get_preset(dialog.saved_preset.id)
+        reopened = PresetDialog(desktop_service, saved)
         reopened.show()
 
         def cancel_edit(editor):
@@ -458,15 +458,15 @@ def test_value_mappings_reparse_preview_and_persist_on_server(application, remot
         edit_rules(application, reopened, cancel_edit)
         assert reopened._candidate() == saved
         reopened.close()
-        remote_service.collect(saved.id)
-        assert remote_service.query(saved.id, "SELECT * FROM source.command_result").rows == expected
+        desktop_service.collect(saved.id)
+        assert desktop_service.query(saved.id, "SELECT * FROM source.command_result").rows == expected
     finally:
         dialog.close()
         application.processEvents()
 
 
-def test_click_preview_header_retypes_cached_output_and_persists_by_name(application, remote_service, tmp_path):
-    dialog = PresetDialog(remote_service)
+def test_click_preview_header_retypes_cached_output_and_persists_by_name(application, desktop_service, tmp_path):
+    dialog = PresetDialog(desktop_service)
     dialog.name_edit.setText("manual")
     marker = tmp_path / "invocations.txt"
     dialog.cwd_edit.setText(str(tmp_path))
@@ -517,23 +517,23 @@ def test_click_preview_header_retypes_cached_output_and_persists_by_name(applica
         assert dialog._preview_result.rows[0] == ("001", 60)
         assert marker.read_text() == "x"
         dialog.save_button.click()
-        preset = remote_service.get_preset(dialog.saved_preset.id)
+        preset = desktop_service.get_preset(dialog.saved_preset.id)
         assert preset.parsing.column_types == {"id": "string", "duration": "unit:time"}
         assert preset.parsing.min_match_ratio == .75
-        reopened = PresetDialog(remote_service, preset)
+        reopened = PresetDialog(desktop_service, preset)
         assert reopened._candidate() == preset
         reopened.close()
-        remote_service.collect(preset.id)
-        assert remote_service.query(preset.id, "SELECT * FROM source.command_result").rows == (("001", 60), ("003", 120))
+        desktop_service.collect(preset.id)
+        assert desktop_service.query(preset.id, "SELECT * FROM source.command_result").rows == (("001", 60), ("003", 120))
         assert marker.read_text() == "xx"
     finally:
         dialog.close()
         application.processEvents()
 
 
-def test_data_edit_reports_load_error_then_opens_and_saves(application, remote_service, monkeypatch):
-    preset = remote_service.save_preset(make_preset(remote_service.config, memory=True))
-    window = MainWindow(remote_service)
+def test_data_edit_reports_load_error_then_opens_and_saves(application, desktop_service, monkeypatch):
+    preset = desktop_service.save_preset(make_preset(desktop_service.config, memory=True))
+    window = MainWindow(desktop_service)
     window.show()
     wait_idle(application, window)
     window.show_page(PageId.SQL)
@@ -555,7 +555,7 @@ def test_data_edit_reports_load_error_then_opens_and_saves(application, remote_s
 
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(remote_service, "get_preset", missing)
+            patch.setattr(desktop_service, "get_preset", missing)
             QTest.mouseClick(page.edit_button, Qt.LeftButton)
             assert window.log_dialog.isVisible()
             assert preset.id in window.log_dialog.log_view.toPlainText()
@@ -566,14 +566,14 @@ def test_data_edit_reports_load_error_then_opens_and_saves(application, remote_s
         assert opened == [preset.id]
         assert page.selected_preset_id == preset.id
         assert page.preset_combo.currentText() == "Renamed inventory"
-        assert remote_service.get_preset(preset.id).name == "Renamed inventory"
+        assert desktop_service.get_preset(preset.id).name == "Renamed inventory"
     finally:
         window.close()
         application.processEvents()
 
 
-def test_user_registers_collects_and_queries(application, remote_service, monkeypatch):
-    window = MainWindow(remote_service)
+def test_user_registers_collects_and_queries(application, desktop_service, monkeypatch):
+    window = MainWindow(desktop_service)
     window.show()
     wait_idle(application, window)
     window.show_page(PageId.SQL)
@@ -650,8 +650,8 @@ def test_user_registers_collects_and_queries(application, remote_service, monkey
         application.processEvents()
 
 
-def test_log_bar_opens_live_log_and_preserves_it_when_reopened(application, remote_service):
-    window = MainWindow(remote_service)
+def test_log_bar_opens_live_log_and_preserves_it_when_reopened(application, desktop_service):
+    window = MainWindow(desktop_service)
     window.show()
     wait_idle(application, window)
     bar = window.log_bar
@@ -771,17 +771,17 @@ def test_preview_cancel_ignores_late_success_and_waits_for_worker(application, t
         service.close()
 
 
-def test_literal_unique_column_names_apply_only_to_archive(application, remote_service, monkeypatch, tmp_path):
+def test_literal_unique_column_names_apply_only_to_archive(application, desktop_service, monkeypatch, tmp_path):
     import duckdb
     from cdw.ui.database_dialogs import SaveDatabaseDialog
 
     names = ('host, name', 'role "A" & type')
     data = json.dumps([dict.fromkeys(names, "one"), dict.fromkeys(names, "one")])
-    preset = replace(make_preset(remote_service.config, memory=True),
+    preset = replace(make_preset(desktop_service.config, memory=True),
                      arguments=("-c", f"print({data!r})"))
-    remote_service.save_preset(preset)
-    assert remote_service.collect(preset.id).total_rows == 2
-    snapshot = remote_service.query_workspace(preset.id, f"SELECT * FROM {preset.qualified_table}")
+    desktop_service.save_preset(preset)
+    assert desktop_service.collect(preset.id).total_rows == 2
+    snapshot = desktop_service.query_workspace(preset.id, f"SELECT * FROM {preset.qualified_table}")
     dialog = SaveDatabaseDialog("sample", tmp_path, columns=snapshot.result.columns)
     dialog.show()
     tab = dialog.destination.write
@@ -804,12 +804,12 @@ def test_literal_unique_column_names_apply_only_to_archive(application, remote_s
         tab.conflict_combo.setCurrentIndex(tab.conflict_combo.findData(DuplicatePolicy.IGNORE))
         dialog._save()
         assert dialog.keys.unique_columns == names
-        remote_service.save_database(snapshot.id, dialog.path, dialog.name, dialog.mode, keys=dialog.keys)
+        desktop_service.save_database(snapshot.id, dialog.path, dialog.name, dialog.mode, keys=dialog.keys)
         with duckdb.connect(dialog.path, read_only=True) as db:
             assert db.execute("SELECT * FROM sample").fetchall() == [("one", "one")]
-        assert remote_service.collect(preset.id).total_rows == 2
+        assert desktop_service.collect(preset.id).total_rows == 2
     finally:
-        remote_service.release_result(snapshot.id)
+        desktop_service.release_result(snapshot.id)
         dialog.close()
 
 
@@ -837,7 +837,7 @@ def test_archive_keys_reset_on_new_dialog(application, tmp_path):
     reopened.close()
 
 
-def test_busy_overlay_blocks_content_and_restores_input_on_cancel(application, remote_service, monkeypatch):
+def test_busy_overlay_blocks_content_and_restores_input_on_cancel(application, desktop_service, monkeypatch):
     cancelled = threading.Event()
     release = threading.Event()
 
@@ -847,8 +847,8 @@ def test_busy_overlay_blocks_content_and_restores_input_on_cancel(application, r
         release.wait(5)
         raise CdwError(ErrorCode.CANCELLED)
 
-    monkeypatch.setattr(remote_service, "query_workspace", slow_query)
-    window = MainWindow(remote_service)
+    monkeypatch.setattr(desktop_service, "query_workspace", slow_query)
+    window = MainWindow(desktop_service)
     window.show()
     try:
         wait_idle(application, window)
@@ -895,7 +895,7 @@ def test_busy_overlay_blocks_content_and_restores_input_on_cancel(application, r
         window.close()
 
 
-def test_busy_overlay_tracks_saving_and_does_not_flash_after_completion(application, remote_service, monkeypatch):
+def test_busy_overlay_tracks_saving_and_does_not_flash_after_completion(application, desktop_service, monkeypatch):
     release = threading.Event()
 
     def saving(preset_id, cancel, report):
@@ -903,8 +903,8 @@ def test_busy_overlay_tracks_saving_and_does_not_flash_after_completion(applicat
         release.wait(5)
         raise CdwError(ErrorCode.STORAGE_FAILED)
 
-    monkeypatch.setattr(remote_service, "collect", saving)
-    window = MainWindow(remote_service)
+    monkeypatch.setattr(desktop_service, "collect", saving)
+    window = MainWindow(desktop_service)
     window.show()
     try:
         wait_idle(application, window)

@@ -19,7 +19,10 @@ from cdw.i18n import tr
 class ServerEndpoint:
     DIRECTORY_NAME = ".runtime"
     ENDPOINT_NAME = "server.json"
+    SOCKET_NAME = "server.sock"
+    LAUNCH_OPTIONS = ()
     LOG_NAME = "server.log"
+    UNAVAILABLE = tr("server.unavailable")
     START_TIMEOUT_SECONDS = 30
     POLL_SECONDS = 0.1
     SOCKET_TIMEOUT_SECONDS = 30
@@ -37,14 +40,14 @@ class ServerEndpoint:
             self.directory.chmod(0o700)
 
     def socket_address(self):
-        path = self.directory / "server.sock"
+        path = self.directory / self.SOCKET_NAME
         if len(str(path).encode()) >= self.UNIX_PATH_LIMIT:
             directory = Path(tempfile.gettempdir()) / f"cdw-{os.getuid()}"
             directory.mkdir(mode=0o700, exist_ok=True)
             if directory.stat().st_uid != os.getuid():
                 raise PermissionError(tr("server.socket_owner"))
             directory.chmod(0o700)
-            digest = hashlib.sha256(str(self.config.data_directory).encode()).hexdigest()[:20]
+            digest = hashlib.sha256(str(path).encode()).hexdigest()[:20]
             path = directory / f"{digest}.sock"
         return str(path)
 
@@ -52,7 +55,7 @@ class ServerEndpoint:
         try:
             return json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
-            raise CdwError(ErrorCode.INTERNAL, tr("server.unavailable")) from error
+            raise CdwError(ErrorCode.INTERNAL, self.UNAVAILABLE) from error
 
     def connect(self, descriptor, *, timeout=None):
         unix = descriptor["transport"] == "unix"
@@ -72,7 +75,8 @@ class ServerEndpoint:
         if os.name == "nt":
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
         try:
-            subprocess.Popen([sys.executable, "-m", "cdw.server", "--data-dir", str(self.config.data_directory)],
+            subprocess.Popen([sys.executable, "-m", "cdw.server", *self.LAUNCH_OPTIONS,
+                              "--data-dir", str(self.config.data_directory)],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              start_new_session=os.name != "nt", creationflags=flags, close_fds=True)
         finally:
@@ -88,3 +92,13 @@ class ServerEndpoint:
                 return
             time.sleep(self.POLL_SECONDS)
         raise CdwError(ErrorCode.INTERNAL, tr("server.start_failed").format(path=self.directory / self.LOG_NAME))
+
+
+class WorkspaceEndpoint(ServerEndpoint):
+    """Private in-memory workspace for separate CLI collect and query calls."""
+
+    ENDPOINT_NAME = "workspace.json"
+    SOCKET_NAME = "workspace.sock"
+    LOG_NAME = "workspace.log"
+    UNAVAILABLE = tr("cli.workspace.unavailable")
+    LAUNCH_OPTIONS = ("--workspace",)

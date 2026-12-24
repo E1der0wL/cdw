@@ -117,6 +117,34 @@ def test_wire_preset_supports_both_v2_server_formats(tmp_path):
         codec.decode(message)
 
 
+def test_wire_mappings_do_not_require_the_receiving_server_to_register_a_nested_type():
+    from cdw.domain.parsing import ParseSpec
+    from cdw.domain.value_mappings import ValueMapping
+
+    codec = WireCodec()
+    rules = (ValueMapping("-", None), ValueMapping("?", "0", "MEM"))
+    spec = ParseSpec(value_mappings=rules)
+    message = codec.encode(spec)
+    legacy = codec.encode(spec)
+    legacy["fields"]["value_mappings"] = codec.encode(rules)
+    assert codec.decode(legacy) == spec
+    assert "value_mappings" not in codec.encode(ParseSpec())["fields"]
+    codec._types.pop("cdw.domain.value_mappings.ValueMapping")
+    assert codec.decode(message) == spec
+
+
+@pytest.mark.parametrize("details", [
+    "'cdw.domain.value_mappings.ValueMapping'",
+    "cdw.domain.value_mapping.ValueMapping",
+    "ParseSpec.__init__() got an unexpected keyword argument 'value_mappings'",
+])
+def test_mapping_incompatibility_detection_is_specific(details):
+    from cdw.server.client import ServerClient
+
+    assert ServerClient._unsupported_mappings(details)
+    assert not ServerClient._unsupported_mappings("unrelated failure in cdw.domain.value_mappings.ValueMapping")
+
+
 def test_wire_preserves_sql_values_and_literal_tag_keys():
     codec = WireCodec()
     values = (
@@ -358,7 +386,17 @@ def test_abandoned_job_cannot_retain_unreceived_result(runtime):
         runtime.service.result_snapshot(key)
 
 
-def test_dashboard_omits_command_environments_and_output_logs(runtime):
+@pytest.fixture
+def scheduler(tmp_path):
+    server = Runtime(build_config(tmp_path), scheduler=True)
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+def test_dashboard_omits_command_environments_and_output_logs(scheduler):
+    runtime = scheduler
     from helpers import make_preset
     from cdw.domain.schedules import WorkflowDefinition, WorkflowRunState
 
@@ -370,6 +408,12 @@ def test_dashboard_omits_command_environments_and_output_logs(runtime):
     assert status["running"] and presets == {preset.id: preset.name}
     assert len(history) == 1 and not history[0].stdout and not history[0].stderr
     assert runtime.schedules.get_run(history[0].id).stdout == "x" * 65536
+    assert runtime._operations is None
+
+
+def test_workspace_only_binds_interactive_operations(runtime):
+    assert runtime._scheduler is None
+    assert runtime.schedules is None
     assert set(runtime._operations._handlers) == RemoteApi.JOB_OPERATIONS
 
 
@@ -422,13 +466,14 @@ def test_delayed_result_retry_does_not_block_schedule_claims(tmp_path, monkeypat
 
     monkeypatch.setattr(Runtime, "SESSION_CLEANUP_SECONDS", 0.02)
     monkeypatch.setattr(Runtime, "TICK_SECONDS", 0.01)
-    server = Runtime(build_config(tmp_path))
+    server = Runtime(build_config(tmp_path), scheduler=True)
     blocked, proceed = threading.Event(), threading.Event()
     try:
         preset = server.service.save_preset(make_preset(server.config, memory=True))
         server.schedules.save_workflow(WorkflowDefinition("flow", "wf", preset.id, None))
         monkeypatch.setattr(server.service._runner, "run", lambda *args: CommandOutput(b'[{"x":1}]', b"", 0))
-        snapshot = finished_snapshot(server)
+        snapshot = server.service.query_workspace(None, "SELECT 1")
+        server._results.register("scheduler", snapshot.id)
         original = server.service.release_result
         attempts = []
 

@@ -17,7 +17,7 @@ from cdw.domain.contracts import ExecutionPolicy, OutputFormat, Preset, StorageM
 from cdw.domain.schedules import TriggerKind, WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.i18n import tr
-from cdw.server.client import RemoteApplicationService
+from cdw.desktop import DesktopService
 from cdw.ui.design.manager import ThemeManager
 from cdw.ui.pages.scheduler import SchedulerPage
 from cdw.ui.schedule_dialog import ScheduleDialog
@@ -44,7 +44,8 @@ def workspace(application, tmp_path):
     config = build_config(tmp_path / "profile")
     service = None
     try:
-        service = RemoteApplicationService(config)
+        service = DesktopService(config)
+        service.schedules.start_server()
         preset = Preset("preset", "UI command collection", sys.executable,
             ("-c", "print('name,value'); print('alpha,3'); print('beta,5')"),
             str(tmp_path), dict(os.environ), OutputFormat.CSV, "utf-8", ",",
@@ -154,6 +155,31 @@ def test_dialog_shows_only_relevant_controls_and_registers_exact_disabled_schedu
         dispose(application, dialog)
 
 
+def test_schedules_can_be_saved_and_enabled_offline(application, workspace):
+    service, theme, *_ = workspace
+    service.schedules.stop_server()
+    dialog, _ = prepare_dialog(application, workspace, TriggerKind.INTERVAL)
+    page = SchedulerPage(service.schedules, service, service.tasks, theme=theme)
+    try:
+        QTest.mouseClick(dialog.save_button, Qt.LeftButton)
+        assert dialog.result() == QDialog.Accepted, dialog.feedback.text()
+        page.show()
+        page.on_enter()
+        wait_for(application, lambda: page.table.rowCount() == 1)
+        page.table.selectRow(0)
+        application.processEvents()
+        assert page.start_button.isEnabled() and not page.stop_button.isEnabled()
+        assert page.new_button.isEnabled() and page.edit_button.isEnabled()
+        assert page.delete_button.isEnabled() and not page.run_button.isEnabled()
+        QTest.mouseClick(page.pause_button, Qt.LeftButton)
+        wait_for(application, lambda: page.table.item(0, 5).text() == tr("schedule.ui.enabled"))
+        assert service.schedules.get_schedule(dialog.saved_schedule.definition.id).definition.enabled
+        assert not service.schedules.server_status()["running"]
+    finally:
+        dispose(application, page)
+        dispose(application, dialog)
+
+
 def test_page_refresh_resume_pause_and_run_now_reach_real_history(application, workspace):
     service, theme, preset, _, marker = workspace
     dialog, _ = prepare_dialog(application, workspace, TriggerKind.INTERVAL)
@@ -193,6 +219,9 @@ def test_page_refresh_resume_pause_and_run_now_reach_real_history(application, w
         assert run.state is WorkflowRunState.SUCCEEDED
         assert run.schedule_id is None and run.collection_run_id is not None
         assert not service.schedules.get_schedule(schedule_id).definition.enabled
+        assert service.workspace_tables() == []
+        assert service.last_success(preset.id).id == run.collection_run_id
+        service.collect(preset.id)
         snapshot = service.query_workspace(preset.id, f"SELECT * FROM {preset.qualified_table} ORDER BY name")
         try:
             assert snapshot.result.rows == EXPECTED_ROWS
@@ -242,6 +271,8 @@ def test_database_schedule_modes_round_trip_and_run(application, workspace, tmp_
 
     run(2)
     run(4)
+    # Suggestions come from the desktop's own collection, not the scheduler's memory.
+    service.collect(preset.id)
     editor = ScheduleDialog(service.schedules, service, service.tasks, entry, theme=theme)
     try:
         assert editor.task_combo.currentIndex() == editor.file_index

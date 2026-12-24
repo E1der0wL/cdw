@@ -22,7 +22,7 @@ from cdw.domain.filtering import ColumnKind
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.i18n import Catalog
 from cdw.infrastructure.runner import SubprocessRunner
-from cdw.server.client import RemoteApplicationService
+from cdw.desktop import DesktopService
 from cdw.ui.controller import Controller, Operation
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import BasePage, PageId
@@ -236,7 +236,7 @@ def test_controller_cancels_running_work_and_rejects_foreign_thread_calls(applic
 def test_pages_preserve_editor_tabs_and_memory_session_across_navigation(application, tmp_path):
     with pytest.raises(TypeError):
         BasePage()
-    service = RemoteApplicationService(build_config(tmp_path))
+    service = DesktopService(build_config(tmp_path))
     window = None
     try:
         window = MainWindow(service)

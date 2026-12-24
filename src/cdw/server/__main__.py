@@ -17,7 +17,7 @@ from cdw.config import PROFILE_LOCK_NAME, build_config
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.infrastructure.profile_lock import ProfileLock
 from cdw.infrastructure.server_wire import WireCodec
-from cdw.server.endpoint import ServerEndpoint
+from cdw.server.endpoint import ServerEndpoint, WorkspaceEndpoint
 from cdw.server.responses import send_response
 from cdw.server.runtime import Runtime
 
@@ -30,9 +30,10 @@ class LocalServer:
     AUTH_MAX_BYTES = 4096
     AUTH_TIMEOUT_SECONDS = 2
 
-    def __init__(self, config):
+    def __init__(self, config, *, workspace=False):
         self.config = config
-        self.endpoint = ServerEndpoint(config)
+        self.workspace = workspace
+        self.endpoint = WorkspaceEndpoint(config) if workspace else ServerEndpoint(config)
         self.codec = WireCodec()
         self.stop_requested = threading.Event()
         self.token = secrets.token_hex(32)
@@ -43,13 +44,13 @@ class LocalServer:
 
     def serve(self):
         self.endpoint.prepare()
-        lock = ProfileLock(self.config.data_directory / PROFILE_LOCK_NAME)
+        lock = ProfileLock(self.config.data_directory / ("workspace.lock" if self.workspace else PROFILE_LOCK_NAME))
         lock.acquire()
         listener = None
         unix_path = None
         workers = ThreadPoolExecutor(max_workers=self.CONNECTION_WORKERS, thread_name_prefix="cdw-ipc")
         try:
-            self.runtime = Runtime(self.config)
+            self.runtime = Runtime(self.config, scheduler=not self.workspace)
             if os.name == "nt":
                 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 listener.bind((ServerEndpoint.LOCAL_HOST, 0))
@@ -151,10 +152,11 @@ class LocalServer:
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--workspace", action="store_true")
     args = parser.parse_args(argv)
     if os.name != "nt":
         os.umask(0o077)
-    server = LocalServer(build_config(args.data_dir))
+    server = LocalServer(build_config(args.data_dir), workspace=args.workspace)
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: server.stop_requested.set())
     try:

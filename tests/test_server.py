@@ -18,7 +18,8 @@ from cdw.domain.contracts import (
 )
 from cdw.domain.schedules import ScheduleDefinition, TriggerKind, TriggerSpec, WorkflowDefinition, WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
-from cdw.server.client import RemoteApplicationService, ServerClient
+from cdw.desktop import DesktopService
+from cdw.server.client import RemoteApplicationService, ServerClient, WorkspaceClient
 
 
 WAIT_SECONDS = 15
@@ -88,7 +89,7 @@ def finished_workflow(service, run_id):
 
 
 @pytest.fixture
-def remote(tmp_path, monkeypatch):
+def launch_profile(tmp_path, monkeypatch):
     """Use the public launcher, retaining only child handles for bounded cleanup."""
     processes = []
     original_popen = subprocess.Popen
@@ -101,19 +102,11 @@ def remote(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", remember_process)
     config = build_config(tmp_path / "profile")
-    service = None
     try:
-        service = RemoteApplicationService(config)
-        yield service, processes
+        yield config, processes
     finally:
-        if service is not None:
-            service.close()
-        client = ServerClient(config)
-        if client.status()["running"]:
-            try:
-                client.call("stop")
-            except CdwError:
-                pass
+        for client in (ServerClient(config), WorkspaceClient(config)):
+            client.stop()
         clean_shutdown = True
         for process in processes:
             try:
@@ -129,6 +122,27 @@ def remote(tmp_path, monkeypatch):
         assert clean_shutdown, "The owned test server did not complete explicit shutdown"
 
 
+@pytest.fixture
+def remote(launch_profile):
+    config, processes = launch_profile
+    service = DesktopService(config)
+    try:
+        service.schedules.start_server()
+        yield service, processes
+    finally:
+        service.close()
+
+
+@pytest.fixture
+def cli_workspace(launch_profile):
+    config, processes = launch_profile
+    service = RemoteApplicationService(config)
+    try:
+        yield service, processes
+    finally:
+        service.close()
+
+
 def read_rows(service, preset):
     snapshot = service.query_workspace(preset.id, f"SELECT * FROM {preset.qualified_table} ORDER BY name")
     try:
@@ -137,36 +151,36 @@ def read_rows(service, preset):
         service.release_result(snapshot.id)
 
 
-def test_closing_client_keeps_detached_server_and_memory_tables(remote, tmp_path):
-    service, processes = remote
+def test_closing_client_keeps_detached_server_and_memory_tables(cli_workspace, tmp_path):
+    service, processes = cli_workspace
     preset = preset_for(tmp_path)
     service.save_preset(preset)
     assert service.collect(preset.id).total_rows == 2
-    original_pid = service.schedules.server_status()["pid"]
+    original_pid = service.client.status()["pid"]
     assert original_pid != os.getpid()
     service.close()
     reconnected = RemoteApplicationService(service.config, start=False)
     try:
-        assert reconnected.schedules.server_status()["pid"] == original_pid
+        assert reconnected.client.status()["pid"] == original_pid
         assert read_rows(reconnected, preset) == (("alpha", 3), ("beta", 5))
         assert len(processes) == 1 and processes[0].poll() is None
     finally:
         reconnected.close()
 
 
-def test_disconnecting_an_ongoing_command_keeps_execution_and_durable_log(remote, tmp_path):
-    service, processes = remote
+def test_disconnecting_an_ongoing_command_keeps_execution_and_durable_log(cli_workspace, tmp_path):
+    service, processes = cli_workspace
     preset, started, release = gated_preset(tmp_path)
     service.save_preset(preset)
     client_outcomes = []
 
-    def collect_from_gui_connection():
+    def collect_from_cli_connection():
         try:
             client_outcomes.append(service.client.run("collect", preset.id))
         except Exception as error:
             client_outcomes.append(error)
 
-    worker = threading.Thread(target=collect_from_gui_connection, daemon=True)
+    worker = threading.Thread(target=collect_from_cli_connection, daemon=True)
     worker.start()
     observer = None
     try:
@@ -178,14 +192,14 @@ def test_disconnecting_an_ongoing_command_keeps_execution_and_durable_log(remote
         assert isinstance(client_outcomes[0], CdwError)
         assert client_outcomes[0].code is ErrorCode.CANCELLED
         observer = RemoteApplicationService(service.config, start=False)
-        assert observer.schedules.server_status()["active_runs"] == 1
+        assert observer.client.status()["active_runs"] == 1
         assert observer.last_success(preset.id) is None
         release.write_text("continue", encoding="utf-8")
         record = wait_until(lambda: observer.last_success(preset.id))
         assert record.state is RunState.SUCCEEDED and record.row_count == 2
         assert record.finished_at is not None and record.error_code is None
         assert read_rows(observer, preset) == (("alpha", 3), ("beta", 5))
-        observer.schedules.stop_server()
+        observer.client.stop()
         processes[-1].wait(timeout=WAIT_SECONDS)
         observer.close()
         observer = RemoteApplicationService(service.config)
@@ -214,7 +228,7 @@ def test_scheduled_collection_and_external_protocol_work_after_client_closes(rem
     schedule = ScheduleDefinition("schedule", "Send once", workflow.id, trigger)
     service.schedules.save_bundle(workflow, schedule)
     service.close()
-    reconnected = RemoteApplicationService(service.config, start=False)
+    reconnected = DesktopService(service.config)
     try:
         def completed_run():
             runs = reconnected.schedules.list_runs(schedule_id=schedule.id)
@@ -230,7 +244,8 @@ def test_scheduled_collection_and_external_protocol_work_after_client_closes(rem
         assert document["types"] == ["string", "integer"]
         assert document["rows"] == [["alpha", 3], ["beta", 5]]
         assert reconnected.schedules.get_schedule(schedule.id).next_run_at is None
-        assert read_rows(reconnected, preset) == (("alpha", 3), ("beta", 5))
+        assert reconnected.workspace_tables() == []
+        assert reconnected.last_success(preset.id).id == run.collection_run_id
     finally:
         reconnected.close()
 
@@ -308,7 +323,8 @@ def test_none_input_task_runs_without_tables_and_as_a_collection_followup(remote
     assert run.state is WorkflowRunState.SUCCEEDED, run.details
     assert run.collection_run_id is not None
     assert json.loads(arguments_file.read_text(encoding="utf-8")) == ["literal-argument"]
-    assert read_rows(service, preset) == (("alpha", 3), ("beta", 5))
+    assert service.workspace_tables() == []
+    assert service.last_success(preset.id).row_count == 2
 
 
 def test_external_task_failure_keeps_successfully_committed_collection(remote, tmp_path):
@@ -328,7 +344,8 @@ def test_external_task_failure_keeps_successfully_committed_collection(remote, t
     collection = service.last_success(preset.id)
     assert collection is not None and collection.id == run.collection_run_id
     assert collection.state is RunState.SUCCEEDED and collection.row_count == 2
-    assert read_rows(service, preset) == (("alpha", 3), ("beta", 5))
+    assert service.workspace_tables() == []
+    assert service.last_success(preset.id).row_count == 2
 
 
 def test_file_tables_and_schedule_definitions_survive_server_restart(remote, tmp_path):
@@ -347,7 +364,8 @@ def test_file_tables_and_schedule_definitions_survive_server_restart(remote, tmp
     service.schedules.stop_server()
     processes[-1].wait(timeout=WAIT_SECONDS)
     service.close()
-    restarted = RemoteApplicationService(service.config)
+    restarted = DesktopService(service.config)
+    restarted.schedules.start_server()
     try:
         assert restarted.schedules.server_status()["pid"] != old_pid
         assert restarted.get_preset(preset.id) == preset.in_memory()
@@ -376,7 +394,7 @@ print(json.dumps([name for name in sys.modules if name == 'qtpy' or name.startsw
     assert json.loads(result.stdout) == []
 
 
-def test_scheduled_file_failure_reports_stage_and_preserves_memory(remote, tmp_path):
+def test_scheduled_file_failure_reports_stage_without_touching_desktop(remote, tmp_path):
     service, _ = remote
     preset = service.save_preset(preset_for(tmp_path))
     workflow = WorkflowDefinition("broken", "file failure", preset.id, file_path=str(service.config.metadata_database))
@@ -384,4 +402,5 @@ def test_scheduled_file_failure_reports_stage_and_preserves_memory(remote, tmp_p
     identifier = service.schedules.run_workflow(workflow.id)
     run = wait_until(lambda: finished_workflow(service, identifier))
     assert run.state == WorkflowRunState.FILE_FAILED and run.collection_run_id
-    assert read_rows(service, preset) == (("alpha", 3), ("beta", 5))
+    assert service.workspace_tables() == []
+    assert service.last_success(preset.id).row_count == 2

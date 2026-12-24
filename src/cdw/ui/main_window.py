@@ -7,7 +7,7 @@ from qtpy.QtWidgets import QButtonGroup
 
 from cdw import __version__
 from cdw.branding import APP_NAME, APP_FULL_NAME
-from cdw.server.client import RemoteApplicationService
+from cdw.desktop import DesktopService
 from cdw.domain.contracts import CdwError, ErrorCode, RunState
 from cdw.ui.busy_overlay import ExecutionOverlay
 from cdw.ui.controller import Controller, Operation
@@ -33,7 +33,7 @@ class MainWindow(CdwMainWindow):
 
     STATUS_TIME_FORMAT = "%H:%M:%S"
 
-    def __init__(self, service: RemoteApplicationService):
+    def __init__(self, service: DesktopService):
         super().__init__(theme=ThemeManager.for_service(service))
         self.service = service
         self.task_service = service.tasks
@@ -162,7 +162,7 @@ class MainWindow(CdwMainWindow):
             return
         self._closing = True
         self.busy_overlay.finish()
-        self.service.detach()
+        self.controller.stop_accepting()
         self.controller.shutdown()
         self.log_dialog.close()
         self._closed = True

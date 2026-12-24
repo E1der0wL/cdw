@@ -4,7 +4,10 @@ from cdw.i18n import tr
 
 import json
 import sqlite3
+from contextlib import contextmanager, suppress
+from hashlib import sha256
 from cdw.infrastructure.metadata_database import MetadataDatabase
+from cdw.infrastructure.profile_lock import ProfileLock
 
 from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY, SOURCE_SCHEMA, Preset, RunRecord, RunState, StorageMode, StorageTarget
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
@@ -109,6 +112,20 @@ class MetadataRepository:
             raise CdwError(ErrorCode.NOT_FOUND, preset_id)
         return preset_from_dict(json.loads(row[0]))
 
+    @contextmanager
+    def own_run(self, run_id):
+        # A process crash releases the lock. Only the owning process may finish
+        # a live collection while other applications reconcile old runs.
+        name = sha256(run_id.encode()).hexdigest()[:24] + ".lock"
+        lock = ProfileLock(self.database.path.parent / ".runtime" / "runs" / name)
+        lock.acquire()
+        try:
+            yield
+        finally:
+            lock.close()
+            with suppress(OSError):
+                lock.path.unlink(missing_ok=True)
+
     def start_run(self, run_id: str, preset: Preset, timestamp: str) -> None:
         with self.database.connect() as connection:
             connection.execute(MetadataRepository.INSERT_RUN_SQL, (
@@ -140,9 +157,21 @@ class MetadataRepository:
 
     def pending_runs(self) -> list[RunRecord]:
         with self.database.connect() as connection:
-            return [self._run(row) for row in connection.execute(MetadataRepository.PENDING_SQL, (
+            candidates = [self._run(row) for row in connection.execute(MetadataRepository.PENDING_SQL, (
                 RunState.RUNNING.value, RunState.PARSING.value, RunState.SAVING.value,
             ))]
+        pending = []
+        for candidate in candidates:
+            try:
+                with self.own_run(candidate.id):
+                    # The owner might have finished since the initial read.
+                    current = self.run_details(candidate.id)
+                    if current.finished_at is None:
+                        pending.append(current)
+            except CdwError as exc:
+                if exc.code is not ErrorCode.PROFILE_BUSY:
+                    raise
+        return pending
 
     def last_success(self, preset_id: str) -> RunRecord | None:
         with self.database.connect() as connection:

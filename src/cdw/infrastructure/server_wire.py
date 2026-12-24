@@ -59,12 +59,19 @@ class WireCodec:
         if isinstance(value, Enum):
             return {"$enum": f"{type(value).__module__}.{type(value).__name__}", "value": value.value}
         if is_dataclass(value) and not isinstance(value, type):
-            data = {field.name: self.encode(getattr(value, field.name)) for field in fields(value)}
+            data = {}
+            for field in fields(value):
+                item = getattr(value, field.name)
+                if type(value) is ParseSpec and field.name == "value_mappings":
+                    # The receiving ParseSpec validates plain rule records. Avoid
+                    # requiring a separate Python class registration on both ends.
+                    if not item:
+                        continue
+                    item = [rule.to_dict() for rule in item]
+                data[field.name] = self.encode(item)
             if type(value) is Preset:
                 # Older v2 peers require this argument. Keep it out of persisted presets.
                 data["write_mode"] = self.encode(WriteMode.REPLACE)
-            if type(value) is ParseSpec and not value.value_mappings:
-                data.pop("value_mappings")
             return {"$type": f"{type(value).__module__}.{type(value).__name__}", "fields": data}
         if isinstance(value, Mapping):
             return {"$map": [[self.encode(key), self.encode(item)] for key, item in value.items()]}

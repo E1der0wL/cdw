@@ -15,7 +15,8 @@ from cdw.branding import APP_NAME
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.serialization import preset_from_dict, preset_to_dict, query_to_dict
-from cdw.server.client import RemoteApplicationService, ServerClient
+from cdw.application.service import ApplicationService
+from cdw.server.client import RemoteApplicationService, ServerClient, WorkspaceClient
 
 CLI_DESCRIPTION = tr('cli.description').format(app_name=APP_NAME)
 ENCODING = "utf-8"
@@ -42,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     register.add_argument("path", type=Path)
     server = subcommands.add_parser("server", help=tr("cli.server.help"))
     server.add_argument("action", choices=("start", "status", "stop"))
+    workspace = subcommands.add_parser("workspace", help=tr("cli.workspace.help"))
+    workspace.add_argument("action", choices=("start", "status", "stop"))
     collect = subcommands.add_parser("collect", help=tr('cli.main.collect'))
     collect.add_argument("preset_id")
     query = subcommands.add_parser("query", help=tr('cli.main.query'))
@@ -55,11 +58,12 @@ def main(argv: list[str] | None = None) -> int:
     config = build_config(args.data_dir)
     service = None
     try:
-        if args.command == "server":
-            client = ServerClient(config)
+        if args.command in ("server", "workspace"):
+            client = ServerClient(config) if args.command == "server" else WorkspaceClient(config)
             emit(getattr(client, args.action)())
             return EXIT_OK
-        service = RemoteApplicationService(config)
+        service = (RemoteApplicationService(config) if args.command in ("collect", "query")
+                   else ApplicationService(config))
         match args.command:
             case "presets":
                 emit([preset_to_dict(preset, include_environment=False) for preset in service.list_presets()])

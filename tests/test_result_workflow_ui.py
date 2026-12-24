@@ -21,7 +21,7 @@ from cdw.domain.contracts import CdwError, ErrorCode, ExecutionPolicy
 from cdw.domain.filtering import FilterOperator
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.workspace import ExportFormat
-from cdw.server.client import RemoteApplicationService
+from cdw.desktop import DesktopService
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
@@ -50,7 +50,7 @@ def idle(app, window):
 
 @pytest.fixture
 def window(application, tmp_path):
-    service = RemoteApplicationService(build_config(tmp_path))
+    service = DesktopService(build_config(tmp_path))
     window = None
     try:
         window = MainWindow(service)

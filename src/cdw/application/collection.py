@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from contextlib import AbstractContextManager
 import threading
 import time
 from typing import Callable, Protocol
@@ -17,6 +18,7 @@ from cdw.i18n import tr
 
 
 class RunJournal(Protocol):
+    def own_run(self, run_id: str) -> AbstractContextManager: ...
     def start_run(self, run_id: str, preset: Preset, timestamp: str) -> None: ...
     def set_stage(self, run_id: str, state: RunState) -> None: ...
     def finish_run(self, run_id: str, state: RunState, timestamp: str, *, rows: int | None,
@@ -82,8 +84,12 @@ class CollectionService:
     def collect(self, preset: Preset, cancel: threading.Event | None = None,
                 on_progress: Callable[[Progress], None] | None = None) -> CollectionResult:
         """Run one captured definition even if the saved preset is edited later."""
-        cancellation = cancel if cancel is not None else threading.Event()
         run_id = str(uuid4())
+        with self._journal.own_run(run_id):
+            return self._collect(run_id, preset, cancel, on_progress)
+
+    def _collect(self, run_id, preset, cancel, on_progress):
+        cancellation = cancel if cancel is not None else threading.Event()
         started = time.monotonic()
         stderr = ""
         self._journal.start_run(run_id, preset, utc_now())

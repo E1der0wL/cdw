@@ -13,11 +13,12 @@ from cdw.domain.remote import RemoteApi
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.i18n import tr
-from cdw.server.endpoint import ServerEndpoint
+from cdw.server.endpoint import ServerEndpoint, WorkspaceEndpoint
 from cdw.server.responses import receive_response
 
 
 class ServerClient:
+    ENDPOINT = ServerEndpoint
     POLL_SECONDS = 0.1
     HEALTH_TIMEOUT_SECONDS = 1
     STOP_TIMEOUT_SECONDS = 30
@@ -26,7 +27,7 @@ class ServerClient:
     def __init__(self, config):
         self.config = config
         self.session = str(uuid4())
-        self.endpoint = ServerEndpoint(config)
+        self.endpoint = self.ENDPOINT(config)
         self.codec = WireCodec()
         self.detached = threading.Event()
         self._heartbeat_thread = None
@@ -47,8 +48,20 @@ class ServerClient:
         except (OSError, ValueError, KeyError) as error:
             raise CdwError(ErrorCode.INTERNAL, tr("server.connection_failed").format(details=str(error))) from error
         if not response["ok"]:
-            raise CdwError(ErrorCode(response["error_code"]), response["details"])
+            code = ErrorCode(response["error_code"])
+            details = response["details"]
+            if code is ErrorCode.INTERNAL and self._unsupported_mappings(details):
+                details = tr("server.incompatible_mappings")
+            raise CdwError(code, details)
         return response["result"]
+
+    @staticmethod
+    def _unsupported_mappings(details):
+        # Earlier servers may reject either the nested class or the ParseSpec field.
+        return isinstance(details, str) and (
+            details.strip("'\"") in ("cdw.domain.value_mapping.ValueMapping", "cdw.domain.value_mappings.ValueMapping")
+            or ("ParseSpec" in details and "unexpected keyword argument 'value_mappings'" in details)
+        )
 
     def status(self):
         try:
@@ -117,7 +130,7 @@ class ServerClient:
             pass
 
     def retain_session(self):
-        """Keep an idle GUI's result tabs alive; crashed clients lose their lease."""
+        """Keep a remote client's session alive until it exits or disconnects."""
         if self._heartbeat_thread is None:
             self._heartbeat_thread = threading.Thread(target=self._heartbeat, name="cdw-client-lease", daemon=True)
             self._heartbeat_thread.start()
@@ -128,6 +141,10 @@ class ServerClient:
                 self.call("heartbeat")
             except CdwError:
                 pass
+
+
+class WorkspaceClient(ServerClient):
+    ENDPOINT = WorkspaceEndpoint
 
 
 class RemoteTaskService:
@@ -227,15 +244,15 @@ class RemoteSchedulingService:
 
 
 class RemoteApplicationService:
-    """Same application use cases, executed by the independent owning server."""
+    """Headless workspace client. The desktop uses DesktopService directly."""
 
     def __init__(self, config, *, start=True):
         self.config = config
-        self.client = ServerClient(config)
+        self.client = WorkspaceClient(config)
         self._query_lock = threading.Lock()
         self._queries = []
         self.tasks = RemoteTaskService(config, self.client)
-        self.schedules = RemoteSchedulingService(self.client)
+        self.schedules = RemoteSchedulingService(ServerClient(config))
         if start:
             self.client.start()
         self.client.retain_session()
@@ -246,9 +263,9 @@ class RemoteApplicationService:
         return lambda *args, **kwargs: self.client.call(f"service.{name}", *args, **kwargs)
 
     def recover(self):
-        # Recovery is owned by server startup. GUI boot only verifies connection.
+        # The CLI workspace reconciles interrupted runs at startup.
         if not self.client.status()["running"]:
-            raise CdwError(ErrorCode.INTERNAL, tr("server.unavailable"))
+            raise CdwError(ErrorCode.INTERNAL, tr("cli.workspace.unavailable"))
 
     def collect(self, preset_id, cancel=None, on_progress=None):
         return self.client.run("collect", preset_id, cancel=cancel, on_progress=on_progress)
