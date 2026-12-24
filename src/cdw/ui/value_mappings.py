@@ -1,11 +1,12 @@
 """Preset-local replacement rules for delimited input."""
 
-from qtpy.QtWidgets import QHeaderView
+from qtpy.QtCore import QPersistentModelIndex
+from qtpy.QtWidgets import QHeaderView, QSizePolicy
 
 from cdw.domain.value_mappings import ValueMapping, normalize_mappings
 from cdw.i18n import tr
-from cdw.ui.design.icons import IconName
-from cdw.ui.widgets import CdwComboBox, CdwIconButton, CdwLineEdit, CdwListTable
+from cdw.ui.row_editor import RowDeleteButton
+from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwListTable
 
 
 class ValueMappingTable(CdwListTable):
@@ -15,14 +16,38 @@ class ValueMappingTable(CdwListTable):
         super().__init__(headers, theme=theme)
         self.setObjectName("value_mappings")
         self.columns = tuple(dict.fromkeys(c.strip() for c in columns if c.strip()))
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.verticalHeader().sectionCountChanged.connect(self.updateGeometry)
+        self.verticalHeader().sectionResized.connect(self.updateGeometry)
+        for rule in mappings:
+            self.add_rule(rule)
+
+    def fit_columns(self, *, fill_column=None):
+        # Keep the action column compact when the table or theme changes.
         header = self.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Stretch)
         for index in (0, 3, 5):
             header.setSectionResizeMode(index, QHeaderView.ResizeToContents)
-        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        for rule in mappings:
-            self.add_rule(rule)
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        self.setMinimumHeight(0)
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        height = self.horizontalHeader().sizeHint().height() + 2 * self.frameWidth()
+        if self.rowCount():
+            height += self.rowHeight(0)
+        hint.setHeight(height)
+        return hint
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        height = self.horizontalHeader().sizeHint().height() + 2 * self.frameWidth()
+        hint.setHeight(height + self.verticalHeader().length())
+        return hint
 
     def add_rule(self, rule=None):
         row = self.rowCount()
@@ -45,12 +70,11 @@ class ValueMappingTable(CdwListTable):
         target = CdwLineEdit(theme=self.theme)
         target.setEnabled(False)
         action.currentIndexChanged.connect(lambda i: target.setEnabled(i == 2))
-        remove = CdwIconButton(icon=IconName.DELETE, theme=self.theme)
-        remove.setAccessibleName(tr("common.delete"))
-        remove.setToolTip(tr("common.delete"))
-        remove.clicked.connect(lambda: self.removeRow(self.indexAt(remove.pos()).row()))
-        for index, field in enumerate((scope, column, source, action, target, remove)):
-            self.setCellWidget(row, index, field)
+        remove = RowDeleteButton(theme=self.theme, fill_cell=True)
+        index = QPersistentModelIndex(self.model().index(row, self.columnCount() - 1))
+        remove.clicked.connect(lambda: self.removeRow(index.row()))
+        for position, field in enumerate((scope, column, source, action, target, remove)):
+            self.setCellWidget(row, position, field)
         if rule is None:
             self.setCurrentCell(row, 2)
             self.scrollToBottom()

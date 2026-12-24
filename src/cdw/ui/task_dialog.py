@@ -7,6 +7,7 @@ from uuid import uuid4
 from cdw.application.tasks import TaskService
 from cdw.domain.contracts import CdwError, CommandMode, KeyPolicy
 from cdw.domain.plans import Destination
+from cdw.ui.busy_overlay import BusyOverlay
 from cdw.ui.database_dialogs import DatabaseDestination
 from cdw.ui.plan_editor import PlanEditor
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
@@ -106,7 +107,10 @@ class TaskDialog(CdwDialog):
         self.save_button = buttons.add_action(self.TEXT["update"] if task else self.TEXT["save"],
                                              CdwDialogButtonBox.AcceptRole, icon=IconName.CHECK, primary=True)
         self.save_button.setObjectName("save_task")
-        self.data_editor.busyChanged.connect(self.save_button.setDisabled)
+        self._close_after_preview = False
+        self.busy_overlay = BusyOverlay(self)
+        self.busy_overlay.cancel_requested.connect(self._cancel_preview)
+        self.data_editor.busyChanged.connect(self._preview_busy_changed)
         buttons.add_action(self.TEXT["cancel"], CdwDialogButtonBox.RejectRole, icon=IconName.CLOSE)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
@@ -114,6 +118,33 @@ class TaskDialog(CdwDialog):
         if task is not None:
             self._load(task)
         self._format_changed()
+
+    def _preview_busy_changed(self, running):
+        self.save_button.setDisabled(running)
+        if running:
+            self.busy_overlay.present(tr("plan.loading"), cancellable=True)
+        else:
+            self.busy_overlay.finish()
+            if self._close_after_preview:
+                super().reject()
+
+    def _cancel_preview(self):
+        self.data_editor.cancel_preview()
+        self.busy_overlay.present(tr("busy.cancel"))
+
+    def reject(self):
+        if self.data_editor.preview_busy:
+            self._close_after_preview = True
+            self._cancel_preview()
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self.data_editor.preview_busy:
+            self.reject()
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
     def _action_changed(self):
         file = self.action_combo.currentData() == "file"

@@ -344,7 +344,8 @@ def test_json_unit_rules_preview_and_collect_locally(application, desktop_servic
         assert dialog.tabs.tabText(1) == tr("collection.preset.parsing_tab")
         assert dialog.infer_types_combo.count() == 2
         assert dialog.infer_types_combo.currentText() == "규칙 적용"
-        assert dialog.edit_rules_button.text() == "규칙 수정"
+        assert not dialog.edit_rules_button.text() and not dialog.edit_rules_button.icon().isNull()
+        assert dialog.edit_rules_button.toolTip() == dialog.edit_rules_button.accessibleName() == "규칙 수정"
         dialog.infer_types_combo.setCurrentIndex(1)
         assert dialog.infer_types_combo.currentText() == "문자열"
         assert not dialog.edit_rules_button.isEnabled()
@@ -711,6 +712,8 @@ def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(appl
                 picker.reject()
     try:
         button = dialog.destination.path_edit.action_button
+        assert not button.text() and not button.icon().isNull()
+        assert button.toolTip() == button.accessibleName() == tr("common.choose")
         assert button.parentWidget() is dialog.destination.path_edit
         assert dialog.destination.path_edit.rect().contains(button.geometry())
         QTimer.singleShot(100, cancel_picker)

@@ -110,18 +110,27 @@ class CdwButton(StyledWidgetMixin, QPushButton):
 
 
 class CdwIconButton(CdwButton):
-    """A square icon-only control using the shared font and control metrics."""
+    """An icon control with a square footprint, optionally filling a table cell."""
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, label="", parent=None, *, fill_cell=False, **kwargs):
+        self._fill_cell = fill_cell
+        super().__init__("", parent, **kwargs)
+        self.setAccessibleName(label)
+        self.setToolTip(label)
+        self.setAutoDefault(False)
         self.setProperty("cdwCompact", True)
+        if fill_cell:
+            self.setProperty("cdwCell", True)
         self.style().unpolish(self)
         self.style().polish(self)
 
     def apply_style(self, style):
         super().apply_style(style)
         extent = self.square_extent(style)
-        self.setFixedSize(extent, extent)
+        if self._fill_cell:
+            self.setMinimumSize(extent, extent)
+        else:
+            self.setFixedSize(extent, extent)
 
 
 class StyledLayoutMixin:

@@ -6,7 +6,7 @@ from qtpy.QtCore import QThreadPool, QTimer, Qt, Signal, Slot
 from qtpy.QtGui import QTextCursor
 from qtpy.QtWidgets import QApplication, QTableWidgetItem
 
-from cdw.domain.contracts import CdwError
+from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.i18n import tr
 from cdw.ui.database_dialogs import TaskSourceDialog
@@ -15,6 +15,7 @@ from cdw.ui.design.spec import LayoutRole
 from cdw.ui.plan_step import KINDS, StepDialog
 from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import CdwResultTableView
+from cdw.ui.row_editor import RowAddButton
 from cdw.ui.background import ServerAction
 from cdw.ui.widgets import (CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit,
                             CdwListTable, CdwMenu, CdwQueryEditor, CdwSectionSplitter, CdwVBoxLayout, CdwWidget)
@@ -82,7 +83,9 @@ class PlanEditor(CdwWidget):
         content.addWidget(self.sidebar, 2)
         sources = self._bar(left, tr("plan.sources"))
         self.source_table = self._table(left, tr("plan.alias"), tr("dbfile.source"))
-        self._icon(sources, IconName.ADD, tr("common.add"), lambda: self.source())
+        add_source = RowAddButton(theme=self.theme)
+        add_source.clicked.connect(lambda: self.source())
+        sources.addWidget(add_source)
         self._icon(sources, IconName.EDIT, tr("common.edit"), lambda: self.source(True))
         self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
         self.source_table.cellDoubleClicked.connect(lambda *_: self.source(True))
@@ -144,15 +147,9 @@ class PlanEditor(CdwWidget):
         self.split.setStretchFactor(1, 1)
         self.split.setSizes((130, 270))
         right.addWidget(self.split, 1)
-        foot = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        layout.addLayout(foot)
         self.status = CdwLabel(tr("plan.hint") if self.sources else "", theme=self.theme)
         self.status.setWordWrap(True)
-        foot.addWidget(self.status, 1)
-        self.stop = CdwButton(tr("common.cancel"), icon=IconName.STOP, theme=self.theme)
-        self.stop.clicked.connect(lambda: self.cancel.set())
-        self.stop.hide()
-        foot.addWidget(self.stop)
+        layout.addWidget(self.status)
 
     def _bar(self, layout, title):
         bar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
@@ -162,9 +159,7 @@ class PlanEditor(CdwWidget):
         return bar
 
     def _icon(self, layout, icon, label, callback):
-        button = CdwIconButton(icon=icon, theme=self.theme)
-        button.setAccessibleName(label)
-        button.setToolTip(label)
+        button = CdwIconButton(label, icon=icon, theme=self.theme)
         button.clicked.connect(callback)
         layout.addWidget(button)
         return button
@@ -402,25 +397,31 @@ class PlanEditor(CdwWidget):
         self._final = steps is None or (steps == tuple(self.steps) and not source and not self._custom())
         self._label = tr("plan.all_steps") if self._final else (
             steps[-1]["name"] if steps else self.sources[source].alias)
-        self._busy(True)
-        self.status.setText(tr("plan.loading"))
+        self.status.clear()
         self.preview.model().set_result(None)
         self.worker = ServerAction(lambda: self.service.preview_plan(plan, refresh, cancel=self.cancel,
                                                                     source_index=source))
         self.worker.signals.completed.connect(self._completed, Qt.QueuedConnection)
+        self.busyChanged.emit(True)
         QThreadPool.globalInstance().start(self.worker)
 
-    def _busy(self, value):
-        self.sidebar.setEnabled(not value)
-        self.body.setEnabled(not value)
-        self.stop.setVisible(value)
-        self.busyChanged.emit(value)
+    @property
+    def preview_busy(self):
+        return self.worker is not None
+
+    def cancel_preview(self):
+        self._pending = None
+        self.cancel.set()
 
     @Slot(object, object)
     def _completed(self, value, error):
         self.worker = None
         pending, self._pending = self._pending, None
-        self._busy(False)
+        if self.cancel.is_set():
+            self.status.setText(str(CdwError(ErrorCode.CANCELLED)))
+            self.busyChanged.emit(False)
+            return
+        self.busyChanged.emit(False)
         if error:
             self.status.setText(getattr(error, "details", "") or str(error))
             return
@@ -442,8 +443,7 @@ class PlanEditor(CdwWidget):
 
     def dispose(self):
         self.inspect_timer.stop()
-        self._pending = None
-        self.cancel.set()
+        self.cancel_preview()
         if self._used:
             try:
                 self.service.clear_preview()

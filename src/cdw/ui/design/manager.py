@@ -34,7 +34,11 @@ class ThemeManager(QObject):
         QPalette.Light: "surface", QPalette.Midlight: "subtle", QPalette.Mid: "border",
         QPalette.Dark: "border", QPalette.Shadow: "window", QPalette.Accent: "accent",
     }
-    DISABLED_TEXT_ROLES = (QPalette.Text, QPalette.WindowText, QPalette.ButtonText, QPalette.PlaceholderText)
+    DISABLED_ROLES = {
+        QPalette.Base: "disabled_bg", QPalette.AlternateBase: "disabled_bg", QPalette.Button: "disabled_bg",
+        QPalette.Text: "disabled_text", QPalette.WindowText: "disabled_text",
+        QPalette.ButtonText: "disabled_text", QPalette.PlaceholderText: "disabled_text",
+    }
 
     changed = Signal(object)
 
@@ -115,8 +119,8 @@ class ThemeManager(QObject):
         palette = QPalette()
         for role, token in ThemeManager.PALETTE_ROLES.items():
             palette.setColor(role, QColor(self.current.colors[token]))
-        for role in ThemeManager.DISABLED_TEXT_ROLES:
-            palette.setColor(QPalette.Disabled, role, QColor(self.current.colors["disabled_text"]))
+        for role, token in ThemeManager.DISABLED_ROLES.items():
+            palette.setColor(QPalette.Disabled, role, QColor(self.current.colors[token]))
         app.setStyle(ThemeManager.QT_STYLE) if app.style().objectName().lower() != ThemeManager.QT_STYLE.lower() else None
         app.setPalette(palette)
         app.setFont(self.font())

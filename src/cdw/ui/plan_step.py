@@ -1,11 +1,9 @@
 """Column pickers for a single transformation, shared by tasks and result pivots."""
 from cdw.i18n import tr
-from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.unique_columns import UniqueColumns
-from cdw.ui.widgets import (CdwComboBox, CdwHBoxLayout, CdwIconButton, CdwLineEdit,
-                            CdwVBoxLayout, CdwWidget)
+from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwWidget
 
 
 KINDS = {"merge": tr("plan.merge"), "join": tr("plan.join"), "group": tr("plan.group"),
@@ -44,28 +42,24 @@ def field_value(widget):
     return widget.text()
 
 
-class FieldRows(CdwWidget):
+class FieldRows(RowEditor):
     """An ordered list of typed tuples, without delimiter-based parsing."""
     def __init__(self, theme, choices, values):
         super().__init__(theme=theme)
         self.choices = choices
         self.rows = []
-        self.box = CdwVBoxLayout(self, role=LayoutRole.ROW, theme=theme)
-        self.add_button = self.button(IconName.ADD, tr("common.add"))
-        self.add_button.clicked.connect(lambda: self.add(()))
-        self.box.addWidget(self.add_button)
+        self.add_button.clicked.connect(self._append_empty)
         for row in values or [()]:
             self.add(row)
 
-    def button(self, icon, name):
-        button = CdwIconButton(icon=icon, theme=self.theme)
-        button.setToolTip(name)
-        button.setAccessibleName(name)
-        return button
+    def _append_empty(self):
+        self.add(())
+        self.rows[-1][0].setFocus()
+        self.reveal_add_button()
 
     def add(self, values):
         row = CdwWidget(theme=self.theme)
-        layout = CdwHBoxLayout(row, role=LayoutRole.ROW, theme=self.theme)
+        layout = CdwHBoxLayout(row, theme=self.theme)
         widgets = []
         for index, choices in enumerate(self.choices):
             value = values[index] if index < len(values) else None
@@ -76,15 +70,15 @@ class FieldRows(CdwWidget):
                 field = combo(self.theme, choices, value)
             widgets.append(field)
             layout.addWidget(field, 1)
-        remove = self.button(IconName.DELETE, tr("common.delete"))
+        remove = RowDeleteButton(theme=self.theme)
         remove.clicked.connect(lambda: self.remove(row, widgets))
         layout.addWidget(remove)
-        self.box.insertWidget(len(self.rows), row)
+        self.entries.addWidget(row)
         self.rows.append(widgets)
 
     def remove(self, row, widgets):
         self.rows.remove(widgets)
-        self.box.removeWidget(row)
+        self.entries.removeWidget(row)
         row.hide()
         row.deleteLater()
 
@@ -114,6 +108,11 @@ class StepDialog(ResultActionDialog):
         self._fixed_rows = self.form.rowCount()
         self._rebuild()
         self.finish(tr("plan.apply"), self._submit)
+        # Allow space for one additional condition on first open.
+        style = self.theme.current
+        height = self.sizeHint().height() + style.metric("control_height") + style.metric("gap_small")
+        maximum = min(style.metric("dialog_height"), self.screen().availableGeometry().height())
+        self.resize(self.width(), min(maximum, max(self.height(), height)))
 
     def _field(self, key, label, options=None, *, multi=False, rows=False):
         saved = self.initial.get(key)

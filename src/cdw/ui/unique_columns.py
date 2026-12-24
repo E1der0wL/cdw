@@ -5,9 +5,9 @@ from qtpy.QtCore import Qt, Signal
 from cdw.domain.contracts import DuplicatePolicy, KeyMatch, KeyPolicy, WriteMode
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole
+from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.widgets import (
-    CdwActionLineEdit, CdwComboBox, CdwHBoxLayout, CdwIconButton, CdwMenu, CdwVBoxLayout, CdwWidget,
+    CdwActionLineEdit, CdwComboBox, CdwHBoxLayout, CdwMenu, CdwWidget,
 )
 
 
@@ -31,29 +31,19 @@ class _ColumnRow(CdwWidget):
         self.field.returnPressed.connect(editor.add)
         self.field.textChanged.connect(editor.refresh)
         layout.addWidget(self.field, 1)
-        self.remove_button = CdwIconButton(icon=IconName.DELETE, theme=self.theme)
-        self.remove_button.setToolTip(tr("common.delete"))
-        self.remove_button.setAccessibleName(tr("common.delete"))
+        self.remove_button = RowDeleteButton(theme=self.theme)
         self.remove_button.clicked.connect(lambda: editor.remove(self))
         layout.addWidget(self.remove_button)
 
 
-class UniqueColumns(CdwWidget):
+class UniqueColumns(RowEditor):
     changed = Signal()
 
     def __init__(self, names=(), *, theme):
         super().__init__(theme=theme)
         self.columns = ()
         self.rows = []
-        layout = CdwHBoxLayout(self, theme=self.theme)
-        layout.setAlignment(Qt.AlignTop)
-        self.entries = CdwVBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        layout.addLayout(self.entries, 1)
-        self.add_button = CdwIconButton(icon=IconName.ADD, theme=self.theme)
-        self.add_button.setToolTip(tr("common.add"))
-        self.add_button.setAccessibleName(tr("common.add"))
         self.add_button.clicked.connect(self.add)
-        layout.addWidget(self.add_button, 0, Qt.AlignTop)
         for name in names or ("",):
             self._append(name)
         self.refresh()
@@ -78,6 +68,7 @@ class UniqueColumns(CdwWidget):
         if row is None:
             row = self._append("")
             self.refresh()
+            self.reveal_add_button()
         row.field.setFocus()
 
     def remove(self, row):

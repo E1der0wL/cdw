@@ -10,9 +10,10 @@ from cdw.domain.unit_rules import UnitRules
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.row_editor import RowEditor
 from cdw.ui.value_mappings import ValueMappingTable
 from cdw.ui.widgets import (
-    CdwActionLineEdit, CdwButton, CdwComboBox, CdwDialog, CdwDialogButtonBox,
+    CdwActionLineEdit, CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwIconButton,
     CdwDoubleSpinBox, CdwFileDialog, CdwFormLayout, CdwHBoxLayout, CdwLabel,
     CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
 )
@@ -34,7 +35,7 @@ class RulesDialog(CdwDialog):
         self.source_combo.addItem(tr("units.json"), True)
         self.source_combo.setCurrentIndex(int(bool(path)))
         row.addWidget(self.source_combo, 1)
-        self.edit_button = CdwButton(tr("units.edit_json"), theme=self.theme)
+        self.edit_button = CdwIconButton(tr("common.edit"), icon=IconName.EDIT, theme=self.theme)
         self.edit_button.clicked.connect(self._edit_json)
         row.addWidget(self.edit_button)
         self.form.addRow(tr("units.rules"), source)
@@ -55,15 +56,13 @@ class RulesDialog(CdwDialog):
         self.mismatch_combo.addItem(tr("units.null"), True)
         self.mismatch_combo.setCurrentIndex(int(null_on_mismatch))
         self.form.addRow(tr("units.mismatch"), self.mismatch_combo)
-        toolbar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        toolbar.addWidget(CdwLabel(tr("units.value_mappings"), role=TextRole.SECTION_HEADING, theme=self.theme))
-        toolbar.addStretch()
-        self.add_mapping = CdwButton(tr("common.add"), icon=IconName.ADD, theme=self.theme)
-        toolbar.addWidget(self.add_mapping)
-        layout.addLayout(toolbar)
+        layout.addWidget(CdwLabel(tr("units.value_mappings"), role=TextRole.SECTION_HEADING, theme=self.theme))
+        mappings_editor = RowEditor(theme=self.theme)
         self.mapping_table = ValueMappingTable(columns, mappings, theme=self.theme)
+        mappings_editor.entries.addWidget(self.mapping_table)
+        self.add_mapping = mappings_editor.add_button
         self.add_mapping.clicked.connect(lambda: self.mapping_table.add_rule())
-        layout.addWidget(self.mapping_table, 1)
+        layout.addWidget(mappings_editor, 1)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
@@ -75,7 +74,11 @@ class RulesDialog(CdwDialog):
         layout.addWidget(buttons)
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         self._source_changed()
-        self.resize(self.theme.current.metric("rules_dialog_width"), self.sizeHint().height())
+        style = self.theme.current
+        row_height = max(self.threshold.sizeHint().height(), style.metric("table_row")) + style.metric("border")
+        height = self.sizeHint().height() + max(0, 4 - self.mapping_table.rowCount()) * row_height
+        maximum = min(style.metric("dialog_height"), self.screen().availableGeometry().height())
+        self.resize(style.metric("rules_dialog_width"), min(height, maximum))
 
     def _source_changed(self):
         custom = self.source_combo.currentData()

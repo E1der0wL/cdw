@@ -4,7 +4,7 @@ from cdw.ui.design.spec import ButtonVariant, ResolvedStyle, TextRole, VisualSta
 
 STATE_SELECTORS = {
     VisualState.NORMAL: "", VisualState.HOVER: ":hover", VisualState.SELECTED: ":checked",
-    VisualState.SELECTED_HOVER: ":checked:hover", VisualState.DISABLED: ":disabled",
+    VisualState.SELECTED_HOVER: ":checked:hover:enabled", VisualState.DISABLED: ":disabled",
 }
 BASE_QSS = """
 QWidget {{ color: {text}; }}
@@ -14,19 +14,24 @@ QWidget[cdwSurface="popup"] {{ background: {surface}; border: none; border-radiu
 QFrame[cdwSurface="card"] {{ background: {secondary_surface}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
 QWidget[cdwSurface="section"] {{ background: transparent; border: none; }}
 QLabel {{ background: transparent; border: none; }}
-QLabel:disabled {{ color: {disabled_text}; }}
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled_text}; }}
 QPushButton {{ border: {border_width}px solid {border}; border-radius: {radius}px;
     padding: {padding_y}px {padding_x}px; }}
 QPushButton[cdwVariant="navigation"] {{ text-align: left; }}
 QPushButton[cdwCompact="true"] {{ text-align: center; padding-left: 0; padding-right: 0; }}
-QPushButton[cdwVariant="field_action"] {{ border: none; border-radius: {underline_radius}px; padding: 0 {gap_small}px; }}
+QPushButton[cdwCell="true"] {{ border: none; border-bottom: {border_width}px solid {border}; border-radius: 0; padding: 0; }}
+QPushButton[cdwVariant="field_action"] {{ border: none; border-radius: {underline_radius}px; padding: 0; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background: {surface}; color: {text};
     border: none; border-bottom: {border_width}px solid {border}; border-radius: {underline_radius}px;
     padding: {padding_y}px {padding_x}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {accent}; }}
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
 QComboBox {{ padding-right: {field_button_width}px; }}
-QComboBox:hover, QComboBox:on {{ border-color: {accent}; }}
+QComboBox:enabled:hover, QComboBox:enabled:on {{ border-color: {accent}; }}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
+QPlainTextEdit:disabled, QTextEdit:disabled, QTableView:disabled, QTreeWidget:disabled {{
+    color: {disabled_text}; background: {disabled_bg}; border-color: {disabled_border};
+    selection-background-color: {disabled_border}; selection-color: {disabled_text}; }}
+QTableView:disabled, QTreeWidget:disabled {{ alternate-background-color: {disabled_bg}; }}
 QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: top right;
     width: {field_button_width}px; background: transparent; border: none;
     border-radius: {underline_radius}px; }}
@@ -69,6 +74,7 @@ QTabBar::tab {{ padding: {padding_y}px {padding_x}px; background: transparent; c
     border-radius: {underline_radius}px; }}
 QTabBar::tab:selected {{ color: {accent_text}; }}
 QTabBar::tab:hover {{ color: {text}; }}
+QTabBar::tab:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
 QTabBar::tear {{ image: none; width: 0; border: none; }}
 QTabBar QPushButton[cdwVariant="field_action"] {{ background: transparent; margin: 0; padding: 0; }}
 QTabBar QToolButton {{ background: {secondary_surface}; color: {text}; border: none;
@@ -77,6 +83,7 @@ QFileDialog QToolButton {{ background: transparent; border: none;
     border-radius: {radius}px; padding: {padding_y}px; }}
 QFileDialog QToolButton:hover, QFileDialog QToolButton:pressed {{ background: {hover}; }}
 QFileDialog QToolButton:checked {{ background: {secondary_surface}; }}
+QTabBar QToolButton:disabled, QFileDialog QToolButton:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
 QStatusBar {{ background: {log_surface}; border-top: {border_width}px solid {border}; }}
 QStatusBar::item {{ border: none; }}
 QStatusBar[cdwClickable="true"]:hover {{ background: {log_surface}; }}
@@ -93,6 +100,7 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QToolTip, QToolTip[cdwSurface="popup"] {{ background: {tooltip_bg}; color: {tooltip_text}; border: none; border-radius: {popup_radius}px; padding: {padding_y}px; }}
 QMenu {{ background: {surface}; color: {text}; border: none; border-radius: {popup_radius}px; }}
 QMenu::item:selected {{ background: {selection}; color: {selection_text}; }}
+QMenu::item:disabled, QTreeWidget::item:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
 """
 
 
@@ -105,7 +113,7 @@ def build_stylesheet(style: ResolvedStyle) -> str:
     sections = [BASE_QSS.format(**tokens)]
     for role in TextRole:
         color = style.colors[style.spec.fonts[role].color]
-        sections.append(f'QLabel[cdwTextRole="{role.value}"] {{ color: {color}; }}')
+        sections.append(f'QLabel[cdwTextRole="{role.value}"]:enabled {{ color: {color}; }}')
     for variant in ButtonVariant:
         for state, selector in STATE_SELECTORS.items():
             background, foreground, border = style.button_colors(variant, state)

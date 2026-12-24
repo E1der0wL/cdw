@@ -136,8 +136,11 @@ class CdwNavigationButton(CdwButton):
 class CdwFieldActionButton(CdwButton):
     CONTROL = False
 
-    def __init__(self, text, parent=None, *, icon=None, theme=None):
-        super().__init__(text, parent, variant=ButtonVariant.FIELD_ACTION, icon=icon, theme=theme)
+    def __init__(self, label, parent=None, *, icon, theme=None):
+        super().__init__("", parent, variant=ButtonVariant.FIELD_ACTION, icon=icon, theme=theme)
+        self.setAccessibleName(label)
+        self.setToolTip(label)
+        self.setAutoDefault(False)
 
 
 class CdwLineEdit(StyledWidgetMixin, QLineEdit):
@@ -165,7 +168,7 @@ class CdwActionLineEdit(CdwLineEdit):
 
     def _layout_action(self, *_):
         style = self.theme.current
-        width = max(style.metric("field_button_width"), self.action_button.sizeHint().width())
+        width = style.metric("field_button_width")
         self.action_button.setGeometry(self.width() - width, 0, width, max(0, self.height() - style.metric("border")))
         self.setTextMargins(0, 0, width, 0)
 

@@ -243,10 +243,11 @@ DEFAULT_ACCENTS = MappingProxyType({
     ThemeMode.DARK: "#6bd3bc",
 })
 COLOR_BLEND_WEIGHTS = MappingProxyType({
-    "muted": 0.7, "border": 0.23, "hover": 0.08, "disabled_text": 0.4,
+    "muted": 0.7, "border": 0.23, "hover": 0.08,
+    "disabled_bg": 0.15, "disabled_border": 0.27, "disabled_text": 0.65,
     "sidebar_hover": 0.08, "selection": 0.22, "accent_hover": 0.12,
 })
-BACKGROUND_ROLES = ("window", "surface", "disabled_bg")
+BACKGROUND_ROLES = ("window", "surface")
 
 
 def _recipes(normal, hover, selected, disabled):
@@ -255,7 +256,7 @@ def _recipes(normal, hover, selected, disabled):
                              VisualState.DISABLED: disabled})
 
 
-DISABLED_RECIPE = ColorRecipe("disabled_bg", "disabled_text", "border")
+DISABLED_RECIPE = ColorRecipe("disabled_bg", "disabled_text", "disabled_border")
 FIELD_ICON_COLORS = MappingProxyType({
     VisualState.NORMAL: "muted", VisualState.HOVER: "text",
     VisualState.SELECTED: "accent_text", VisualState.SELECTED_HOVER: "accent_text",
@@ -328,8 +329,14 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC)
     secondary = custom.secondary_background or colors["secondary_surface"]
     colors.update(secondary_surface=secondary, subtle=secondary)
     colors.update(text=foreground, tooltip_bg=secondary, tooltip_text=legible_text(foreground, secondary), accent=accent)
-    for role in ("muted", "border", "hover", "disabled_text"):
+    for role in ("muted", "border", "hover"):
         colors[role] = blend(background, foreground, COLOR_BLEND_WEIGHTS[role])
+    # Keep disabled surfaces distinct even when the user chooses a low-contrast foreground.
+    neutral = contrasting_text(background)
+    for role in ("disabled_bg", "disabled_border"):
+        colors[role] = blend(background, neutral, COLOR_BLEND_WEIGHTS[role])
+    muted_text = blend(background, foreground, COLOR_BLEND_WEIGHTS["disabled_text"])
+    colors["disabled_text"] = legible_text(muted_text, colors["disabled_bg"])
     colors["sidebar_hover"] = blend(colors["sidebar"], foreground, COLOR_BLEND_WEIGHTS["sidebar_hover"])
     colors["selection"] = blend(background, accent, COLOR_BLEND_WEIGHTS["selection"])
     colors["selection_text"] = legible_text(foreground, colors["selection"])

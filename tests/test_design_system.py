@@ -20,12 +20,19 @@ from cdw.desktop import DesktopService
 from cdw.config import build_config
 from cdw.domain.appearance import AppearanceSettings, ColorOverrides, ThemeMode
 from cdw.domain.contracts import CdwError
+from cdw.domain.value_mappings import ValueMapping
+from cdw.i18n import tr
+from cdw.ui.design.colors import TEXT_CONTRAST, contrast
 from cdw.ui.design.icons import IconName, IconProvider, IconVariant, svg_source
 from cdw.ui.design.manager import ThemeManager
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, MetricMode, MetricRule, TextRole, resolve_style
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
+from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_dialog import PresetDialog
+from cdw.ui.row_editor import RowDeleteButton, RowEditor
+from cdw.ui.rules_dialog import RulesDialog
+from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwLabel, CdwLineEdit, CdwListTable, CdwSection, CdwTitleArea, CdwVBoxLayout
 
 
@@ -82,6 +89,90 @@ def capture(app, widget, name):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         assert widget.grab().save(str(path / f"{name}.png"))
+
+
+def test_mapping_fields_follow_disabled_colors_and_restore_on_selection(application, window):
+    dialog = RulesDialog(window, None, None, False, columns=("mem",), mappings=(ValueMapping("-", None),))
+    dialog.show()
+    try:
+        edit = dialog.edit_button
+        assert not edit.text() and edit.icon_name == IconName.EDIT
+        assert edit.toolTip() == edit.accessibleName() == tr("common.edit")
+        scope, column, _, action, target = (dialog.mapping_table.cellWidget(0, i) for i in range(5))
+        for settings in (AppearanceSettings(), AppearanceSettings(mode=ThemeMode.DARK),
+                         AppearanceSettings().with_active_colors(background="#fff4dc", foreground="#322717")):
+            window.theme.set_preferences(settings)
+            colors = window.theme.current.colors
+            assert contrast(colors["disabled_bg"], colors["surface"]) > 1.25
+            assert contrast(colors["disabled_text"], colors["disabled_bg"]) >= TEXT_CONTRAST
+            for scope_index, action_index in ((0, 0), (1, 2), (0, 1)):
+                scope.setCurrentIndex(scope_index)
+                action.setCurrentIndex(action_index)
+                application.processEvents()
+                for field, enabled in ((column, scope_index == 1), (column.lineEdit(), scope_index == 1),
+                                       (target, action_index == 2)):
+                    assert field.isEnabled() == enabled
+                    expected = colors["surface" if enabled else "disabled_bg"]
+                    assert field.grab().toImage().pixelColor(5, 5).name() == expected
+    finally:
+        dialog.reject()
+
+
+def test_mapping_delete_fills_cell_after_resize_scale_and_removal(application, window):
+    rules = tuple(ValueMapping(str(i), None) for i in range(12))
+    dialog = RulesDialog(window, None, None, False, mappings=rules)
+    table = dialog.mapping_table
+    dialog.show()
+    try:
+        for scale, size in ((1.0, 10), (1.25, 13), (0.8, 8)):
+            window.theme.set_preferences(AppearanceSettings(ui_scale=scale, font_size=size))
+            dialog.resize(round(860 * scale), round(530 * scale))
+            QTest.qWait(50)
+            table.scrollToBottom()
+            application.processEvents()
+            last = table.rowCount() - 1
+            remove = table.cellWidget(last, 5)
+            assert remove.property("cdwCell") and remove.toolTip() == tr("common.delete")
+            assert remove.geometry() == table.visualRect(table.model().index(last, 5))
+            assert table.viewport().rect().contains(remove.geometry())
+            assert dialog.add_mapping.text() == tr("common.add") and not dialog.add_mapping.toolTip()
+            assert dialog.add_mapping.y() == table.geometry().bottom() + 1 + window.theme.current.metric("gap_small")
+        table.cellWidget(0, 5).click()
+        remove.click()
+        assert table.rules() == rules[1:-1]
+    finally:
+        dialog.reject()
+
+
+@pytest.mark.parametrize("kind", ["join", "group", "filter", "sort", "pivot"])
+def test_repeated_form_actions_follow_the_last_row(window, kind):
+    schemas = {"jobs": ("id", "name", "cpu"), "users": ("id", "user")}
+    dialog = StepDialog(kind, schemas, {"name": "result", "input": "jobs"}, window)
+    dialog.show()
+    try:
+        QTest.qWait(40)
+        editors = [field for field in dialog.fields.values() if isinstance(field, RowEditor)]
+        assert editors
+        for editor in editors:
+            add = editor.add_button
+            assert add.text() == tr("common.add") and add.icon_name == IconName.ADD
+            assert not add.toolTip() and not add.autoDefault()
+            if isinstance(editor, UniqueColumns):
+                editor.rows[0].field.setText("id")
+            previous = add.y()
+            add.click()
+            QTest.qWait(40)
+            row = editor.entries.itemAt(1).widget()
+            remove = row.findChild(RowDeleteButton)
+            assert not remove.property("cdwCell")
+            assert abs(remove.geometry().center().y() - row.rect().center().y()) <= 1
+            assert add.x() == row.x() and add.y() > previous
+            assert add.y() == row.geometry().bottom() + 1 + editor.entries.spacing()
+            remove.click()
+            QTest.qWait(40)
+            assert len(editor.rows) == 1 and add.y() == previous
+    finally:
+        dialog.reject()
 
 
 def test_list_tables_use_available_width_after_refresh_and_resize(application, window):
@@ -267,9 +358,11 @@ def test_custom_colors_apply_globally_and_survive_mode_switch_and_restart(applic
     assert window.page(PageId.SQL).sql_editor.palette().color(QPalette.Base).name() == expected.secondary_background
     assert window.page(PageId.SQL).result_tabs.current_pane().view.palette().color(QPalette.AlternateBase).name() == expected.secondary_background
     assert window.page(PageId.SQL).result_tabs.current_pane().view.palette().color(QPalette.Text).name() == expected.foreground
-    # Collection is disabled until a preset exists; disabled controls keep the base surface.
+    # Collection is disabled until a preset exists.
     assert not window.page(PageId.SQL).collect_button.isEnabled()
-    assert window.page(PageId.SQL).collect_button.palette().color(QPalette.Button).name() == expected.background
+    disabled = window.theme.current.colors["disabled_bg"]
+    assert application.palette().color(QPalette.Disabled, QPalette.Base).name() == disabled
+    assert window.page(PageId.SQL).collect_button.palette().color(QPalette.Button).name() == disabled
     primary = CdwButton("실행", variant=ButtonVariant.PRIMARY)
     primary.ensurePolished()
     assert primary.palette().color(QPalette.Button).name() == expected.accent

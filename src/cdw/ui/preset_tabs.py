@@ -13,7 +13,7 @@ from cdw.ui.preset_inputs import ParsingInputs, RuleSettings, TAB_LITERAL
 from cdw.ui.preview_panel import PreviewPanel
 from cdw.ui.rules_dialog import RulesDialog
 from cdw.ui.widgets import (
-    CdwButton, CdwComboBox, CdwDialog, CdwFormLayout,
+    CdwComboBox, CdwDialog, CdwFormLayout, CdwIconButton,
     CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
 )
 
@@ -83,7 +83,7 @@ class ParsingTab(PresetTab):
         self.infer_types_combo.addItem(tr("units.apply_rules"), "rules")
         self.infer_types_combo.addItem(tr("units.string"), "strings")
         row.addWidget(self.infer_types_combo, 1)
-        self.edit_rules_button = CdwButton(tr("units.edit_rules"), icon=IconName.EDIT, theme=self.theme)
+        self.edit_rules_button = CdwIconButton(tr("units.edit_rules"), icon=IconName.EDIT, theme=self.theme)
         self.edit_rules_button.setObjectName("edit_rules")
         self.edit_rules_button.clicked.connect(self._edit_rules)
         row.addWidget(self.edit_rules_button)

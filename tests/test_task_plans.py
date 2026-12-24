@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 
 import duckdb
@@ -241,6 +242,69 @@ def test_task_table_shows_last_row_for_source_sql_and_step(window, sources):
     assert ed.preview.visualRect(model.index(2500, 0)).intersects(ed.preview.viewport().rect())
     assert tr("plan.show_rows").format(rows=2501, cols=1) in ed.status.text()
     dialog.reject()
+
+
+@pytest.mark.parametrize("action", ["cancel", "escape", "close", "success", "failure"])
+def test_task_loading_overlay_guards_the_dialog(window, sources, monkeypatch, action):
+    tasks = window.service.tasks
+    preview = tasks.preview_plan
+    release = threading.Event()
+
+    def gated(*args, **kwargs):
+        assert release.wait(10)
+        if action == "failure":
+            raise ValueError("loading failed")
+        return preview(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, "preview_plan", gated)
+    dialog = TaskDialog(tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    overlay = dialog.busy_overlay
+    try:
+        ed._commit([sources[0]], [], source_index=0)
+        assert ed.preview_busy and not dialog.save_button.isEnabled()
+        assert not overlay.isVisible()
+        bar = dialog.tabs.tabBar()
+        QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(1).center())
+        assert dialog.tabs.currentIndex() == 0
+        wait_for(overlay.isVisible)
+        assert overlay.status.text() == tr("plan.loading") and overlay.cancel_button.isVisible()
+        dialog.resize(1100, 720)
+        wait_for(lambda: overlay.geometry() == dialog.contentsRect())
+        QTest.keyClicks(dialog.name_edit, "blocked")
+        assert not dialog.name_edit.text()
+        if action == "cancel":
+            QTest.mouseClick(overlay.cancel_button, Qt.LeftButton)
+        elif action == "escape":
+            QTest.keyClick(overlay, Qt.Key_Escape)
+        elif action == "close":
+            dialog.close()
+        if action in ("cancel", "escape", "close"):
+            assert ed.cancel.is_set() and dialog.isVisible()
+            assert overlay.status.text() == tr("busy.cancel") and not overlay.cancel_button.isVisible()
+        release.set()
+        wait_for(lambda: not ed.preview_busy)
+        assert not overlay.isVisible() and dialog.save_button.isEnabled()
+        if action == "close":
+            assert not dialog.isVisible()
+            return
+        assert dialog.isVisible()
+        if action == "failure":
+            assert ed.status.text() == "loading failed"
+        elif action == "success":
+            assert ed.preview.model().rowCount() == 3
+        else:
+            assert ed.preview.model().result is None
+            ed.load_button.click()
+            wait_for(lambda: not ed.preview_busy)
+            assert ed.preview.model().rowCount() == 3
+        QTest.keyClicks(dialog.name_edit, "ready")
+        assert dialog.name_edit.text() == "ready"
+    finally:
+        release.set()
+        wait_for(lambda: not ed.preview_busy)
+        dialog.reject()
 
 
 def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window):
