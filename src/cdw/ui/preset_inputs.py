@@ -7,6 +7,7 @@ import shlex
 from cdw.config import DEFAULT_CSV_DELIMITER
 from cdw.domain.contracts import CommandMode, OutputFormat, Preset, StorageMode, StorageTarget
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
+from cdw.domain.value_mappings import ValueMapping
 from cdw.i18n import tr
 
 TAB_LITERAL = r"\t"
@@ -53,10 +54,12 @@ class RuleSettings:
     min_match_ratio: float | None = .9
     null_on_mismatch: bool = False
     column_types: dict[str, str] = field(default_factory=dict)
+    value_mappings: tuple[ValueMapping, ...] = ()
 
     @classmethod
     def from_spec(cls, spec: ParseSpec):
-        return cls(spec.unit_rules_path, spec.min_match_ratio, spec.null_on_mismatch, dict(spec.column_types))
+        return cls(spec.unit_rules_path, spec.min_match_ratio, spec.null_on_mismatch,
+                   dict(spec.column_types), spec.value_mappings)
 
     def update(self, path, ratio, null_on_mismatch, categories):
         self.path = path
@@ -101,6 +104,7 @@ class ParsingInputs:
             default_rules=rules is not None and rules.path is None,
             min_match_ratio=rules.min_match_ratio if rules else None,
             column_types=rules.column_types if rules else {},
+            value_mappings=rules.value_mappings if rules else (),
             null_on_mismatch=rules.null_on_mismatch if rules else False,
         )
         delimiter = "\t" if self.delimiter == TAB_LITERAL else self.delimiter

@@ -7,6 +7,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar
 
+from cdw.domain.value_mappings import ValueMapping, normalize_mappings
 from cdw.i18n import tr
 
 
@@ -61,6 +62,7 @@ class ParseSpec:
     default_rules: bool = False
     min_match_ratio: float | None = None
     column_types: Mapping[str, str] = field(default_factory=dict)
+    value_mappings: tuple[ValueMapping, ...] = ()
 
     def __post_init__(self):
         if any(type(flag) is not bool for flag in (self.has_header, self.infer_types, self.null_on_mismatch, self.default_rules)):
@@ -81,7 +83,8 @@ class ParseSpec:
                     or (kind not in self.COLUMN_TYPES and not (kind.startswith("unit:") and kind[5:]))):
                 raise ValueError(tr("units.invalid_override"))
         object.__setattr__(self, "column_types", MappingProxyType(dict(self.column_types)))
-        if self.unit_rules_path is None and (self.column_types or self.min_match_ratio is not None):
+        object.__setattr__(self, "value_mappings", normalize_mappings(self.value_mappings))
+        if self.unit_rules_path is None and (self.column_types or self.value_mappings or self.min_match_ratio is not None):
             object.__setattr__(self, "default_rules", True)
         if self.default_rules:
             object.__setattr__(self, "infer_types", False)
@@ -121,7 +124,8 @@ class ParseSpec:
                 "delimiter_mode": self.delimiter_mode.value, "infer_types": self.infer_types,
                 "unit_rules_path": self.unit_rules_path, "null_on_mismatch": self.null_on_mismatch,
                 "default_rules": self.default_rules, "min_match_ratio": self.min_match_ratio,
-                "column_types": dict(self.column_types)}
+                "column_types": dict(self.column_types),
+                "value_mappings": [rule.to_dict() for rule in self.value_mappings]}
 
     @classmethod
     def from_dict(cls, data: dict) -> "ParseSpec":
@@ -130,4 +134,4 @@ class ParseSpec:
                    delimiter_mode=DelimiterMode(data["delimiter_mode"]), infer_types=data["infer_types"],
                    unit_rules_path=data.get("unit_rules_path"), null_on_mismatch=data.get("null_on_mismatch", False),
                    default_rules=data.get("default_rules", False), min_match_ratio=data.get("min_match_ratio"),
-                   column_types=data.get("column_types", {}))
+                   column_types=data.get("column_types", {}), value_mappings=data.get("value_mappings", ()))

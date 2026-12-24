@@ -6,6 +6,7 @@ import polars as pl
 
 from cdw.domain.parsing import ColumnUnit, ParseSpec
 from cdw.domain.unit_rules import UnitRules
+from cdw.domain.value_mappings import index_mappings
 from cdw.infrastructure.temporal import parse_temporal
 
 
@@ -64,13 +65,31 @@ def _resolve(column, values, category, unit, source, policy, threshold):
     return (values.rename(column.name) if convert else column), report
 
 
-def _convert_column(column, rules, policy):
+def _map_cells(column, rules, mappings):
+    # Built-in markers and explicit replacements both match the original token.
+    original = column.str.strip_chars()
+    zeros = original.is_in(list(rules.zero_values.difference(mappings))).fill_null(False)
+    nulls = original.is_in(list(rules.null_values.difference(mappings))) | original.eq("")
+    text = original
+    mapped = None
+    if mappings:
+        matches = original.is_in(list(mappings)).fill_null(False)
+        if matches.any():
+            mapped = matches
+            column = original.replace_strict(mappings, default=column, return_dtype=pl.String)
+            text = column.str.strip_chars()
+            nulls = nulls | text.is_null()
+            zeros = zeros | (mapped & text.eq("0").fill_null(False))
+    return column, text, nulls, zeros, mapped
+
+
+def _convert_column(column, rules, policy, mappings):
     kind = policy.column_types.get(column.name)
+    if kind == "string" and not mappings:
+        return column, None
+    column, text, nulls, zeros, mapped = _map_cells(column, rules, mappings)
     if kind == "string":
         return column, None
-    text = column.str.strip_chars()
-    nulls = text.eq("") | text.is_in(list(rules.null_values))
-    zeros = text.is_in(list(rules.zero_values)).fill_null(False)
     source = text.set((nulls | zeros).fill_null(True), None)
     numeric_text = source.set(zeros, "0")
     if kind in ("integer", "float", None):
@@ -80,6 +99,18 @@ def _convert_column(column, rules, policy):
         if (numeric is not None and numeric.null_count() < len(column)
                 and numeric.null_count() == numeric_text.null_count()):
             return numeric.rename(column.name), None
+
+    # A dash means a missing estimate only when FINISH_TIME contains a real
+    # calendar value. A numeric or all-dash column keeps the normal zero rule.
+    if (policy.default_rules and column.name.casefold() == "finish_time"
+            and kind in (None, "date", "datetime") and "-" not in mappings and zeros.any()):
+        dates = text.set((nulls | text.eq("-")).fill_null(True), None)
+        temporal = _temporal(dates, kind)
+        if (temporal is not None and temporal.dtype in (pl.Date, pl.Datetime)
+                and temporal.null_count() < len(temporal)):
+            if kind:
+                return _resolve(column, temporal, kind, "", dates, policy, 0)
+            return temporal, None
 
     if kind in TEMPORAL:
         dates = text.set(nulls.fill_null(True), None)
@@ -92,10 +123,10 @@ def _convert_column(column, rules, policy):
         if temporal is not None:
             return temporal, None
 
-    return _convert_quantity(column, source, zeros, kind, rules, policy)
+    return _convert_quantity(column, source, zeros, kind, rules, policy, mapped)
 
 
-def _convert_quantity(column, source, zeros, kind, rules, policy):
+def _convert_quantity(column, source, zeros, kind, rules, policy, mapped):
     # Only distinct suffixes cross into Python. Their counts include all rows.
     parts = source.str.extract_groups(QUANTITY)
     suffix = parts.struct.field("unit")
@@ -111,6 +142,11 @@ def _convert_quantity(column, source, zeros, kind, rules, policy):
         values = values.set(~values.is_finite().fill_null(False), None)
     else:
         values = pl.Series(column.name, [None] * len(column), dtype=pl.Float64)
+    if mapped is not None:
+        # A numeric replacement without a suffix is in the category's base unit.
+        numbers = source.cast(pl.Float64, strict=False)
+        direct = mapped & numbers.is_finite().fill_null(False)
+        values = numbers.zip_with(direct, values)
     values = values.set(zeros, 0.0)
     ratio = rules.min_match_ratio if policy.min_match_ratio is None else policy.min_match_ratio
     return _resolve(column, values, category, rules.typical[category], source, policy, 0 if kind else ratio)
@@ -118,8 +154,10 @@ def _convert_quantity(column, source, zeros, kind, rules, policy):
 
 def convert_columns(frame: pl.DataFrame, rules: UnitRules, policy: ParseSpec):
     columns, reports = [], []
+    index = index_mappings(rules.value_mappings, policy.value_mappings)
     for column in frame:
-        converted, report = _convert_column(column, rules, policy)
+        mappings = index.get(None, {}) | index.get(column.name.casefold(), {})
+        converted, report = _convert_column(column, rules, policy, mappings)
         columns.append(converted)
         if report:
             reports.append(report)

@@ -17,6 +17,7 @@ import struct
 from uuid import UUID
 
 from cdw.domain.contracts import Preset, WriteMode
+from cdw.domain.parsing import ParseSpec
 from cdw.i18n import tr
 
 
@@ -33,7 +34,7 @@ class WireCodec:
     CONTRACT_MODULES = (
         "cdw.domain.contracts", "cdw.domain.appearance", "cdw.domain.workspace",
         "cdw.domain.filtering", "cdw.domain.tasks", "cdw.domain.execution",
-        "cdw.domain.schedules", "cdw.domain.parsing", "cdw.domain.plans",
+        "cdw.domain.schedules", "cdw.domain.parsing", "cdw.domain.plans", "cdw.domain.value_mappings",
     )
 
     def __init__(self):
@@ -62,6 +63,8 @@ class WireCodec:
             if type(value) is Preset:
                 # Older v2 peers require this argument. Keep it out of persisted presets.
                 data["write_mode"] = self.encode(WriteMode.REPLACE)
+            if type(value) is ParseSpec and not value.value_mappings:
+                data.pop("value_mappings")
             return {"$type": f"{type(value).__module__}.{type(value).__name__}", "fields": data}
         if isinstance(value, Mapping):
             return {"$map": [[self.encode(key), self.encode(item)] for key, item in value.items()]}

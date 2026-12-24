@@ -14,6 +14,10 @@ _ISO = re.compile(
 )
 _CLOCK = re.compile(r"(?i)\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:\s*[ap]\.?m\.?)?")
 _YEAR = re.compile(r"(?<!\d)\d{4}(?!\d)")
+# bjobs appends a finish estimate code to a complete timestamp.
+_LSF_FINISH = re.compile(
+    r"((?:[A-Za-z]{3}\s+)?[A-Za-z]{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s+\d{4})\s+[ELX]"
+)
 _MERIDIEM = re.compile(r"(?i)\d\s*[ap]\.?m\.?\b")
 _CHINESE_CLOCK = re.compile(r"(\d{1,2})\s*[时時点點]\s*(\d{1,2})\s*分(?:\s*(\d{1,2})\s*秒)?")
 _DEFAULT = datetime(2000, 1, 1)
@@ -83,6 +87,8 @@ def parse_temporal(text: str) -> date | time | None:
             year = _YEAR.search(text)
             if year is None or not any(c.isdecimal() for c in text[:year.start()] + text[year.end():]):
                 return None
+            if text.endswith(("L", "E", "X")) and (finish := _LSF_FINISH.fullmatch(text)):
+                text = finish[1]
             value = _general(text)
         if isinstance(value, datetime) and value.tzinfo is not None:
             return value.astimezone(timezone.utc)

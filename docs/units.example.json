@@ -5,10 +5,10 @@
   "data": {
     "priority": 30,
     "units": [
-      {"units": ["kb", "k"], "ignorecase": true, "typical": true, "factor": 1},
+      {"units": ["kb", "k", "kbytes"], "ignorecase": true, "typical": true, "factor": 1},
       {"units": ["Kilobyte", "Kbyte"], "ignorecase": false, "typical": false, "factor": 1},
-      {"units": ["mb", "m"], "ignorecase": true, "factor": 1000},
-      {"units": ["gb", "g"], "ignorecase": true, "factor": 1000000},
+      {"units": ["mb", "m", "mbyte", "mbytes"], "ignorecase": true, "factor": 1000},
+      {"units": ["gb", "g", "gbyte", "gbytes"], "ignorecase": true, "factor": 1000000},
       {"units": ["B", "byte"], "factor": 0.001}
     ]
   },

@@ -402,6 +402,69 @@ def test_json_unit_rules_preview_and_collect_over_server(application, remote_ser
         application.processEvents()
 
 
+def test_value_mappings_reparse_preview_and_persist_on_server(application, remote_service, tmp_path):
+    dialog = PresetDialog(remote_service)
+    dialog.name_edit.setText("mapped")
+    dialog.cwd_edit.setText(str(tmp_path))
+    program = "open('calls','a').write('x');print('id,mem,state\\n?,?,?\\n12,5Mbytes,RUN')"
+    dialog.command_edit.setText(shlex.join((sys.executable, "-c", program)))
+    dialog.show()
+
+    def wait_preview():
+        deadline = time.monotonic() + 10
+        while dialog._preview_busy and time.monotonic() < deadline:
+            QTest.qWait(20)
+        QTest.qWait(260)
+        assert not dialog._preview_busy and not dialog.feedback.text()
+
+    def configure(editor):
+        table = editor.mapping_table
+        for i in range(3):
+            editor.add_mapping.click()
+            table.cellWidget(i, 2).setText("?")
+        editor.apply_button.click()
+        assert editor.isVisible() and editor.feedback.text()
+        for row, name in ((1, "mem"), (2, "state")):
+            table.cellWidget(row, 0).setCurrentIndex(1)
+            column = table.cellWidget(row, 1)
+            assert column.isEnabled() and column.findText(name) >= 0
+            column.setCurrentIndex(column.findText(name))
+            table.cellWidget(row, 3).setCurrentIndex(row)
+        table.cellWidget(2, 4).setText("미정")
+        editor.apply_button.click()
+        assert not editor.isVisible()
+
+    try:
+        dialog.preview_button.click()
+        wait_preview()
+        edit_rules(application, dialog, configure)
+        wait_preview()
+        expected = ((None, 0, "미정"), (12, 5000, "RUN"))
+        assert dialog._preview_result.rows == expected
+        assert (tmp_path / "calls").read_text() == "x"
+        dialog.save_button.click()
+        assert dialog.saved_preset is not None, dialog.feedback.text()
+        saved = remote_service.get_preset(dialog.saved_preset.id)
+        reopened = PresetDialog(remote_service, saved)
+        reopened.show()
+
+        def cancel_edit(editor):
+            table = editor.mapping_table
+            assert table.rules() == saved.parsing.value_mappings
+            table.cellWidget(1, 5).click()
+            assert table.rowCount() == 2
+            editor.reject()
+
+        edit_rules(application, reopened, cancel_edit)
+        assert reopened._candidate() == saved
+        reopened.close()
+        remote_service.collect(saved.id)
+        assert remote_service.query(saved.id, "SELECT * FROM source.command_result").rows == expected
+    finally:
+        dialog.close()
+        application.processEvents()
+
+
 def test_click_preview_header_retypes_cached_output_and_persists_by_name(application, remote_service, tmp_path):
     dialog = PresetDialog(remote_service)
     dialog.name_edit.setText("manual")

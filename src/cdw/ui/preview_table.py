@@ -24,6 +24,10 @@ class PreviewTable(CdwTableWidget):
         self._column_types = {}
         self.horizontalHeader().sectionClicked.connect(self._choose_column_type)
 
+    @property
+    def columns(self):
+        return self._result.columns if self._result is not None else ()
+
     def reset_preview(self):
         self._result = None
         self.setRowCount(0)

@@ -167,7 +167,6 @@ class WindowChromeController(QObject):
         self._drag_edges = self.EMPTY_EDGES
         self._press_global = QPoint()
         self._initial_geometry = QRect()
-        self._cursor_widget = None
         self._previous_cursor = None
         self._had_cursor = False
         # Apply the combined flags: QMainWindow's single-flag setter can discard
@@ -188,16 +187,6 @@ class WindowChromeController(QObject):
     def host(self):
         reference = getattr(self, "_host_ref", None)
         return reference() if reference is not None else None
-
-    @property
-    def _cursor_widget(self):
-        reference = getattr(self, "_cursor_widget_ref", None)
-        return reference() if reference is not None else None
-
-    @_cursor_widget.setter
-    def _cursor_widget(self, widget):
-        # Hovering the host must not recreate a host -> controller -> host cycle.
-        self._cursor_widget_ref = weakref.ref(widget) if widget is not None else None
 
     def apply_style(self, style):
         if self.host is None:
@@ -267,27 +256,27 @@ class WindowChromeController(QObject):
         return False
 
     def _reset_cursor(self):
-        if self._cursor_widget is not None:
-            try:
-                if self._had_cursor:
-                    self._cursor_widget.setCursor(self._previous_cursor)
-                else:
-                    self._cursor_widget.unsetCursor()
-            except RuntimeError:
-                pass
-        self._cursor_widget = None
+        if self._previous_cursor is None:
+            return
+        if self._had_cursor:
+            self.host.setCursor(self._previous_cursor)
+        else:
+            self.host.unsetCursor()
+        self._previous_cursor = None
 
-    def _set_edge_cursor(self, widget, edges):
-        if widget is not self._cursor_widget:
-            self._reset_cursor()
+    def _set_edge_cursor(self, edges):
+        # Mouse moves propagate through scroll viewports whose Python wrappers
+        # can disappear between events. Only the window owns the resize cursor.
         if not edges:
             self._reset_cursor()
             return
-        if self._cursor_widget is None:
-            self._cursor_widget = widget
-            self._previous_cursor = widget.cursor()
-            self._had_cursor = widget.testAttribute(Qt.WA_SetCursor)
-        widget.setCursor(self.CURSOR_BY_EDGES[edges])
+        host = self.host
+        if self._previous_cursor is None:
+            self._previous_cursor = host.cursor()
+            self._had_cursor = host.testAttribute(Qt.WA_SetCursor)
+        shape = self.CURSOR_BY_EDGES[edges]
+        if host.cursor().shape() != shape:
+            host.setCursor(shape)
 
     def _begin_drag(self, mode, global_position, edges=EMPTY_EDGES):
         handle = self.host.windowHandle()
@@ -331,6 +320,7 @@ class WindowChromeController(QObject):
     def _end_drag(self):
         self._drag_mode = None
         self._drag_edges = self.EMPTY_EDGES
+        self._reset_cursor()
         if QWidget.mouseGrabber() is self.host:
             self.host.releaseMouse()
 
@@ -353,21 +343,20 @@ class WindowChromeController(QObject):
                 self.titlebar.refresh_window()
             if kind in (QEvent.Hide, QEvent.Close, QEvent.WindowDeactivate):
                 self._end_drag()
+            elif kind in (QEvent.Leave, QEvent.WindowStateChange) and self._drag_mode is None:
                 self._reset_cursor()
-        if kind == QEvent.Leave and watched is self._cursor_widget and self._drag_mode is None:
-            self._reset_cursor()
         if kind not in self.MOUSE_EVENTS or not isinstance(watched, QWidget) or watched.window() is not self.host:
             return False
         global_position = event.globalPosition().toPoint()
         position = self.host.mapFromGlobal(global_position)
         edges = self._resize_edges(position)
-        if edges and self._content_owns_pointer(watched, position):
+        if edges and self._content_owns_pointer(host.childAt(position) or watched, position):
             edges = self.EMPTY_EDGES
         if kind == QEvent.MouseMove:
             if self._drag_mode is not None:
                 self._move_fallback(global_position)
                 return True
-            self._set_edge_cursor(watched, edges)
+            self._set_edge_cursor(edges)
         elif kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton and self._drag_mode is not None:
             self._end_drag()
             return True

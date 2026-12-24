@@ -22,6 +22,7 @@ from cdw.domain.contracts import (
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.domain.serialization import migrate_preset_document_v1, preset_from_dict, preset_to_dict
 from cdw.domain.unit_rules import UnitRules
+from cdw.domain.value_mappings import ValueMapping
 from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.runner import SubprocessRunner
 
@@ -94,6 +95,94 @@ def test_named_month_timestamps_with_trailing_year():
 
 
 @pytest.mark.parametrize("manual", [False, True])
+def test_bjobs_finish_estimates_and_memory(manual):
+    raw = ("FINISH_TIME^MEM\n"
+           "Dec 23 18:59:04 2026 L^1.5 Gbytes\n"
+           "Dec  2 09:00:00 2026   E^256Mbytes\n"
+           "Wed Dec 23 00:00:00 2026 X^8 Kbytes\n"
+           "Dec 23 19:12:00 2026^2GB\n"
+           "-^-\n")
+    types = {"FINISH_TIME": "datetime", "MEM": "unit:data"} if manual else {}
+    preset = collection_preset(raw, csv_delimiter="^", parsing=ParseSpec(default_rules=True, column_types=types))
+    parser = OutputParser()
+    frame, reports = parser.parse_with_units(raw, preset, parser.load_rules(preset))
+    assert frame.dtypes == [pl.Datetime("us"), pl.Float64]
+    assert frame.rows() == [
+        (datetime(2026, 12, 23, 18, 59, 4), 1500000),
+        (datetime(2026, 12, 2, 9), 256000),
+        (datetime(2026, 12, 23), 8),
+        (datetime(2026, 12, 23, 19, 12), 2000000),
+        (None, 0),
+    ]
+    assert reports[-1].category == "data" and reports[-1].unit == "kb"
+
+
+def test_finish_estimate_preserves_raw_text_and_rejects_bad_dates():
+    missing = parse_default("finish_time\n-\nN/A\n")["finish_time"]
+    assert missing.dtype == pl.Int64 and missing.to_list() == [0, None]
+    assert parse_default("finish_time\n-\n-\n").rows() == [(0,), (0,)]
+    assert parse_default("finish_time\n150\n-\n").rows() == [(150,), (0,)]
+    assert parse_default("finish_time\n18:30\n-\n").rows() == [("18:30",), ("-",)]
+    assert parse_default("finish_time\n2026-12-23\n-\n").rows() == [(date(2026, 12, 23),), (None,)]
+    raw = "finish_time\nDec 23 18:59:04 2026 L\n-\n"
+    assert parse_default(raw)["finish_time"].to_list() == [datetime(2026, 12, 23, 18, 59, 4), None]
+    assert parse_default(raw, column_types={"finish_time": "string"})["finish_time"].to_list() == raw.splitlines()[1:]
+    for invalid in ("Feb 30 18:59:04 2026 L", "Dec 23 18:59:04 2026 Q", "Dec 23 18:59:04 L"):
+        assert parse_default(raw + invalid + "\n")["finish_time"].to_list() == raw.splitlines()[1:] + [invalid]
+
+
+def test_mappings_override_numeric_date_and_text_defaults_without_chaining():
+    raw = ('code,"Queue,Name",count,mem,FINISH_TIME\n'
+           ' -, -, -, -, -\n'
+           'RUN,-done,3,1Mbytes,Dec 23 18:59:04 2026 X\n'
+           'x,x,NA,NA,NA\n')
+    rules = (ValueMapping("-", None), ValueMapping("-", "0", "count"),
+             ValueMapping("-", "RUN", "queue,name"), ValueMapping("RUN", "실행 중"),
+             ValueMapping("NA", None), ValueMapping("NA", "-1", "MEM"))
+    result = parse_default(raw, value_mappings=rules, column_types={"code": "string"})
+    assert result.rows() == [(None, "RUN", 0, None, None),
+                             ("실행 중", "-done", 3, 1000., datetime(2026, 12, 23, 18, 59, 4)),
+                             ("x", "x", None, -1., None)]
+    assert parse_default(raw, value_mappings=tuple(reversed(rules))).rows() == result.rows()
+    # An explicit replacement for a dash owns the decision even for a valid finish estimate.
+    dates = "finish_time\n-\nDec 23 18:59:04 2026 L\n"
+    assert parse_default(dates, value_mappings=[ValueMapping("-", "0")]).rows() == [
+        ("0",), ("Dec 23 18:59:04 2026 L",)]
+    assert parse_default("v\n-\nN/A\n", value_mappings=[
+        ValueMapping("-", "N/A"), ValueMapping("N/A", "unknown")]).rows() == [("N/A",), ("unknown",)]
+
+
+def test_json_mappings_by_column_and_preset_precedence(tmp_path):
+    data = json.loads(EXAMPLE_RULES.read_text(encoding="utf-8"))
+    data["value_mappings"] = [{"source": "?", "target": 0},
+                              {"source": "?", "target": -1, "column": "id"},
+                              {"source": "?", "target": "wait", "column": "state"}]
+    path = tmp_path / "units.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    policy = ParseSpec(unit_rules_path=str(path))
+    raw = "id,state,mem,other\n?,?,?,?\n7,RUN,1MB,2\n"
+    assert OutputParser().parse(raw.encode(), collection_preset(parsing=policy)).row(0) == (-1, "wait", 0, 0)
+    policy = replace(policy, value_mappings=[ValueMapping("?", None), ValueMapping("?", "ok", "STATE")])
+    preset = collection_preset(raw, parsing=policy)
+    assert preset_from_dict(json.loads(json.dumps(preset_to_dict(preset)))) == preset
+    assert OutputParser().parse(raw.encode(), preset).rows() == [(-1, "ok", None, None), (7, "RUN", 1000, 2)]
+
+
+@pytest.mark.parametrize("entries", [
+    None, {}, [1], [{"source": "x"}], [{"source": "x", "target": False}],
+    [{"source": "x", "column": " ", "target": None}],
+    [{"source": "x", "target": None, "col": "id"}],
+    [{"source": "x", "target": 0}, {"source": " x ", "target": None}],
+    [{"source": "-", "target": 1, "column": "ID"}, {"source": "-", "target": 0, "column": "id"}],
+])
+def test_invalid_or_duplicate_value_mappings_are_rejected(entries):
+    with pytest.raises(ValueError):
+        ParseSpec(value_mappings=entries)
+    with pytest.raises(ValueError):
+        UnitRules({"value_mappings": entries, "data": [{"units": ["k"], "typical": True}]})
+
+
+@pytest.mark.parametrize("manual", [False, True])
 def test_multilingual_calendar_values_and_localized_clocks(manual):
     raw = ("day,event\n"
            "22 Dec 2026,Dec 22 14:05:50 2026\n"
@@ -133,6 +222,14 @@ def test_temporal_cache_reuses_parses_across_columns_and_reads():
     info = parse_temporal.cache_info()
     assert info.misses == 1 and info.hits == 79 and info.maxsize is not None
     assert parse_default(raw, column_types={"day1": "string"}).dtypes == [pl.String, pl.Date]
+
+
+@pytest.mark.parametrize("rules", [None, EXAMPLE_RULES])
+def test_memory_byte_aliases_share_the_existing_decimal_scale(rules):
+    raw = "size\n1Gbyte\n2.5 gBYTES\n3 Mbyte\n4MBYTES\n5 MB\n"
+    policy = ParseSpec(default_rules=rules is None, unit_rules_path=str(rules) if rules else None)
+    frame = OutputParser().parse(raw.encode(), collection_preset(raw, parsing=policy))
+    assert frame["size"].to_list() == [1000000, 2500000, 3000, 4000, 5000]
 
 
 @pytest.mark.parametrize("rules", [None, EXAMPLE_RULES])

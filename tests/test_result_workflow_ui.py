@@ -11,7 +11,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from qtpy.QtCore import QEvent, Qt, QTimer
+from qtpy.QtCore import QEvent, QPoint, Qt, QTimer
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QLabel, QTabBar
@@ -26,7 +26,7 @@ from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import ResultTab
-from cdw.ui.widgets import CdwLineEdit, CdwMenu, CdwMessageBox
+from cdw.ui.widgets import CdwLineEdit, CdwMenu, CdwMessageBox, CdwSectionSplitter
 from helpers import make_preset, stop_server
 
 
@@ -212,6 +212,64 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     assert window.page(PageId.SQL).result_tabs.current_pane() is saved
     query(application, window, check)
     assert page.result_tabs.tabText(2) == "host_inventory"
+
+
+def test_resize_cursor_clears_over_scrollable_page(application, window):
+    page = window.page(PageId.SQL)
+    QTest.qWait(300)
+    y = page.mapTo(window, page.rect().center()).y()
+
+    def hover(x):
+        point = QPoint(x, y)
+        target = window.childAt(point) or window
+        QTest.mouseMove(target, target.mapFrom(window, point), delay=5)
+        application.processEvents()
+
+    previous = page.cursor().shape()
+    for edge, inside in ((window.width() - 3, window.width() - 14), (2, 14)):
+        hover(inside)
+        hover(edge)
+        assert window.windowHandle().cursor().shape() == Qt.SizeHorCursor
+        hover(inside)
+        assert window.windowHandle().cursor().shape() == Qt.ArrowCursor
+        assert page.cursor().shape() == previous
+
+
+def test_drag_results_over_sql_input_keeps_header_and_query(application, window):
+    page = window.page(PageId.SQL)
+    sql = "SELECT * FROM range(200)"
+    query(application, window, sql)
+    QTest.qWait(300)
+    split = page.findChild(CdwSectionSplitter, "query_split")
+    handle = split.handle(1)
+
+    def drag(dy):
+        center = handle.rect().center()
+        QTest.mousePress(handle, Qt.LeftButton, pos=center)
+        QTest.mouseMove(handle, center + QPoint(0, dy), delay=20)
+        QTest.mouseRelease(handle, Qt.LeftButton, pos=center)
+        application.processEvents()
+
+    editor = page.sql_editor
+    editor.setFocus()
+    before = page.results.height()
+    height = editor.height()
+    assert height > 0
+    drag(-split.height())
+    assert editor.height() == 0 and not editor.isEnabled()
+    assert page.results.height() >= before + height
+    panel = split.widget(0)
+    for widget in (panel.heading, page.query_button):
+        assert widget.isVisible() and panel.rect().contains(widget.geometry())
+    window.resize(window.width(), window.height() + 60)
+    application.processEvents()
+    assert editor.height() == 0
+    QTest.mouseClick(page.query_button, Qt.LeftButton)
+    idle(application, window)
+    assert page.result_tabs.count() == 2
+    drag(height)
+    assert editor.isEnabled() and editor.height() > 0
+    assert editor.toPlainText() == sql
 
 
 def test_closed_tab_frees_result_and_reuses_lowest_available_label(application, window):

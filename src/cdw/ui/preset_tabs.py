@@ -157,10 +157,15 @@ class ParsingTab(PresetTab):
         self.edit_rules_button.setEnabled(self.infer_types_combo.currentData() == "rules")
 
     def _edit_rules(self):
-        dialog = RulesDialog(self, self.rules.path, self.rules.min_match_ratio, self.rules.null_on_mismatch)
+        columns = self.preview.preview_table.columns
+        if self.column_mode_combo.currentData() == ColumnCountMode.FIXED:
+            columns = self.column_names_edit.toPlainText().splitlines() or columns
+        dialog = RulesDialog(self, self.rules.path, self.rules.min_match_ratio, self.rules.null_on_mismatch,
+                             columns=columns, mappings=self.rules.value_mappings)
         if dialog.exec() == CdwDialog.Accepted:
             self.rules.update(dialog.path, dialog.threshold.value() / 100,
                                dialog.mismatch_combo.currentData(), dialog.categories)
+            self.rules.value_mappings = dialog.value_mappings
             self.conversion_changed.emit()
         dialog.deleteLater()
 

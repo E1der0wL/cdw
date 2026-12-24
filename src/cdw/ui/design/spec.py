@@ -185,7 +185,7 @@ METRICS = MappingProxyType({
     "minimum_width": MetricRule(960),
     "minimum_height": MetricRule(640),
     "dialog_width": MetricRule(700, MetricMode.SCALED),
-    "rules_dialog_width": MetricRule(460, MetricMode.SCALED),
+    "rules_dialog_width": MetricRule(760, MetricMode.SCALED),
     "dialog_height": MetricRule(660, MetricMode.SCALED),
 })
 

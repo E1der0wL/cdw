@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import sys
 
+from cdw.domain.value_mappings import normalize_mappings
 from cdw.i18n import tr
 
 
@@ -35,6 +36,7 @@ class UnitRules:
             raise ValueError(tr("units.ratio_error"))
         self.null_values = self._tokens(data.get("null_values", []))
         self.zero_values = self._tokens(data.get("zero_values", []))
+        self.value_mappings = normalize_mappings(data.get("value_mappings", ()))
         if self.null_values & self.zero_values:
             raise ValueError(tr("units.mapping"))
         self.typical = {}
@@ -42,7 +44,7 @@ class UnitRules:
         self._exact = {}
         self._folded = {}
         for category, spec in data.items():
-            if category in ("null_values", "zero_values", "min_match_ratio"):
+            if category in ("null_values", "zero_values", "min_match_ratio", "value_mappings"):
                 continue
             if isinstance(spec, list):
                 spec = {"units": spec}

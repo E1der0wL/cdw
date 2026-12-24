@@ -10,6 +10,7 @@ from cdw.domain.unit_rules import UnitRules
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.value_mappings import ValueMappingTable
 from cdw.ui.widgets import (
     CdwActionLineEdit, CdwButton, CdwComboBox, CdwDialog, CdwDialogButtonBox,
     CdwDoubleSpinBox, CdwFileDialog, CdwFormLayout, CdwHBoxLayout, CdwLabel,
@@ -20,7 +21,7 @@ DEFAULT_RULES = files("cdw").joinpath("assets/units.json")
 
 
 class RulesDialog(CdwDialog):
-    def __init__(self, parent, path, ratio, null_on_mismatch):
+    def __init__(self, parent, path, ratio, null_on_mismatch, *, columns=(), mappings=()):
         super().__init__(parent, theme=parent.theme)
         self.setWindowTitle(tr("units.edit_rules"))
         layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
@@ -54,10 +55,18 @@ class RulesDialog(CdwDialog):
         self.mismatch_combo.addItem(tr("units.null"), True)
         self.mismatch_combo.setCurrentIndex(int(null_on_mismatch))
         self.form.addRow(tr("units.mismatch"), self.mismatch_combo)
+        toolbar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
+        toolbar.addWidget(CdwLabel(tr("units.value_mappings"), role=TextRole.SECTION_HEADING, theme=self.theme))
+        toolbar.addStretch()
+        self.add_mapping = CdwButton(tr("common.add"), icon=IconName.ADD, theme=self.theme)
+        toolbar.addWidget(self.add_mapping)
+        layout.addLayout(toolbar)
+        self.mapping_table = ValueMappingTable(columns, mappings, theme=self.theme)
+        self.add_mapping.clicked.connect(lambda: self.mapping_table.add_rule())
+        layout.addWidget(self.mapping_table, 1)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
-        layout.addStretch()
         buttons = CdwDialogButtonBox(theme=self.theme)
         self.apply_button = buttons.add_action(tr("units.apply"), CdwDialogButtonBox.AcceptRole, primary=True)
         buttons.add_action(tr("common.cancel"), CdwDialogButtonBox.RejectRole)
@@ -102,6 +111,7 @@ class RulesDialog(CdwDialog):
     def _apply(self):
         try:
             self.categories = UnitRules.from_json(self._read()).typical
+            self.value_mappings = self.mapping_table.rules()
         except (OSError, ValueError, RecursionError) as error:
             self.feedback.setText(str(error))
             self.feedback.show()

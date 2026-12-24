@@ -1,0 +1,76 @@
+"""Preset-local replacement rules for delimited input."""
+
+from qtpy.QtWidgets import QHeaderView
+
+from cdw.domain.value_mappings import ValueMapping, normalize_mappings
+from cdw.i18n import tr
+from cdw.ui.design.icons import IconName
+from cdw.ui.widgets import CdwComboBox, CdwIconButton, CdwLineEdit, CdwListTable
+
+
+class ValueMappingTable(CdwListTable):
+    def __init__(self, columns, mappings, *, theme):
+        headers = (tr("units.scope"), tr("units.column"), tr("units.source_value"),
+                   tr("units.action"), tr("units.target_value"), "")
+        super().__init__(headers, theme=theme)
+        self.setObjectName("value_mappings")
+        self.columns = tuple(dict.fromkeys(c.strip() for c in columns if c.strip()))
+        header = self.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        for index in (0, 3, 5):
+            header.setSectionResizeMode(index, QHeaderView.ResizeToContents)
+        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        for rule in mappings:
+            self.add_rule(rule)
+
+    def add_rule(self, rule=None):
+        row = self.rowCount()
+        self.insertRow(row)
+        scope = CdwComboBox(theme=self.theme)
+        scope.setMinimumContentsLength(6)
+        scope.addItems((tr("units.all_columns"), tr("units.one_column")))
+        column = CdwComboBox(theme=self.theme)
+        column.setEditable(True)
+        column.setInsertPolicy(CdwComboBox.NoInsert)
+        column.setMinimumContentsLength(4)
+        column.addItems(self.columns)
+        column.setCurrentIndex(-1)
+        column.setEnabled(False)
+        scope.currentIndexChanged.connect(lambda i: column.setEnabled(i == 1))
+        source = CdwLineEdit(theme=self.theme)
+        action = CdwComboBox(theme=self.theme)
+        action.setMinimumContentsLength(6)
+        action.addItems(("NULL", "0", tr("units.custom_value")))
+        target = CdwLineEdit(theme=self.theme)
+        target.setEnabled(False)
+        action.currentIndexChanged.connect(lambda i: target.setEnabled(i == 2))
+        remove = CdwIconButton(icon=IconName.DELETE, theme=self.theme)
+        remove.setAccessibleName(tr("common.delete"))
+        remove.setToolTip(tr("common.delete"))
+        remove.clicked.connect(lambda: self.removeRow(self.indexAt(remove.pos()).row()))
+        for index, field in enumerate((scope, column, source, action, target, remove)):
+            self.setCellWidget(row, index, field)
+        if rule is None:
+            self.setCurrentCell(row, 2)
+            self.scrollToBottom()
+            source.setFocus()
+            return
+        if rule.column is not None:
+            scope.setCurrentIndex(1)
+            column.setEditText(rule.column)
+        source.setText(rule.source)
+        if rule.target == "0":
+            action.setCurrentIndex(1)
+        elif rule.target is not None:
+            action.setCurrentIndex(2)
+            target.setText(rule.target)
+
+    def rules(self):
+        values = []
+        for row in range(self.rowCount()):
+            scope, column, source, action, target = (self.cellWidget(row, i) for i in range(5))
+            name = column.currentText() if scope.currentIndex() == 1 else None
+            value = (None, "0", target.text())[action.currentIndex()]
+            values.append(ValueMapping(source.text(), value, name))
+        return normalize_mappings(values)
