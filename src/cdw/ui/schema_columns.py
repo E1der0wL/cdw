@@ -2,6 +2,7 @@
 from qtpy.QtCore import QPersistentModelIndex, Qt, Signal
 from qtpy.QtWidgets import QHeaderView, QTableWidgetItem
 
+from cdw.domain.contracts import UniqueKey
 from cdw.domain.schema import COLUMN_TYPES, Column
 from cdw.i18n import tr
 from cdw.ui.row_editor import RowDeleteButton
@@ -15,6 +16,8 @@ class SchemaColumns(CdwListTable):
         super().__init__((tr("keys.hint"), tr("schema.dtype"), tr("schema.required"),
                           tr("schema.key"), tr("schema.index"), ""), theme=theme)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        for column in (2, 3, 4):
+            self.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         self.itemChanged.connect(self._changed)
 
     def fit_columns(self, *, fill_column=None):
@@ -69,14 +72,16 @@ class SchemaColumns(CdwListTable):
             self.scrollToBottom()
             name.setFocus()
 
-    def load(self, columns, schema=None):
+    def load(self, columns, *, keys=UniqueKey(), indexes=(), locked=False):
         self.setRowCount(0)
-        self.setColumnHidden(5, schema is not None)
+        self.setColumnHidden(5, locked)
         self.blockSignals(True)
         try:
             for column in columns:
-                self.add_column(column, key=schema and column.name in schema.keys.unique_columns,
-                                indexed=schema and column.name in schema.indexes, locked=schema is not None)
+                key = column.name in keys.unique_columns
+                self.add_column(column, key=key, indexed=column.name in indexes, locked=locked)
+                if key and not locked:
+                    self._changed(self.item(self.rowCount() - 1, 3))
         finally:
             self.blockSignals(False)
         self.keys_changed.emit()

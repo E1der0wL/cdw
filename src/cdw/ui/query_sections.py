@@ -28,6 +28,7 @@ class CatalogTree(CdwTreeWidget):
     def __init__(self, *, theme):
         super().__init__(theme=theme)
         self.linked_files = {}
+        self.tables = ()
         self.setHeaderLabels(self.CATALOG_COLUMNS)
         self.setRootIsDecorated(True)
         self.setTreePosition(1)
@@ -55,6 +56,7 @@ class CatalogTree(CdwTreeWidget):
         return item.data(0, self.FILE_ROLE)
 
     def show_tables(self, tables) -> None:
+        self.tables = tuple(tables)
         selected_file = self.selected_file()
         current = self.currentItem()
         selected_table = current.data(0, Qt.UserRole) if selected_file and current else None
@@ -74,7 +76,7 @@ class CatalogTree(CdwTreeWidget):
             if selected_file == path:
                 self.setCurrentItem(group)
             groups[path] = group
-        for table in tables:
+        for table in self.tables:
             kind = self.CATALOG_TYPE_LABELS[table.storage_mode]
             group = groups.get(table.storage_key)
             item = QTreeWidgetItem([kind if group is None else "", table.display_name,

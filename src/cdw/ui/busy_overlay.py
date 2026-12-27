@@ -27,6 +27,7 @@ _LABELS = {
     Operation.SAVE_EDITS: tr("run.saving"),
     Operation.SAVE_DATABASE: tr("busy.archive"),
     Operation.SCHEMA_LOAD: tr("schema.loading"),
+    Operation.SCHEMA_IMPORT: tr("schema.loading"),
     Operation.SCHEMA_SAVE: tr("schema.saving"),
     Operation.CHANGE: tr("busy.change"),
     Operation.TASK: tr("busy.task"),

@@ -140,6 +140,13 @@ class DuckDBSession:
         self._connect_known(sources)
         return WorkspaceCatalog(self._catalogs, self._updates).tables(self.engine, sources)
 
+    def workspace_catalog(self, table: WorkspaceTable) -> str:
+        self.check_thread()
+        catalog = self._catalogs.get(table.storage_key)
+        if not catalog:
+            raise CdwError(ErrorCode.NOT_FOUND, table.name)
+        return catalog
+
     def has_catalog(self, target: StorageTarget | None) -> bool:
         return target is None or target.key in self._catalogs
 
@@ -286,5 +293,5 @@ class WorkspaceCatalog:
             sql_name = (display_qualified(catalog, name) if memory and schema == MAIN_SCHEMA
                         else display_qualified(catalog, schema, name))
             result.append(WorkspaceTable(sql_name, StorageMode.MEMORY if memory else StorageMode.FILE,
-                                         updated, tuple(fields), key, name, source.id if source else None))
+                                         updated, tuple(fields), key, name, source.id if source else None, schema))
         return result

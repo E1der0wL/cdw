@@ -176,6 +176,9 @@ class ApplicationService:
     def workspace_tables(self) -> list[WorkspaceTable]:
         return self._store.workspace_tables(self.metadata.workspace_sources(include_updates=True))
 
+    def workspace_definition(self, table: WorkspaceTable):
+        return self._store.workspace_definition(table)
+
     def result_snapshot(self, snapshot_id: str, row_indices: tuple[int, ...] | None = None) -> QueryResult:
         return self._store.result_snapshot(snapshot_id, row_indices)
 

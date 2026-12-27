@@ -79,6 +79,49 @@ def read_schema(db, catalog, name, *, allow_unmanaged=False):
     return schema
 
 
+def workspace_definition(db, catalog, table):
+    """Copy only the editable definition, never the source revision or index IDs."""
+    name = table.display_name
+    comment = _comment(db, catalog, name) if table.schema_name == MAIN_SCHEMA else None
+    if comment and _managed(comment[0]):
+        schema = read_schema(db, catalog, name)
+        columns, keys, indexes = schema.columns, schema.keys, schema.indexes
+    else:
+        source = qualified(catalog, table.schema_name, name)
+        rows = db.execute(f"DESCRIBE {source}").fetchall()
+        columns = tuple(Column(r[0], r[1], r[2] == "NO") for r in rows)
+        keys, indexes = _native_keys(db, [catalog, table.schema_name, name], columns)
+    if tuple((c.name, c.dtype) for c in columns) != table.columns:
+        raise _invalid()
+    return columns, keys, indexes
+
+
+def _native_keys(db, params, columns):
+    """Only map native keys and indexes representable by the definition grid."""
+    groups = {tuple(row[0]) for row in db.execute("""
+        SELECT constraint_column_names FROM duckdb_constraints()
+        WHERE database_name=? AND schema_name=? AND table_name=?
+        AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')""", params).fetchall()}
+    names = {alias: c.name for c in columns for alias in (c.name, ident(c.name))}
+    indexes = set()
+    for unique, expressions in db.execute("""
+            SELECT is_unique, try_cast(expressions AS VARCHAR[]) FROM duckdb_indexes()
+            WHERE database_name=? AND schema_name=? AND table_name=?""", params).fetchall():
+        if not expressions or not all(expr in names for expr in expressions):
+            continue
+        fields = tuple(names[expr] for expr in expressions)
+        if unique:
+            groups.add(fields)
+        elif len(fields) == 1:
+            indexes.add(fields[0])
+    keys = UniqueKey()
+    if len(groups) == 1:
+        keys = UniqueKey(next(iter(groups)))
+    elif groups and all(len(group) == 1 for group in groups):
+        keys = UniqueKey(tuple(c.name for c in columns if (c.name,) in groups), KeyMatch.ANY)
+    return keys, tuple(c.name for c in columns if c.name in indexes)
+
+
 def define_table(db, catalog, schema, previous):
     """Never replace a table or drop indexes belonging to another application."""
     table = qualified(catalog, MAIN_SCHEMA, schema.name)

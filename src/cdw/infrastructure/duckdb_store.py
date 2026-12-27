@@ -18,6 +18,7 @@ from cdw.infrastructure.duckdb_mutations import execute_change
 from cdw.infrastructure.duckdb_queries import QueryExecutor, ResultSelection, SnapshotStore
 from cdw.infrastructure.duckdb_session import DuckDBSession, MAIN_SCHEMA, MEMORY_CATALOG, qualified, quote_literal, quote_identifier
 from cdw.infrastructure.duckdb_writer import CollectionWriter
+from cdw.infrastructure.table_schema import workspace_definition
 from cdw.infrastructure.result_exports import EXPORT_ENCODING, TEXT_DELIMITER, csv_text, html_text, json_text, validate_delimiter
 
 
@@ -175,6 +176,13 @@ class DuckDBStore:
 
     def workspace_tables(self, sources: list[WorkspaceSource]) -> list[WorkspaceTable]:
         return self._session.workspace_tables(sources)
+
+    def workspace_definition(self, table: WorkspaceTable):
+        catalog = self._session.workspace_catalog(table)
+        try:
+            return workspace_definition(self._session.engine, catalog, table)
+        except duckdb.Error as exc:
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
 
     def interrupt(self, cancel: threading.Event | None = None) -> None:
         self._session.interrupt(cancel)

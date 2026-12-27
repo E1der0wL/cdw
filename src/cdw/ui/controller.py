@@ -28,6 +28,7 @@ class Operation(StrEnum):
     SAVE_EDITS = "save_edits"
     SAVE_DATABASE = "save_database"
     SCHEMA_LOAD = "schema_load"
+    SCHEMA_IMPORT = "schema_import"
     SCHEMA_SAVE = "schema_save"
     CHANGE = "change"
     TASK = "task"

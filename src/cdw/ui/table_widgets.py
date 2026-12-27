@@ -1,17 +1,73 @@
 """Common presentation and sizing for item-based tables, models and trees."""
 
+from qtpy.QtCore import QEvent, Qt
 from qtpy.QtGui import QFontMetrics
-from qtpy.QtWidgets import QAbstractItemView, QTableView, QTableWidget, QTreeWidget
+from qtpy.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QCheckBox, QRadioButton, QStyle, QStyledItemDelegate,
+    QStyleOptionViewItem, QTableView, QTableWidget, QTreeWidget,
+)
 
-from cdw.ui.design.spec import TextRole
-from cdw.ui.primitives import CONTENT_ALIGNMENT, StyledWidgetMixin
+from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.primitives import CONTENT_ALIGNMENT, CdwHBoxLayout, CdwWidget, StyledWidgetMixin
 
 TABLE_MINIMUM_ROWS = 4
+
+
+class IndicatorDelegate(QStyledItemDelegate):
+    """Move a standalone check mark and its native mouse target together."""
+
+    def _indicator(self, option, index):
+        if index.data(Qt.CheckStateRole) is None or index.data(Qt.DisplayRole):
+            return None
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        style = opt.widget.style()
+        rect = style.subElementRect(QStyle.SE_ItemViewItemCheckIndicator, opt, opt.widget)
+        return opt, style, rect
+
+    def paint(self, painter, option, index):
+        indicator = self._indicator(option, index)
+        if not indicator:
+            return super().paint(painter, option, index)
+        opt, style, rect = indicator
+        opt.features &= ~QStyleOptionViewItem.HasCheckIndicator
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        rect.moveCenter(opt.rect.center())
+        opt.rect = rect
+        opt.state &= ~QStyle.State_HasFocus
+        opt.state |= {Qt.Checked: QStyle.State_On, Qt.Unchecked: QStyle.State_Off,
+                      Qt.PartiallyChecked: QStyle.State_NoChange}[opt.checkState]
+        style.drawPrimitive(QStyle.PE_IndicatorItemViewItemCheck, opt, painter, opt.widget)
+
+    def editorEvent(self, event, model, option, index):
+        if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
+            indicator = self._indicator(option, index)
+            if indicator:
+                option, _, rect = indicator
+                option.rect = option.rect.translated(option.rect.center() - rect.center())
+        return super().editorEvent(event, model, option, index)
 
 
 class TableStyleMixin(StyledWidgetMixin):
     _column_widths = ()
     _fill_column = None
+    _radio_group = None
+
+    def _cell_widget(self, widget):
+        if not isinstance(widget, (QCheckBox, QRadioButton)) or widget.text():
+            return widget
+        if isinstance(widget, QRadioButton) and widget.autoExclusive() and widget.group() is None:
+            if self._radio_group is None:
+                self._radio_group = QButtonGroup(self)
+            self._radio_group.addButton(widget)
+        cell = CdwWidget(theme=self.theme)
+        layout = CdwHBoxLayout(cell, role=LayoutRole.FLUSH, theme=self.theme)
+        layout.setAlignment(Qt.AlignCenter)
+        layout.addWidget(widget, 0, Qt.AlignCenter)
+        return cell
+
+    def setIndexWidget(self, index, widget):
+        super().setIndexWidget(index, self._cell_widget(widget))
 
     def fit_columns(self, *, fill_column=None):
         """Measure once per data change. Only distribute spare space on resize."""
@@ -84,6 +140,10 @@ class CdwTableWidget(TableStyleMixin, QTableWidget):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._table_defaults(theme)
+        self.setItemDelegate(IndicatorDelegate(self))
+
+    def setCellWidget(self, row, column, widget):
+        super().setCellWidget(row, column, self._cell_widget(widget))
 
 
 class CdwListTable(CdwTableWidget):

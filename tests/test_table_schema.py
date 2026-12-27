@@ -5,6 +5,8 @@ import weakref
 import duckdb
 import pytest
 from qtpy.QtCore import Qt
+from qtpy.QtTest import QTest
+from qtpy.QtWidgets import QCheckBox, QRadioButton
 
 from cdw.config import build_config
 from cdw.desktop import DesktopService
@@ -14,7 +16,8 @@ from cdw.domain.schema import Column, TableSchema
 from cdw.ui.database_dialogs import SaveDatabaseDialog
 from cdw.ui.pages.base import PageId
 from cdw.ui.task_dialog import TaskDialog
-from cdw.ui.widgets import CdwFileDialog, CdwMessageBox
+from cdw.ui.widgets import CdwFileDialog, CdwMenu, CdwMessageBox, CdwTableWidget
+from helpers import make_preset
 from test_result_workflow_ui import application, idle, query, window
 from test_task_plans import save_task
 
@@ -82,6 +85,112 @@ def test_schema_page_create_import_reopen_update(application, window, tmp_path, 
     page.save_button.click()
     idle(application, window)
     assert window.service.table_schema(path, "items").indexes == ()
+
+
+def test_schema_imports_live_catalog_without_query(application, window, tmp_path, monkeypatch):
+    service = window.service
+    source = service.create_database(tmp_path / "origin.duckdb")
+    original = service.save_schema(source, definition(KeyMatch.ANY))
+    upload(service, Destination(source, "items"), "SELECT 1::BIGINT id, 'test' tag, 2 val")
+    preset = service.save_preset(make_preset(service.config, memory=True))
+    service.collect(preset.id)
+    window.controller.attach_database(source)
+    idle(application, window)
+    window.show_page(PageId.SCHEMA)
+    page = window.page(PageId.SCHEMA)
+    target = tmp_path / "target.duckdb"
+    page.load_file(str(target), create=True)
+    idle(application, window)
+    choices = {}
+
+    def choose(menu, pos):
+        choices.update((action.data().display_name, action.data()) for action in menu.actions())
+        return next(action for action in menu.actions() if action.data().display_name == selected)
+
+    selected = preset.table_name
+    monkeypatch.setattr(CdwMenu, "exec", choose)
+    page.table_import_button.click()
+    idle(application, window)
+    assert set(choices) == {preset.table_name, "items"}
+    assert page.name_edit.text() == preset.table_name
+    assert tuple((c.name, c.dtype) for c in page.grid.columns()) == choices[selected].columns
+    selected = "items"
+    page.name_edit.setText("items_copy")
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.No)
+    page.table_import_button.click()
+    idle(application, window)
+    assert page.grid.columns()[0].name == choices[preset.table_name].columns[0][0]
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.Yes)
+    page.table_import_button.click()
+    idle(application, window)
+    assert page.original is None and page.name_edit.text() == "items_copy"
+    assert page.grid.columns() == original.columns
+    assert page.grid.checked(3) == original.keys.unique_columns
+    assert page.grid.checked(4) == original.indexes
+    assert page.match_combo.currentData() == KeyMatch.ANY
+    assert not page.grid.cellWidget(0, 0).isReadOnly()
+    assert not page.grid.item(0, 2).flags() & Qt.ItemIsUserCheckable
+    page.save_button.click()
+    idle(application, window)
+    assert page.original.keys == original.keys and page.original.index_id != original.index_id
+    with duckdb.connect(target, read_only=True) as db:
+        assert db.execute("SELECT count(*) FROM items_copy").fetchone() == (0,)
+
+
+def test_schema_import_distinguishes_native_tables_in_different_schemas(service, tmp_path):
+    path = tmp_path / "native.duckdb"
+    with duckdb.connect(path) as db:
+        db.execute("CREATE TABLE items (first_id BIGINT UNIQUE, second_id BIGINT UNIQUE)")
+        db.execute("CREATE SCHEMA extra")
+        db.execute('CREATE TABLE extra.items (id INTEGER PRIMARY KEY, "price USD" DECIMAL(10,2) NOT NULL)')
+        db.execute('CREATE INDEX ix ON extra.items ("price USD")')
+    service.attach_database(str(path))
+    tables = {t.schema_name: t for t in service.workspace_tables()}
+    assert service.workspace_definition(tables["main"])[1] == UniqueKey(("first_id", "second_id"), KeyMatch.ANY)
+    assert service.workspace_definition(tables["extra"]) == (
+        (Column("id", "INTEGER", True), Column("price USD", "DECIMAL(10,2)", True)),
+        UniqueKey(("id",)), ("price USD",),
+    )
+    service.detach_database(str(path))
+    with pytest.raises(CdwError):
+        service.workspace_definition(tables["extra"])
+
+
+def test_schema_cells_use_centered_mouse_targets(application, window, tmp_path):
+    window.show_page(PageId.SCHEMA)
+    page = window.page(PageId.SCHEMA)
+    page.load_file(str(tmp_path / "center.duckdb"), create=True)
+    idle(application, window)
+    grid = page.grid
+    grid.cellWidget(0, 0).setText("id")
+    for col in (3, 2, 4):
+        center = grid.visualItemRect(grid.item(0, col)).center()
+        QTest.mouseClick(grid.viewport(), Qt.LeftButton, pos=center)
+        assert grid.checked(col) == ("id",)
+    grid.setCurrentCell(0, 3)
+    QTest.keyClick(grid, Qt.Key_Space)
+    assert not grid.checked(3) and not grid.checked(2)
+
+
+def test_standalone_cell_buttons_center_and_keep_exclusivity(application, window):
+    grid = CdwTableWidget(1, 3, theme=window.theme)
+    buttons = (QCheckBox(), QRadioButton(), QRadioButton())
+    for col, button in enumerate(buttons):
+        grid.setCellWidget(0, col, button)
+    grid.show()
+    try:
+        for width in (100, 145):
+            for col in range(3):
+                grid.setColumnWidth(col, width)
+            application.processEvents()
+            for col, button in enumerate(buttons):
+                center = grid.visualRect(grid.model().index(0, col)).center()
+                assert (button.mapTo(grid.viewport(), button.rect().center()) - center).manhattanLength() <= 2
+        for button in buttons:
+            button.click()
+        assert [b.isChecked() for b in buttons] == [True, False, True]
+    finally:
+        grid.close()
 
 
 def test_unregistered_targets_cannot_be_created_by_tasks(service, tmp_path):

@@ -1,7 +1,8 @@
 """Create DuckDB files and define collection policies for individual tables."""
+from collections import Counter
 from pathlib import Path
 
-from cdw.domain.contracts import CdwError, KeyMatch, UniqueKey
+from cdw.domain.contracts import CdwError, KeyMatch, StorageMode, UniqueKey
 from cdw.domain.schema import Column, TableSchema
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
@@ -10,18 +11,19 @@ from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 from cdw.ui.schema_columns import SchemaColumns
 from cdw.ui.widgets import (
-    CdwButton, CdwComboBox, CdwFileDialog, CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwSection,
+    CdwButton, CdwComboBox, CdwFileDialog, CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwMenu, CdwMessageBox, CdwSection,
 )
 
 
 class SchemaPage(BasePage):
     SPEC = PageSpec(PageId.SCHEMA, tr("pages.schema.title"), tr("pages.schema.title"), "", IconName.RESTORE)
 
-    def __init__(self, service, controller, current_pane, *, theme):
+    def __init__(self, service, controller, current_pane, workspace_tables, *, theme):
         super().__init__(theme=theme)
         self.service = service
         self.controller = controller
         self.current_pane = current_pane
+        self.workspace_tables = workspace_tables
         self.original = None
         self.build_content()
         controller.completed.connect(self._completed)
@@ -64,8 +66,10 @@ class SchemaPage(BasePage):
         actions = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         self.definition.content.addLayout(actions)
         actions.addWidget(CdwLabel(tr("schema.columns"), theme=self.theme), 1)
+        self.table_import_button = CdwButton(tr("schema.from_table"), icon=IconName.DATABASE, theme=self.theme)
         self.import_button = CdwButton(tr("schema.from_result"), icon=IconName.TABLE, theme=self.theme)
         self.add_button = CdwButton(tr("common.add"), icon=IconName.ADD, theme=self.theme)
+        actions.addWidget(self.table_import_button)
         actions.addWidget(self.import_button)
         actions.addWidget(self.add_button)
         self.grid = SchemaColumns(theme=self.theme)
@@ -73,6 +77,7 @@ class SchemaPage(BasePage):
         self.grid.keys_changed.connect(self._key_state)
         self.add_button.clicked.connect(lambda: self.grid.add_column())
         self.import_button.clicked.connect(self._import_columns)
+        self.table_import_button.clicked.connect(self._import_table)
         self.save_button.clicked.connect(self._save)
         self.table_combo.currentIndexChanged.connect(self._select_table)
         self.definition.setEnabled(False)
@@ -112,6 +117,10 @@ class SchemaPage(BasePage):
             self._show_definition(None)
 
     def _completed(self, operation, value):
+        if operation == Operation.SCHEMA_IMPORT:
+            name, (columns, keys, indexes) = value
+            self._apply_columns(columns, name, keys, indexes)
+            return
         if operation not in (Operation.SCHEMA_LOAD, Operation.SCHEMA_SAVE):
             return
         path, tables, schema = value
@@ -139,12 +148,40 @@ class SchemaPage(BasePage):
         self.original = schema
         self.name_edit.setVisible(schema is None)
         self.name_edit.setText(schema.name if schema else "")
+        self._imported_name = ""
         self.add_button.setVisible(schema is None)
         self.import_button.setVisible(schema is None)
-        self.grid.load(schema.columns if schema else (), schema)
-        if not schema:
+        self.table_import_button.setVisible(schema is None)
+        if schema:
+            self.grid.load(schema.columns, keys=schema.keys, indexes=schema.indexes, locked=True)
+        else:
+            self.grid.load(())
             self.grid.add_column()
         self.match_combo.setCurrentIndex(self.match_combo.findData(schema.keys.key_match) if schema else 0)
+
+    def _import_table(self):
+        tables = self.workspace_tables()
+        if not tables:
+            CdwMessageBox.warning(self, self.SPEC.title, tr("schema.no_table"))
+            return
+        menu = CdwMenu(self, theme=self.theme)
+        labels = []
+        for table in tables:
+            origin = (tr("storage.memory") if table.storage_mode == StorageMode.MEMORY
+                      else Path(table.storage_key).name)
+            labels.append(f"{table.display_name} · {origin}")
+        counts = Counter(labels)
+        for table, label in zip(tables, labels):
+            if counts[label] > 1:
+                label = f"{table.schema_name}.{table.display_name} · {table.storage_key}"
+            menu.addAction(label.replace("&", "&&")).setData(table)
+        button = self.table_import_button
+        action = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu.deleteLater()
+        if action:
+            source = action.data()
+            self.controller.submit(Operation.SCHEMA_IMPORT,
+                                   lambda: (source.display_name, self.service.workspace_definition(source)))
 
     def _import_columns(self):
         pane = self.current_pane()
@@ -157,10 +194,17 @@ class SchemaPage(BasePage):
         except CdwError as exc:
             self.error_requested.emit(exc)
             return
+        self._apply_columns(columns)
+
+    def _apply_columns(self, columns, name="", keys=UniqueKey(), indexes=()):
         if self.grid.rowCount() > 1 or (self.grid.rowCount() and self.grid.cellWidget(0, 0).text()):
             if CdwMessageBox.question(self, self.SPEC.title, tr("schema.replace_columns")) != CdwMessageBox.Yes:
                 return
-        self.grid.load(columns)
+        if name and self.name_edit.text().strip() in ("", self._imported_name):
+            self.name_edit.setText(name)
+            self._imported_name = name
+        self.grid.load(columns, keys=keys, indexes=indexes)
+        self.match_combo.setCurrentIndex(self.match_combo.findData(keys.key_match))
 
     def _save(self):
         previous = self.original

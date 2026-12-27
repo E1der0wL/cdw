@@ -56,3 +56,4 @@ class WorkspaceTable:
     storage_key: str
     display_name: str
     preset_id: str | None = None
+    schema_name: str = "main"
