@@ -61,6 +61,7 @@ QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-backg
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {subtle}; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView {{ padding: {radius}px; }}
 QPlainTextEdit[cdwAttached="true"] {{ border-top-left-radius: 0; border-top-right-radius: 0; border-top: none; }}
+QPlainTextEdit[cdwAttached="true"]:focus {{ border-color: {border}; }}
 QTableView[cdwEmbedded="true"] {{ border: none; border-radius: 0; padding: 0; }}
 QTreeWidget {{ background: transparent; border: none; padding: {section_padding}px; }}
 QTreeWidget[cdwInsetTree="true"] {{ padding: 0; }}

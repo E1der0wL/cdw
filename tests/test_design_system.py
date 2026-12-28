@@ -124,6 +124,7 @@ def test_narrow_panel_actions_and_preset_section(window):
     page = window.page(PageId.SQL)
     assert not page.findChildren(CdwDivider)
     assert page.new_button.text() and page.query_button.text()
+    assert page.query_button.variant == ButtonVariant.TOOL and page.query_button.icon_name == IconName.PLAY
     dialog = TaskDialog(window.service.tasks, parent=window)
     try:
         buttons = dialog.data_editor.sidebar.findChildren(CdwButton)
@@ -134,6 +135,29 @@ def test_narrow_panel_actions_and_preset_section(window):
         assert not page.refresh_tables_button.isHidden() and not page.detach_button.isHidden()
     finally:
         dialog.reject()
+
+
+def test_sql_editor_keeps_neutral_border_on_focus(application, window):
+    window.show_page(PageId.SQL)
+    wait_idle(application, window)
+    wait_motion(application, window)
+    page = window.page(PageId.SQL)
+    editor = page.sql_editor
+
+    def border_colors():
+        application.processEvents()
+        image = editor.grab().toImage()
+        x, y = image.width() // 2, image.height() // 2
+        return [image.pixelColor(px, py) for px, py in ((0, y), (image.width() - 1, y), (x, image.height() - 1))]
+
+    for mode in (ThemeMode.LIGHT, ThemeMode.DARK):
+        window.theme.set_preferences(AppearanceSettings(mode=mode))
+        page.query_button.setFocus()
+        normal = border_colors()
+        assert not editor.hasFocus()
+        editor.setFocus()
+        assert border_colors() == normal and editor.hasFocus()
+        assert page.query_button.height() == page.sql_panel.buttons["join"].height()
 
 
 def test_workspace_toolbar_keeps_actions_visible_at_small_widths(application, window):

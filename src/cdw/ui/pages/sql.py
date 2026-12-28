@@ -119,7 +119,8 @@ class SqlPage(BasePage):
         self.sql_editor.setObjectName("sql_editor")
         self.sql_editor.setPlaceholderText(SqlPage.TEXT["sql_hint"])
         self.sql_editor.textChanged.connect(self._update_helpers)
-        self.query_button = CdwButton(SqlPage.TEXT["query"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY)
+        self.query_button = CdwButton(SqlPage.TEXT["query"], variant=ButtonVariant.TOOL,
+                                      icon=IconName.PLAY, theme=self.theme)
         self.query_button.setObjectName("query")
         self.query_button.clicked.connect(self.run_query)
         self.sql_panel.toolbar.row.addWidget(self.query_button)
