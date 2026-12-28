@@ -1,8 +1,10 @@
 """Editable cells use source row numbers regardless of proxy order."""
 
-from dataclasses import replace
+from collections import deque
 
-from qtpy.QtCore import Qt, Signal
+from cdw.domain.sheets import Grid
+
+from qtpy.QtCore import QEvent, Qt, Signal
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QStyledItemDelegate
 
@@ -12,6 +14,16 @@ from cdw.ui.widgets import CdwLineEdit
 
 class CellEditor(QStyledItemDelegate):
     modified = Signal()
+    fillRequested = Signal(str)
+
+    def eventFilter(self, editor, event):
+        if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                and event.modifiers() & Qt.ControlModifier):
+            value = editor.text()
+            self.closeEditor.emit(editor, QStyledItemDelegate.EndEditHint.RevertModelCache)
+            self.fillRequested.emit(value)
+            return True
+        return super().eventFilter(editor, event)
 
     def createEditor(self, parent, option, index):
         editor = CdwLineEdit(parent)
@@ -39,53 +51,96 @@ class EditableResultModel(ResultTableModel):
 
     def __init__(self, parent, *, theme):
         super().__init__(parent, theme=theme)
-        self.editable = bool(parent.snapshot.editable_table)
-        self.pending = {}
+        self.editable = bool(parent.snapshot.editable_table or parent.snapshot.sheet)
+        self._undo = deque(maxlen=100)
+        self._redo = []
+
+    def set_result(self, result):
+        self.original = result
+        self.grid = self.baseline = Grid.start(result)
+        super().set_result(result)
+
+    @property
+    def dirty(self):
+        return self.grid is not self.baseline and (self.grid.dirty or self.baseline.dirty)
+
+    @property
+    def pending(self):
+        return {(r, c): v for c, f in enumerate(self.grid.fields) for r, v in f.edits()}
+
+    @property
+    def can_undo(self):
+        return self.editable and bool(self._undo)
+
+    @property
+    def can_redo(self):
+        return self.editable and bool(self._redo)
+
+    def cell(self, row, column):
+        return self.grid.cell(row, column)
 
     def flags(self, index):
         flags = super().flags(index)
         if self.editable and index.isValid():
-            value = self.result.rows[index.row()][index.column()]
+            value = self.cell(index.row(), index.column())
             if not isinstance(value, (list, tuple, bytes, dict)):
                 flags |= Qt.ItemIsEditable
         return flags
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and self.editable:
-            key = index.row(), index.column()
+            row, col = index.row(), index.column()
             if role == Qt.EditRole:
-                value = self.pending.get(key, self.result.rows[key[0]][key[1]])
+                value = self.cell(row, col)
                 return "" if value is None else str(value)
-            if key in self.pending:
-                value = self.pending[key]
-                if role == Qt.DisplayRole:
-                    return self.NULL_TEXT if value is None else value
-                if role == Qt.ForegroundRole:
-                    return QColor(self.theme.current.colors["selection_text"])
-                if role == Qt.BackgroundRole:
-                    return QColor(self.theme.current.colors["selection"])
+            if role in (Qt.ForegroundRole, Qt.BackgroundRole) and self.grid.changed(row, col):
+                color = "selection_text" if role == Qt.ForegroundRole else "selection"
+                return QColor(self.theme.current.colors[color])
         return super().data(index, role)
 
     def setData(self, index, value, role=Qt.EditRole):
         if role != Qt.EditRole or not index.isValid() or not self.flags(index) & Qt.ItemIsEditable:
             return False
-        key = index.row(), index.column()
-        old = self.result.rows[key[0]][key[1]]
-        if (None if old is None else str(old)) == value:
-            self.pending.pop(key, None)
-        else:
-            self.pending[key] = value
-        self.dataChanged.emit(index, index)
-        self.pendingChanged.emit()
+        row, col = index.row(), index.column()
+        self.apply(self.grid.fill([row], [col], None if value is None else str(value)))
         return True
 
-    def finish(self, updates=None):
-        if updates:
-            rows = list(self.result.rows)
-            for row, values in updates.items():
-                rows[row] = values
-            self.result = replace(self.result, rows=tuple(rows))
-        self.pending.clear()
-        if self.rowCount() and self.columnCount():
+    def apply(self, grid):
+        if self.editable and grid is not self.grid:
+            self._undo.append(self.grid)
+            self._redo.clear()
+            self._show(grid)
+
+    def undo(self):
+        if self.can_undo:
+            self._redo.append(self.grid)
+            self._show(self._undo.pop())
+
+    def redo(self):
+        if self.can_redo:
+            self._undo.append(self.grid)
+            self._show(self._redo.pop())
+
+    def _show(self, grid):
+        result = self.original if grid is self.baseline else grid.result()
+        reset = (grid.order is not self.grid.order or self.result.columns != result.columns
+                 or self.result.types != result.types)
+        if reset:
+            self.beginResetModel()
+        self.grid = grid
+        self.result = result
+        if reset:
+            self.endResetModel()
+        elif self.rowCount() and self.columnCount():
             self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, self.columnCount() - 1))
         self.pendingChanged.emit()
+
+    def finish(self, result=None):
+        self._undo.clear()
+        self._redo.clear()
+        if result is not None:
+            self.original = result
+            self.baseline = Grid.start(result)
+            if len(result.rows) == len(self.grid):
+                self.grid = self.baseline
+        self._show(self.baseline)

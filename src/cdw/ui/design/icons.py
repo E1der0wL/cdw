@@ -35,6 +35,10 @@ class IconName(StrEnum):
     RESTORE = "square-2-stack"
     FOLDER = "folder-open"
     DOCUMENT = "document-text"
+    SAVE = "save"
+    UNDO = "undo"
+    REDO = "redo"
+    SHARE = "share"
     REFRESH = "arrow-path"
     RESET = "arrow-uturn-left"
     SUN = "sun"
@@ -51,8 +55,24 @@ class IconVariant(StrEnum):
     SOLID = "solid"
 
 
+# Original CDW paths use the same 24-unit grid as the bundled icons.
+WORKSPACE_PATHS = {
+    IconName.SAVE: ("M5 3.5h11.5l4 4V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5"
+                    "a1.5 1.5 0 0 1 1.5-1.5Z M7.5 3.5v6H16v-6 M7.5 20.5v-7h9v7"),
+    IconName.UNDO: "M9 4.5 3.5 10 9 15.5M4 10h10.2a6.3 6.3 0 0 1 6.3 6.3v2",
+    IconName.REDO: "M15 4.5 20.5 10 15 15.5M20 10H9.8a6.3 6.3 0 0 0-6.3 6.3v2",
+    IconName.SHARE: ("M9.25 4.5h-4A1.75 1.75 0 0 0 3.5 6.25v12A1.75 1.75 0 0 0 5.25 20h12.5"
+                     "a1.75 1.75 0 0 0 1.75-1.75V14M14 3.5h6.5V10M20 4 10 14"),
+}
+
+
 @lru_cache(maxsize=ASSET_CACHE_SIZE)
 def svg_source(name: IconName, variant: IconVariant) -> bytes:
+    if name in WORKSPACE_PATHS:
+        weight = 1.85 if variant == IconVariant.OUTLINE else 2.4
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+                f'stroke="currentColor" stroke-width="{weight}" stroke-linecap="round" stroke-linejoin="round">'
+                f'<path d="{WORKSPACE_PATHS[name]}"/></svg>').encode("ascii")
     return files("cdw").joinpath(ASSET_DIRECTORY, variant.value, f"{name.value}.svg").read_bytes()
 
 

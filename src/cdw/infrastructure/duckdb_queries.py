@@ -21,6 +21,8 @@ from cdw.infrastructure.duckdb_session import (
 from cdw.infrastructure.duckdb_types import column_kind
 from cdw.infrastructure.plan_sql import grouped
 from cdw.infrastructure.duckdb_mutations import Target, editable_source, save_cells
+from cdw.infrastructure.duckdb_session import MEMORY_TARGET, transaction
+from cdw.infrastructure.sheet_store import apply_rows, materialize, transform
 
 
 def _check_cancel(cancel: threading.Event | None) -> None:
@@ -134,6 +136,62 @@ class SnapshotStore:
             if state.snapshot.editable_file == path:
                 snapshot = replace(state.snapshot, editable_table="", editable_file="")
                 self._snapshots[key] = replace(state, snapshot=snapshot, target=None)
+
+    def transform_sheet(self, grid, **options):
+        return transform(self._session.connection(MEMORY_TARGET, create=False), grid, **options)
+
+    @contextmanager
+    def staged_grid(self, grid, indices):
+        db = self._session.connection(MEMORY_TARGET, create=False)
+        if indices is not None:
+            grid = replace(grid, order=tuple(grid.order[i] for i in indices))
+        table = qualified("temp", "main", self.SNAPSHOT_TABLE_PREFIX + uuid4().hex)
+        index = quote_identifier(self.SNAPSHOT_INDEX_PREFIX + uuid4().hex)
+        try:
+            materialize(db, table, index, grid)
+            yield f"SELECT * EXCLUDE ({index}) FROM {table} ORDER BY {index}"
+        except duckdb.Error as exc:
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
+        finally:
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+
+    def save_grid(self, snapshot, grid):
+        started = time.monotonic()
+        db = self._session.connection(MEMORY_TARGET, create=False)
+        state = self._snapshots.get(snapshot.id)
+        if snapshot.sheet:
+            if state and not state.snapshot.sheet:
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("data.invalid"))
+            index = self.SNAPSHOT_INDEX_PREFIX + uuid4().hex
+            table = qualified("temp", "main", self.SNAPSHOT_TABLE_PREFIX + uuid4().hex)
+        else:
+            if not state or not state.target:
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("data.read_only"))
+            if not grid.structural and grid.base is state.snapshot.result:
+                count = sum(len(page) for f in grid.fields for page in f.pages.values())
+                if count == 1:
+                    edits = [(r, c, v) for c, f in enumerate(grid.fields) for r, v in f.edits()]
+                    self.save_edits(snapshot.id, edits)
+                    return self._snapshots[snapshot.id].snapshot
+            table, index = state.table, state.index_column
+        ordinal = quote_identifier(index)
+        try:
+            with transaction(db):
+                if snapshot.sheet:
+                    materialize(db, table, ordinal, grid)
+                    if state:
+                        db.execute(f"DROP TABLE {state.table}")
+                else:
+                    apply_rows(db, state, grid)
+                cursor = db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {table} ORDER BY {ordinal}")
+                result = fetch_result(cursor, started, None)
+        except duckdb.Error as exc:
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
+        if not snapshot.sheet:
+            self._session.record_change(*state.target.parts)
+        saved = replace(snapshot, result=result, created_at=utc_now())
+        self._snapshots[snapshot.id] = _SnapshotState(saved, table, index, state.target if state else None)
+        return saved
 
     def save_edits(self, snapshot_id, edits):
         state = self._snapshots.get(snapshot_id)

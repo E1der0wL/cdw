@@ -194,6 +194,16 @@ class DuckDBSession:
     def linked_catalog(self, path):
         return self._linked.get(str(path))
 
+    def linked_tables(self, path) -> list[WorkspaceTable]:
+        self.check_thread()
+        catalog = self.linked_catalog(path)
+        if not catalog:
+            raise CdwError(ErrorCode.NOT_FOUND, str(path))
+        if not Path(path).is_file():
+            raise CdwError(ErrorCode.NOT_FOUND, self.READ_DATABASE_MISSING_MESSAGE)
+        workspace = WorkspaceCatalog({str(path): catalog}, self._updates)
+        return workspace.tables(self.engine, (), catalog=catalog)
+
     def is_read_only(self, path):
         return path in self._readonly
 
@@ -270,9 +280,13 @@ class WorkspaceCatalog:
         columns = cls._columns(connection, "table_catalog=current_database() AND table_schema=?", [SOURCE_SCHEMA])
         return [TableInfo(f"{SOURCE_SCHEMA}.{name}", tuple(items)) for (_, _, name), items in columns.items()]
 
-    def tables(self, connection, sources):
-        columns = self._columns(connection, "table_schema NOT IN (?, ?) AND table_catalog != 'temp'",
-                                [INTERNAL_SCHEMA, RESULT_SCHEMA])
+    def tables(self, connection, sources, *, catalog=None):
+        condition = "table_schema NOT IN (?, ?) AND table_catalog != 'temp'"
+        parameters = [INTERNAL_SCHEMA, RESULT_SCHEMA]
+        if catalog is not None:
+            condition += " AND table_catalog = ?"
+            parameters.append(catalog)
+        columns = self._columns(connection, condition, parameters)
         lookup = {(s.storage.key, SOURCE_SCHEMA, s.table_name): s for s in sources}
         modified = {}
         for catalog, key in self._keys.items():

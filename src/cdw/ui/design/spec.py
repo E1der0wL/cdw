@@ -23,6 +23,7 @@ class ButtonVariant(StrEnum):
     DANGER = "danger"
     NAVIGATION = "navigation"
     FIELD_ACTION = "field_action"
+    TOOL = "tool"
 
 
 class VisualState(StrEnum):
@@ -52,6 +53,7 @@ CODE_TEXT_ROLES = frozenset((TextRole.CODE, TextRole.SQL_CODE))
 
 class LayoutRole(StrEnum):
     FLUSH = "flush"
+    TOOLBAR = "toolbar"
     ROW = "row"
     CONTENT = "content"
     PAGE = "page"
@@ -149,6 +151,7 @@ METRICS = MappingProxyType({
     "padding_y": MetricRule(7, MetricMode.CLAMPED, 5, 10),
     "gap": MetricRule(12, MetricMode.CLAMPED, 8, 18),
     "gap_small": MetricRule(8, MetricMode.CLAMPED, 6, 12),
+    "tool_padding": MetricRule(4, MetricMode.SCALED),
     "page_margin": MetricRule(24, MetricMode.CLAMPED, 16, 32),
     "section_padding": MetricRule(20, MetricMode.CLAMPED, 16, 28),
     "section_gap": MetricRule(16, MetricMode.CLAMPED, 12, 24),
@@ -170,8 +173,8 @@ METRICS = MappingProxyType({
     "filter_header_button_width": MetricRule(28, MetricMode.SCALED),
     "result_dialog_height": MetricRule(300, MetricMode.SCALED),
     "archive_dialog_height": MetricRule(480, MetricMode.SCALED),
-    "catalog_type_width": MetricRule(70, MetricMode.SCALED),
-    "catalog_time_width": MetricRule(120, MetricMode.SCALED),
+    "catalog_type_width": MetricRule(60, MetricMode.SCALED),
+    "catalog_time_width": MetricRule(98, MetricMode.SCALED),
     "table_row": MetricRule(34, MetricMode.SCALED),
     "editor_height": MetricRule(140, MetricMode.SCALED),
     "compact_editor_height": MetricRule(100, MetricMode.SCALED),
@@ -191,6 +194,7 @@ METRICS = MappingProxyType({
 
 LAYOUTS = MappingProxyType({
     LayoutRole.FLUSH: LayoutRecipe(("zero",) * 4, "zero"),
+    LayoutRole.TOOLBAR: LayoutRecipe(("padding_x", "tool_padding", "gap_small", "tool_padding"), "zero"),
     LayoutRole.ROW: LayoutRecipe(("zero",) * 4, "gap_small"),
     LayoutRole.CONTENT: LayoutRecipe(("zero",) * 4, "gap"),
     LayoutRole.PAGE: LayoutRecipe(("page_margin",) * 4, "section_gap"),
@@ -273,6 +277,9 @@ BUTTON_RECIPES = MappingProxyType({
                                       ColorRecipe("selection", "selection_text", "selection"), DISABLED_RECIPE),
     ButtonVariant.FIELD_ACTION: _recipes(ColorRecipe("surface", "muted", "surface"), ColorRecipe("hover", "text", "hover"),
                                         ColorRecipe("selection", "selection_text", "selection"), DISABLED_RECIPE),
+    ButtonVariant.TOOL: _recipes(ColorRecipe("subtle", "text", "subtle"), ColorRecipe("hover", "text", "hover"),
+                                ColorRecipe("selection", "selection_text", "selection"),
+                                ColorRecipe("subtle", "disabled_text", "subtle")),
 })
 
 

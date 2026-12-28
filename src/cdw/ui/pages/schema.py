@@ -39,6 +39,7 @@ class SchemaPage(BasePage):
             files.header.addWidget(button)
         self.path_edit = CdwLineEdit(theme=self.theme)
         self.path_edit.setReadOnly(True)
+        self.path_edit.setPlaceholderText(tr("schema.destination"))
         files.content.addWidget(self.path_edit)
         self.open_button.clicked.connect(lambda: self._browse(False))
         self.create_button.clicked.connect(lambda: self._browse(True))
@@ -48,10 +49,13 @@ class SchemaPage(BasePage):
         self.definition = CdwSection(tr("schema.table"), theme=self.theme)
         self.content.addWidget(self.definition, 1)
         self.table_combo = CdwComboBox(theme=self.theme)
+        self.table_combo.addItem(tr("schema.new_table"), None)
+        self.table_combo.setEnabled(False)
         self.name_edit = CdwLineEdit(theme=self.theme)
         self.name_edit.setPlaceholderText(tr("schema.name"))
         self.save_button = CdwButton(tr("ui.pages.sql.text.save_table"), icon=IconName.CHECK,
                                      variant=ButtonVariant.PRIMARY, theme=self.theme)
+        self.save_button.setEnabled(False)
         self.definition.header.addWidget(self.save_button)
         target = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         self.definition.content.addLayout(target)
@@ -80,7 +84,7 @@ class SchemaPage(BasePage):
         self.table_import_button.clicked.connect(self._import_table)
         self.save_button.clicked.connect(self._save)
         self.table_combo.currentIndexChanged.connect(self._select_table)
-        self.definition.setEnabled(False)
+        self._show_definition(None)
 
     def _key_state(self):
         count = len(self.grid.checked(3))
@@ -126,7 +130,8 @@ class SchemaPage(BasePage):
         path, tables, schema = value
         self.path_edit.setText(path)
         self.refresh_button.setEnabled(True)
-        self.definition.setEnabled(True)
+        self.save_button.setEnabled(True)
+        self.table_combo.setEnabled(True)
         self.table_combo.blockSignals(True)
         self.table_combo.clear()
         self.table_combo.addItem(tr("schema.new_table"), None)
@@ -134,7 +139,9 @@ class SchemaPage(BasePage):
             self.table_combo.addItem(name if managed else f"{name} ({tr('schema.manage')})", name)
         self.table_combo.setCurrentIndex(self.table_combo.findData(schema.name) if schema else 0)
         self.table_combo.blockSignals(False)
-        self._show_definition(schema)
+        # Choosing a destination for a new table must not replace the draft.
+        if schema is not None or self.original is not None:
+            self._show_definition(schema)
         if operation == Operation.SCHEMA_SAVE and schema:
             self.log_requested.emit(tr("schema.saved").format(name=schema.name))
 
@@ -188,7 +195,7 @@ class SchemaPage(BasePage):
         if pane is None:
             CdwMessageBox.warning(self, self.SPEC.title, tr("schema.no_result"))
             return
-        result = pane.snapshot.result
+        result = pane.source_model.result
         try:
             columns = [Column(name, dtype) for name, dtype in zip(result.columns, result.types)]
         except CdwError as exc:

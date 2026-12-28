@@ -4,8 +4,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from qtpy.QtCore import QMimeData, Qt, Signal
-from qtpy.QtGui import QFontMetrics
+from qtpy.QtCore import QMimeData, QSignalBlocker, Qt, Signal
+from qtpy.QtGui import QFontMetrics, QKeySequence, QShortcut
 from qtpy.QtWidgets import QApplication, QHeaderView, QTreeWidgetItem
 
 from cdw.domain.contracts import CdwError, StorageMode
@@ -13,33 +13,49 @@ from cdw.domain.workspace import CopyFormat, ExportFormat
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
 from cdw.ui.database_dialogs import SaveDatabaseDialog
-from cdw.ui.design.icons import IconName
+from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.formatting import EMPTY_VALUE, format_time
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
-from cdw.ui.widgets import CdwButton, CdwMenu, CdwSection, CdwTreeWidget
+from cdw.ui.sheet_actions import SheetActions
+from cdw.ui.widgets import CdwMenu, CdwTreeWidget, CdwVBoxLayout, CdwWidget
+from cdw.ui.workspace_toolbar import WorkspaceToolbar
 
 
 class CatalogTree(CdwTreeWidget):
+    TEXT_ROLE = TextRole.CAPTION
+    refresh_requested = Signal()
+    detach_requested = Signal()
     FILE_ROLE = Qt.UserRole + 1
+    PRESET_ROLE = Qt.UserRole + 2
     CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
     CATALOG_TYPE_LABELS = {StorageMode.FILE: tr('storage.file'), StorageMode.MEMORY: tr('storage.memory')}
 
     def __init__(self, *, theme):
         super().__init__(theme=theme)
         self.linked_files = {}
+        self.linked_items = {}
+        self.groups = {}
+        self.preset_items = {}
         self.tables = ()
         self.setHeaderLabels(self.CATALOG_COLUMNS)
         self.setRootIsDecorated(True)
         self.setTreePosition(1)
+        self.setUniformRowHeights(True)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._file_menu)
         self.setProperty("cdwInsetTree", True)
         self.header().setStretchLastSection(False)
+        self.header().moveSection(1, 0)
         self.header().setSectionResizeMode(1, QHeaderView.Stretch)
         self.theme.changed.connect(self._style_catalog)
         self._style_catalog(self.theme.current)
 
     def _style_catalog(self, style):
         metrics = QFontMetrics(self.font())
+        self.header().setFont(self.theme.font(TextRole.EYEBROW, style))
+        self.header().setFixedHeight(self.header().fontMetrics().height() + style.metric("gap_small"))
+        self.setIndentation(metrics.height())
         padding = 2 * style.metric("padding_y")
         type_width = max(metrics.horizontalAdvance(text) for text in self.CATALOG_TYPE_LABELS.values())
         time_width = metrics.horizontalAdvance(format_time(datetime.now().isoformat()))
@@ -55,13 +71,27 @@ class CatalogTree(CdwTreeWidget):
             item = item.parent()
         return item.data(0, self.FILE_ROLE)
 
-    def show_tables(self, tables) -> None:
-        self.tables = tuple(tables)
-        selected_file = self.selected_file()
-        current = self.currentItem()
-        selected_table = current.data(0, Qt.UserRole) if selected_file and current else None
-        self.clear()
-        groups = {}
+    def _file_menu(self, pos):
+        item = self.itemAt(pos)
+        if item is None or not item.data(0, self.FILE_ROLE):
+            return
+        self.setCurrentItem(item)
+        menu = CdwMenu(self, theme=self.theme)
+        refresh = menu.addAction(tr("common.refresh"))
+        detach = menu.addAction(tr("dbfile.detach"))
+        action = menu.exec(self.viewport().mapToGlobal(pos))
+        if action is refresh:
+            self.refresh_requested.emit()
+        elif action is detach:
+            self.detach_requested.emit()
+        menu.deleteLater()
+
+    def _build_groups(self):
+        self.groups.clear()
+        if any(t.preset_id and t.storage_key not in self.linked_files for t in self.tables):
+            group = QTreeWidgetItem([tr("storage.memory"), tr("common.preset"), ""])
+            self.addTopLevelItem(group)
+            self.groups[None] = group
         names = Counter(Path(path).name.casefold() for path in self.linked_files)
         for path, readonly in self.linked_files.items():
             name = Path(path).name
@@ -73,30 +103,85 @@ class CatalogTree(CdwTreeWidget):
             group.setData(0, self.FILE_ROLE, path)
             group.setData(1, Qt.AccessibleDescriptionRole, path)
             self.addTopLevelItem(group)
-            if selected_file == path:
-                self.setCurrentItem(group)
-            groups[path] = group
-        for table in self.tables:
-            kind = self.CATALOG_TYPE_LABELS[table.storage_mode]
-            group = groups.get(table.storage_key)
-            item = QTreeWidgetItem([kind if group is None else "", table.display_name,
-                                    format_time(table.updated_at) if table.updated_at else EMPTY_VALUE])
-            item.setData(0, Qt.UserRole, table.name)
-            item.setData(1, Qt.AccessibleDescriptionRole, f"{table.name}\n{table.storage_key}")
-            for name, dtype in table.columns:
-                child = QTreeWidgetItem([dtype, name, ""])
-                item.addChild(child)
-            if group is None:
-                self.addTopLevelItem(item)
+            self.groups[path] = group
+
+    def _add_table(self, table):
+        group = self.groups.get(table.storage_key)
+        name = table.display_name
+        if group is not None and table.schema_name != "main":
+            name = f"{table.schema_name}.{name}"
+        if group is None and table.preset_id:
+            group = self.groups[None]
+        kind = tr("ui.pages.sql.text.tables") if group is not None else self.CATALOG_TYPE_LABELS[table.storage_mode]
+        item = QTreeWidgetItem([kind, name, format_time(table.updated_at) if table.updated_at else EMPTY_VALUE])
+        item.setData(0, Qt.UserRole, table.name)
+        item.setData(1, Qt.AccessibleDescriptionRole, f"{table.name}\n{table.storage_key}")
+        for field, dtype in table.columns:
+            item.addChild(QTreeWidgetItem([dtype, field, ""]))
+        if group is None:
+            self.addTopLevelItem(item)
+        else:
+            group.addChild(item)
+        if table.storage_key in self.linked_files:
+            self.linked_items[table.name] = item
+        elif table.preset_id:
+            item.setData(0, self.PRESET_ROLE, table.preset_id)
+            self.preset_items[table.preset_id] = item
+        return item
+
+    def _replace_file_tables(self, path, tables):
+        group = self.groups[path]
+        for item in group.takeChildren():
+            self.linked_items.pop(item.data(0, Qt.UserRole))
+        # Keep this file in its original position in the table and schema pickers.
+        start = next((i for i, t in enumerate(self.tables) if t.storage_key == path), len(self.tables))
+        others = tuple(t for t in self.tables if t.storage_key != path)
+        self.tables = others[:start] + tables + others[start:]
+
+    def show_tables(self, tables, *, path=None) -> None:
+        """Refresh one attached branch or the full catalog, keeping the user's place."""
+        selected = self.selectedItems()
+        selected_file = self.selected_file()
+        current = selected[0] if selected else None
+        field = None
+        if current and current.parent() and current.parent().data(0, Qt.UserRole):
+            field, current = current.text(1), current.parent()
+        selected_table = current.data(0, Qt.UserRole) if current else None
+        collapsed, expanded = set(), set()
+        for key in self.groups if path is None else (path,):
+            group = self.groups[key]
+            if not group.isExpanded() and group.childCount():
+                collapsed.add(key)
+            for i in range(group.childCount()):
+                item = group.child(i)
+                if item.isExpanded():
+                    expanded.add(item.data(0, Qt.UserRole))
+        tables = tuple(tables)
+        with QSignalBlocker(self):
+            if path is None:
+                self.tables = tables
+                self.linked_items.clear()
+                self.preset_items.clear()
+                self.clear()
+                self._build_groups()
             else:
-                group.addChild(item)
-                group.setExpanded(True)
-                if selected_table == table.name:
-                    self.setCurrentItem(item)
-            item.setExpanded(False)
+                self._replace_file_tables(path, tables)
+            restore = self.groups.get(selected_file) if selected else None
+            for table in tables:
+                item = self._add_table(table)
+                item.setExpanded(table.name in expanded)
+                if table.name == selected_table:
+                    restore = item
+                    if field:
+                        restore = next((item.child(i) for i in range(item.childCount())
+                                        if item.child(i).text(1) == field), item)
+            for key in self.groups if path is None else (path,):
+                self.groups[key].setExpanded(key not in collapsed)
+            if restore is not None:
+                self.setCurrentItem(restore)
 
 
-class QueryResultsSection(CdwSection):
+class QueryResultsSection(CdwWidget):
     log = Signal(str)
     error = Signal(object)
     tasks_requested = Signal()
@@ -109,33 +194,41 @@ class QueryResultsSection(CdwSection):
         'exported': tr('ui.pages.sql.text.exported'),
         'no_tasks': tr('ui.pages.sql.text.no_tasks'),
         'query_done': tr('ui.pages.sql.text.query_done'),
-        'result_section': tr('ui.pages.sql.text.result_section'),
-        'run_task': tr('pages.tasks.title'),
-        'save_table': tr('ui.pages.sql.text.save_table'),
-        'share': tr('ui.pages.sql.text.share'),
         'working': tr('ui.pages.sql.text.working'),
     }
 
     def __init__(self, controller, task_service, directory, *, theme):
-        super().__init__(self.TEXT["result_section"], theme=theme)
+        super().__init__(theme=theme, surface="section")
         self.controller = controller
         self.task_service = task_service
         self.directory = directory
-        self.share_button = CdwButton(self.TEXT["share"], icon=IconName.DOCUMENT)
-        self.task_button = CdwButton(self.TEXT["run_task"], icon=IconName.TASKS)
-        self.save_table_button = CdwButton(self.TEXT["save_table"], icon=IconName.CHECK)
-        self.database_button = CdwButton(tr("dbfile.upload"), icon=IconName.DATABASE)
+        outer = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=theme)
+        self.content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=theme)
+        outer.addLayout(self.content, 1)
+        self.toolbar = WorkspaceToolbar(theme=theme)
+        self.content.addWidget(self.toolbar)
+        self.heading = self.toolbar.heading
+        self.share_button = self.toolbar.share_button
+        self.task_button = self.toolbar.task_button
+        self.save_table_button = self.toolbar.save_button
+        self.database_button = self.toolbar.database_button
+        self.undo_button = self.toolbar.undo_button
+        self.redo_button = self.toolbar.redo_button
         self.database_button.clicked.connect(self.save_database)
-        self.revert_button = CdwButton("", icon=IconName.RESET)
-        self.revert_button.setToolTip(tr("data.revert"))
-        self.revert_button.setAccessibleName(tr("data.revert"))
-        self.revert_button.clicked.connect(self._revert)
+        self.toolbar.menu_button.clicked.connect(self._edit_menu)
+        self.undo_button.clicked.connect(lambda: self._history(redo=False))
+        self.redo_button.clicked.connect(lambda: self._history(redo=True))
         self.share_button.clicked.connect(self.share_result)
         self.task_button.clicked.connect(self.run_result_task)
         self.save_table_button.clicked.connect(self.save_edits)
-        for button in (self.share_button, self.task_button, self.revert_button, self.save_table_button, self.database_button):
-            self.header.addWidget(button)
+        for keys, button in (("Ctrl+S", self.save_table_button), ("Ctrl+Z", self.undo_button),
+                             ("Ctrl+Y", self.redo_button), ("Ctrl+Shift+Z", self.redo_button)):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(button.click)
         self.result_tabs = QueryResultsTabs(theme=self.theme)
+        self.toolbar.new_button.clicked.connect(lambda: self.result_tabs.new_sheet())
+        self.result_tabs.added.connect(self._install_actions)
         self.result_tabs.setObjectName("query_results_tabs")
         self.result_tabs.pendingChanged.connect(self._set_busy)
         self.result_tabs.currentChanged.connect(self._set_busy)
@@ -145,22 +238,48 @@ class QueryResultsSection(CdwSection):
         self.controller.completed.connect(self._completed)
         self._set_busy()
 
+    def _install_actions(self, pane):
+        pane.sheet_actions = SheetActions(pane, self)
+
     def _set_busy(self, *_):
         pane = self.result_tabs.current_pane()
         available = pane is not None and not self.controller.busy
-        dirty = pane is not None and pane.dirty
+        dirty = pane is not None and pane.needs_save
+        self.toolbar.new_button.setEnabled(not self.controller.busy)
         self.share_button.setEnabled(available and not dirty)
-        self.database_button.setEnabled(available and not dirty)
+        self.database_button.setEnabled(available and (not dirty or pane.snapshot.sheet))
         self.task_button.setEnabled(available and not dirty)
-        self.revert_button.setVisible(dirty)
-        self.revert_button.setEnabled(available)
+        self.undo_button.setEnabled(available and (pane.editing or pane.source_model.can_undo))
+        self.redo_button.setEnabled(available and not pane.editing and pane.source_model.can_redo)
+        self.toolbar.menu_button.setEnabled(available)
         self.save_table_button.setEnabled(available and dirty)
-        self.result_tabs.setEnabled(self.controller.state.operation != Operation.SAVE_EDITS)
+        self.result_tabs.setEnabled(self.controller.state.operation not in (Operation.SAVE_EDITS, Operation.SHEET))
 
-    def _revert(self):
+    def _history(self, *, redo):
         pane = self.result_tabs.current_pane()
-        if pane and pane.confirm_discard():
+        if not pane or self.controller.busy:
+            return
+        if pane.editing:
+            pane.view.itemDelegate().commit_active()
+        if redo:
+            pane.source_model.redo()
+        else:
+            pane.source_model.undo()
+
+    def _edit_menu(self):
+        pane = self.result_tabs.current_pane()
+        if not pane or self.controller.busy:
+            return
+        menu = CdwMenu(self, theme=self.theme)
+        discard = menu.addAction(tr("data.revert")) if pane.dirty else None
+        actions = pane.sheet_actions.tools(menu)
+        button = self.toolbar.menu_button
+        choice = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu.deleteLater()
+        if choice and choice is discard and pane.confirm_discard():
             pane.source_model.finish()
+        elif choice in actions:
+            actions[choice]()
 
     def close_result_tab(self, index):
         if self.controller.busy or index < 0:
@@ -206,11 +325,19 @@ class QueryResultsSection(CdwSection):
 
     def save_database(self):
         pane = self.result_tabs.current_pane()
-        if pane is None or pane.dirty or self.controller.busy:
+        if pane is None or (pane.dirty and not pane.snapshot.sheet) or self.controller.busy:
             return
+        if pane.editing:
+            pane.view.itemDelegate().commit_active()
         dialog = SaveDatabaseDialog(self.controller.service, self, theme=self.theme)
-        if dialog.exec() and self.controller.upload_result(pane.snapshot.id, dialog.target,
-                                                          pane.proxy.selection(), dialog.schema.revision):
+        if dialog.exec():
+            target, indices, revision = dialog.target, pane.proxy.selection(), dialog.schema.revision
+            if pane.needs_save:
+                grid = pane.source_model.grid
+                self.controller.submit(Operation.SAVE_DATABASE, lambda: self.controller.service.upload_grid(
+                    grid, target, indices, revision))
+            else:
+                self.controller.upload_result(pane.snapshot.id, target, indices, revision)
             self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
 
@@ -218,9 +345,9 @@ class QueryResultsSection(CdwSection):
         pane = self.result_tabs.current_pane()
         if pane is not None and pane.editing:
             pane.view.itemDelegate().commit_active()
-        if pane is not None and pane.source_model.pending and not self.controller.busy:
-            edits = tuple((row, column, value) for (row, column), value in pane.source_model.pending.items())
-            if self.controller.save_edits(pane.snapshot.id, edits):
+        if pane is not None and pane.needs_save and not self.controller.busy:
+            snapshot, grid = pane.snapshot, pane.source_model.grid
+            if self.controller.submit(Operation.SAVE_EDITS, lambda: self.controller.service.save_grid(snapshot, grid)):
                 self.log.emit(self.TEXT["working"])
 
     def run_result_task(self):
@@ -253,14 +380,20 @@ class QueryResultsSection(CdwSection):
         if operation == Operation.QUERY:
             self.result_tabs.add_snapshot(value)
             self.log.emit(self.TEXT["query_done"])
+        elif operation == Operation.SHEET:
+            identifier, outcome = value
+            for i in range(self.result_tabs.count()):
+                pane = self.result_tabs.widget(i)
+                if pane.snapshot.id == identifier:
+                    pane.sheet_actions.complete(outcome)
+                    break
         elif operation == Operation.SAVE_EDITS:
-            snapshot_id, updates = value
             for index in range(self.result_tabs.count()):
                 pane = self.result_tabs.widget(index)
-                if pane.snapshot.id == snapshot_id:
-                    pane.apply_saved(updates)
+                if pane.snapshot.id == value.id:
+                    pane.apply_saved(value)
                     break
-            self.log.emit(tr("data.saved").format(count=len(updates)))
+            self.log.emit(tr("sheet.saved") if value.sheet else tr("sheet.applied"))
         elif operation == Operation.RELEASE_RESULT:
             self.result_tabs.remove_snapshot(value)
         elif operation == Operation.COPY:

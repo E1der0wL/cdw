@@ -35,10 +35,13 @@ class ResultTableModel(QAbstractTableModel):
     def columnCount(self, parent=QModelIndex()) -> int:
         return 0 if parent.isValid() or self.result is None else len(self.result.columns)
 
+    def cell(self, row, column):
+        return self.result.rows[row][column]
+
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid() or self.result is None:
             return None
-        value = self.result.rows[index.row()][index.column()]
+        value = self.cell(index.row(), index.column())
         if role == ResultTableModel.RAW_VALUE_ROLE:
             return value
         if role == Qt.DisplayRole:

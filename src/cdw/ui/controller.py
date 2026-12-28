@@ -21,11 +21,13 @@ class Operation(StrEnum):
     COLLECT = "collect"
     CONTEXT = "context"
     ATTACH_DATABASE = "attach_database"
+    REFRESH_DATABASE = "refresh_database"
     DETACH_DATABASE = "detach_database"
     QUERY = "query"
     COPY = "copy"
     EXPORT = "export"
     SAVE_EDITS = "save_edits"
+    SHEET = "sheet"
     SAVE_DATABASE = "save_database"
     SCHEMA_LOAD = "schema_load"
     SCHEMA_IMPORT = "schema_import"
@@ -152,6 +154,9 @@ class Controller(QObject):
 
     def detach_database(self, path):
         return self.submit(Operation.DETACH_DATABASE, lambda: self.service.detach_database(path))
+
+    def refresh_database(self, path):
+        return self.submit(Operation.REFRESH_DATABASE, lambda: (path, self.service.linked_tables(path)))
 
     def query(self, preset_id, sql):
         return self.submit(Operation.QUERY, lambda: self.service.query_workspace(preset_id, sql, self._cancel))

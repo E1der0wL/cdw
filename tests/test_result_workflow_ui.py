@@ -18,7 +18,7 @@ from qtpy.QtWidgets import QApplication, QLabel, QTabBar
 
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode, ExecutionPolicy
-from cdw.domain.filtering import FilterOperator
+from cdw.domain.filtering import ColumnFilter, FilterOperator
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.workspace import ExportFormat
 from cdw.desktop import DesktopService
@@ -64,7 +64,7 @@ def window(application, tmp_path):
                 idle(application, window)
                 for pane in window.page(PageId.SQL).result_tabs.findChildren(ResultTab):
                     pane.editing = False
-                    pane.source_model.pending.clear()
+                    pane.source_model.finish()
                 window.close()
                 application.processEvents()
         finally:
@@ -122,8 +122,9 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     second = query(application, window, sql)
     assert [window.page(PageId.SQL).result_tabs.tabText(i) for i in range(2)] == ["host_inventory", "host_inventory (2)"]
     assert first is not second and first.source_model.rowCount() == second.source_model.rowCount() == 5
-    assert window.page(PageId.SQL).schema_tree.topLevelItem(0).text(0) == "메모리"
-    assert window.page(PageId.SQL).schema_tree.topLevelItem(0).text(2) != "—"
+    root = window.page(PageId.SQL).schema_tree.topLevelItem(0)
+    assert root.text(0) == "메모리" and root.text(1) == "프리셋"
+    assert root.child(0).text(1) == "host_inventory" and root.child(0).text(2) != "—"
 
     # Use the column's real button and popup rather than setting a proxy filter.
     QTest.mouseClick(second.header.viewport(), Qt.LeftButton, pos=second.header.button_rect(1).center())
@@ -420,13 +421,105 @@ def test_confirm_sql_and_drop_table(application, window, monkeypatch):
     page.run_query()
     idle(application, window)
     assert query(application, window, "SELECT DISTINCT status FROM source.host_inventory").current_result().rows == (("new",),)
-    page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
+    root = page.schema_tree.topLevelItem(0)
+    page.schema_tree.setCurrentItem(root)
+    assert not page.drop_button.isEnabled() and not page.detach_button.isEnabled()
+    page.schema_tree.setCurrentItem(root.child(0))
     assert page.drop_button.isEnabled()
     QTest.mouseClick(page.drop_button, Qt.LeftButton)
     idle(application, window)
     assert len(confirmations) == 2 and "host_inventory" in confirmations[-1]
     assert page.schema_tree.topLevelItemCount() == 0
     assert window.service.get_preset(preset.id).id == preset.id
+
+def test_workspace_history_uses_source_cells_and_isolated_tabs(application, window):
+    preset = window.service.save_preset(make_preset(window.service.config, memory=True))
+    window.service.collect(preset.id)
+    page = window.page(PageId.SQL)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    sql = "SELECT * FROM source.host_inventory ORDER BY hostname"
+    first = query(application, window, sql)
+    model = first.source_model
+    toolbar = page.results.toolbar
+    assert page.results.heading.text() == "작업 공간"
+    assert toolbar.geometry().bottom() + 1 == page.result_tabs.y()
+    assert not page.undo_button.isEnabled() and not page.redo_button.isEnabled()
+    first.proxy.sort(0, Qt.DescendingOrder)
+    index = first.proxy.index(0, 4)
+    key = (model.rowCount() - 1, 4)
+    assert first.proxy.setData(index, None)
+    assert first.proxy.setData(index, "")
+    assert first.proxy.setData(index, "changed")
+    assert first.proxy.setData(index, "changed")
+    first.proxy.apply_filter(0, ColumnFilter(FilterOperator.NOT_EQUAL, str(model.index(key[0], 0).data())))
+    assert first.proxy.rowCount() == model.rowCount() - 1
+    page.undo_button.click()
+    assert model.pending == {key: ""}
+    page.undo_button.click()
+    assert model.pending == {key: None}
+    page.undo_button.click()
+    assert not first.dirty and not page.undo_button.isEnabled() and page.redo_button.isEnabled()
+    first.proxy.apply_filter(0, ColumnFilter())
+    first.proxy.sort(0, Qt.AscendingOrder)
+    page.redo_button.click()
+    assert model.pending == {key: None}
+    second = query(application, window, sql)
+    assert not page.undo_button.isEnabled() and not page.redo_button.isEnabled()
+    assert second.proxy.setData(second.proxy.index(0, 4), "second")
+    page.result_tabs.setCurrentIndex(0)
+    assert page.undo_button.isEnabled() and page.redo_button.isEnabled()
+    page.redo_button.click()
+    assert model.pending == {key: ""}
+    assert first.proxy.setData(first.proxy.index(*key), "first")
+    assert not page.redo_button.isEnabled()
+    assert second.source_model.pending == {(0, 4): "second"}
+    page.save_table_button.click()
+    idle(application, window)
+    assert not first.dirty and not page.undo_button.isEnabled() and not page.redo_button.isEnabled()
+    assert model.index(*key).data() == "first"
+    page.result_tabs.setCurrentIndex(1)
+    page.undo_button.click()
+    assert not second.dirty
+
+
+def test_workspace_shortcuts_for_edits_do_not_capture_sql_undo(application, window, tmp_path):
+    path = tmp_path / "undo.duckdb"
+    with duckdb.connect(path) as db:
+        db.execute("CREATE TABLE inventory AS SELECT 1 id, NULL::VARCHAR AS label")
+    page = window.page(PageId.SQL)
+    window.controller.attach_database(str(path))
+    idle(application, window)
+    pane = query(application, window, page.sql_editor.toPlainText())
+    pane.view.setCurrentIndex(pane.proxy.index(0, 1))
+    pane.view.setFocus()
+    QTest.keyClick(pane.view, Qt.Key_F2)
+    application.processEvents()
+    editor = pane.view.findChild(CdwLineEdit)
+    QTest.keyClicks(editor, "test")
+    QTest.keyClick(editor, Qt.Key_Return)
+    application.processEvents()
+    assert pane.dirty
+    page.sql_editor.setFocus()
+    page.sql_editor.insertPlainText("x")
+    QTest.keyClick(page.sql_editor, Qt.Key_Z, Qt.ControlModifier)
+    assert pane.dirty and not page.sql_editor.toPlainText().startswith("x")
+    pane.view.setFocus()
+    QTest.keyClick(pane.view, Qt.Key_Z, Qt.ControlModifier)
+    assert not pane.dirty and page.redo_button.isEnabled()
+    QTest.keyClick(pane.view, Qt.Key_Y, Qt.ControlModifier)
+    assert pane.source_model.pending == {(0, 1): "test"}
+    QTest.keyClick(pane.view, Qt.Key_S, Qt.ControlModifier)
+    idle(application, window)
+    assert not pane.dirty and not page.undo_button.isEnabled()
+    assert pane.proxy.index(0, 1).data() == "test"
+    pane.proxy.setData(pane.proxy.index(0, 1), None)
+    page.undo_button.click()
+    assert page.redo_button.isEnabled()
+    page.detach_button.click()
+    idle(application, window)
+    assert not page.redo_button.isEnabled() and not pane.source_model.editable
+
 
 def test_failed_save_keeps_edits_and_protects_unsaved_tab(application, window, monkeypatch):
     preset = window.service.save_preset(make_preset(window.service.config, memory=True))
@@ -441,6 +534,7 @@ def test_failed_save_keeps_edits_and_protects_unsaved_tab(application, window, m
     QTest.mouseClick(page.save_table_button, Qt.LeftButton)
     idle(application, window)
     assert pane.dirty and page.save_table_button.isEnabled()
+    assert page.undo_button.isEnabled()
     assert pane.proxy.index(0, 4).data() == "edited"
     assert window.service.query(preset.id, page.sql_editor.toPlainText()).rows == before.rows
     window.log_dialog.close()
@@ -453,8 +547,10 @@ def test_failed_save_keeps_edits_and_protects_unsaved_tab(application, window, m
     assert page.result_tabs.tabText(1) == "host_inventory (2)"
     page.result_tabs.setCurrentIndex(0)
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
-    QTest.mouseClick(page.results.revert_button, Qt.LeftButton)
+    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
+    QTest.mouseClick(page.results.toolbar.menu_button, Qt.LeftButton)
     assert not pane.dirty and pane.proxy.index(0, 4).data() == before.rows[0][4]
+    assert not page.undo_button.isEnabled() and not page.redo_button.isEnabled()
 
 
 def test_database_button_and_both_task_sources(application, window, tmp_path):
@@ -470,7 +566,7 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
     window.service.create_database(output)
     window.service.save_schema(output, TableSchema("chosen", (Column("n", "BIGINT"),)))
 
-    assert page.save_table_button.text() == "저장"
+    assert not page.save_table_button.text() and page.save_table_button.toolTip() == "저장"
     assert page.database_button.text() == "올리기"
 
     def choose_file(dialog):

@@ -137,6 +137,49 @@ def test_schema_imports_live_catalog_without_query(application, window, tmp_path
         assert db.execute("SELECT count(*) FROM items_copy").fetchone() == (0,)
 
 
+@pytest.mark.parametrize("create", [True, False], ids=["new-db", "existing-db"])
+def test_schema_import_before_picking_destination(application, window, tmp_path, monkeypatch, create):
+    service = window.service
+    source = service.create_database(tmp_path / "linked.duckdb")
+    original = service.save_schema(source, definition(KeyMatch.ANY))
+    target = tmp_path / "output.duckdb"
+    if not create:
+        service.create_database(target)
+        service.save_schema(target, definition())
+    window.controller.attach_database(source)
+    idle(application, window)
+    window.show_page(PageId.SCHEMA)
+    page = window.page(PageId.SCHEMA)
+    assert not page.path_edit.text() and not page.save_button.isEnabled()
+    assert page.table_import_button.isEnabled() and page.current_pane() is None
+    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
+    page.table_import_button.click()
+    idle(application, window)
+    assert page.name_edit.text() == original.name and page.grid.columns() == original.columns
+    assert not page.save_button.isEnabled()
+    page.name_edit.setText("copy_items")
+    page.grid.cellWidget(2, 0).setText("amount")
+    draft = page.grid.columns()
+    picker = "getSaveFileName" if create else "getOpenFileName"
+    button = page.create_button if create else page.open_button
+    monkeypatch.setattr(CdwFileDialog, picker, lambda *a, **k: ("", ""))
+    button.click()
+    assert not page.save_button.isEnabled() and page.grid.columns() == draft
+    monkeypatch.setattr(CdwFileDialog, picker, lambda *a, **k: (str(target), ""))
+    button.click()
+    idle(application, window)
+    assert page.save_button.isEnabled() and page.table_combo.currentData() is None
+    assert page.name_edit.text() == "copy_items" and page.grid.columns() == draft
+    assert page.match_combo.currentData() == KeyMatch.ANY
+    assert page.grid.checked(3) == original.keys.unique_columns and page.grid.checked(4) == ("amount",)
+    page.save_button.click()
+    idle(application, window)
+    saved = service.table_schema(target, "copy_items")
+    assert saved.columns == draft and saved.keys == original.keys and saved.indexes == ("amount",)
+    assert service.table_schema(source, original.name) == original
+    assert page.table_import_button.isHidden()
+
+
 def test_schema_import_distinguishes_native_tables_in_different_schemas(service, tmp_path):
     path = tmp_path / "native.duckdb"
     with duckdb.connect(path) as db:

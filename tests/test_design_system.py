@@ -128,11 +128,34 @@ def test_narrow_panel_actions_and_preset_section(window):
     try:
         buttons = dialog.data_editor.sidebar.findChildren(CdwButton)
         assert any(button.icon_name == IconName.ADD for button in buttons)
-        for button in (*buttons, page.drop_button, page.refresh_tables_button):
+        for button in (*buttons, page.drop_button, page.refresh_tables_button, page.detach_button):
             assert isinstance(button, CdwIconButton) and not button.text() and not button.icon().isNull()
             assert button.toolTip() and button.toolTip() == button.accessibleName()
+        assert not page.refresh_tables_button.isHidden() and not page.detach_button.isHidden()
     finally:
         dialog.reject()
+
+
+def test_workspace_toolbar_keeps_actions_visible_at_small_widths(application, window):
+    from cdw.ui.workspace_toolbar import WorkspaceToolbar
+
+    bar = WorkspaceToolbar(theme=window.theme)
+    bar.show()
+    try:
+        for settings in (AppearanceSettings(), AppearanceSettings(mode=ThemeMode.DARK, ui_scale=1.25)):
+            window.theme.set_preferences(settings)
+            application.processEvents()
+            for width in (bar.sizeHint().width() + 120, bar.minimumSizeHint().width()):
+                bar.resize(width, bar.sizeHint().height())
+                application.processEvents()
+                for button in (bar.save_button, bar.undo_button, bar.redo_button, bar.menu_button):
+                    assert not button.text() and button.toolTip() == button.accessibleName()
+                    assert bar.rect().contains(button.geometry()) and not button.icon().isNull()
+                for button in (bar.share_button, bar.task_button, bar.database_button):
+                    assert bar.rect().contains(button.geometry()) and not button.icon().isNull()
+                    assert button.toolTip() == (button.text() if width == bar.minimumSizeHint().width() else "")
+    finally:
+        bar.close()
 
 
 def test_first_mapping_displays_choices_and_validates_typed_target(application, window):

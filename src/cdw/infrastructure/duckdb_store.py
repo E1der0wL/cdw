@@ -143,8 +143,15 @@ class DuckDBStore:
         selection = self._snapshots.selection(snapshot_id, row_indices)
         return self._files.collect(target, selection.sql, selection.parameters, protected, revision)
 
+    def upload_grid(self, grid, target, indices, protected, revision):
+        with self._snapshots.staged_grid(grid, indices) as sql:
+            return self._files.collect(target, sql, (), protected, revision)
+
     def attach_database(self, path, protected):
         return self._session.attach_database(path, protected)
+
+    def linked_tables(self, path):
+        return self._session.linked_tables(path)
 
     def detach_database(self, path):
         path = self._session.detach_database(path)
@@ -167,6 +174,12 @@ class DuckDBStore:
 
     def execute_change(self, target, sql, sources):
         return execute_change(self._session, target, sql, sources)
+
+    def save_grid(self, snapshot, grid):
+        return self._snapshots.save_grid(snapshot, grid)
+
+    def transform_sheet(self, grid, **options):
+        return self._snapshots.transform_sheet(grid, **options)
 
     def save_edits(self, snapshot_id, edits):
         return self._snapshots.save_edits(snapshot_id, edits)

@@ -121,4 +121,7 @@ def build_stylesheet(style: ResolvedStyle) -> str:
             sections.append(f'QPushButton[cdwVariant="{variant.value}"]{selector} '
                             f'{{ background: {background}; color: {foreground}; border-color: {border}; }}')
     sections.append('QPushButton[cdwVariant="field_action"] { border: none; }')
+    sections.append(f'QPushButton[cdwVariant="tool"] {{ border: none; padding: 0 {tokens["gap_small"]}px; }}')
+    sections.append('QPushButton[cdwVariant="tool"][cdwCompact="true"] { padding: 0; }')
+    sections.append(f'QPushButton[cdwVariant="tool"]:focus:enabled {{ border: {tokens["border_width"]}px solid {tokens["accent"]}; }}')
     return "\n".join(sections)

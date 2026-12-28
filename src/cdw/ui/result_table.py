@@ -6,7 +6,7 @@ from cdw.i18n import tr
 
 from dataclasses import replace
 
-from qtpy.QtCore import QIdentityProxyModel, QPoint, QRect, QSortFilterProxyModel, Qt, Signal
+from qtpy.QtCore import QIdentityProxyModel, QPoint, QRect, QAbstractTableModel, QModelIndex, Qt, Signal
 from qtpy.QtGui import QFontMetrics, QGuiApplication
 from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader
 
@@ -38,40 +38,65 @@ TEXT = {
 }
 
 
-class _RowMapping(QSortFilterProxyModel):
-    """Create Qt's per-row mapping only after a filter or sort is requested."""
+class _RowMapping(QAbstractTableModel):
+    """Sort stable source offsets in bulk, without Python callbacks per Qt comparison."""
 
-    def __init__(self, source, predicates, parent):
+    def __init__(self, source, parent):
         super().__init__(parent)
-        self._predicates = predicates
-        self._comparisons = ()
-        self._reverse = False
-        self.setDynamicSortFilter(False)
-        self.setSourceModel(source)
+        self.source = source
+        self.rows = range(source.rowCount())
+        source.modelAboutToBeReset.connect(self.beginResetModel)
+        source.modelReset.connect(self._reset)
+        source.dataChanged.connect(self._changed)
 
-    def filterAcceptsRow(self, source_row, source_parent):
-        if not self._predicates:
-            return True
-        row = self.sourceModel().result.rows[source_row]
-        return all(predicate(row[column]) for column, predicate in self._predicates.items())
+    def _reset(self):
+        self.rows = range(self.source.rowCount())
+        self.endResetModel()
 
-    def set_order(self, orders, keys):
-        primary, direction = next(iter(orders.items()), (-1, Qt.AscendingOrder))
-        self._reverse = direction == Qt.DescendingOrder
-        self._comparisons = tuple((keys[col], order != direction) for col, order in orders.items())
-        self.sort(primary, direction)
+    def _changed(self, first, last, roles):
+        if self.rows:
+            self.dataChanged.emit(self.index(0, first.column()), self.index(len(self.rows)-1, last.column()), roles)
 
-    def lessThan(self, left, right):
-        a, b = left.row(), right.row()
-        # Qt reverses the whole comparison when the primary key descends.
-        for keys, invert in self._comparisons:
-            x, y = keys[a], keys[b]
-            if x == y:
-                continue
-            if x[0] != y[0]:
-                return (x[0] < y[0]) != self._reverse  # NULL/NaN always last
-            return (x < y) != invert
-        return a > b if self._reverse else a < b
+    def rebuild(self, predicates, orders, keys):
+        cell = self.source.cell
+        rows = range(self.source.rowCount())
+        if predicates:
+            rows = [r for r in rows if all(check(cell(r, c)) for c, check in predicates.items())]
+        elif orders:
+            rows = list(rows)
+        for col, direction in reversed(orders.items()):
+            values = keys[col]
+            descending = direction == Qt.DescendingOrder
+            rows.sort(key=values.__getitem__, reverse=descending)
+            if descending and rows and values[rows[0]][0]:
+                # Stable sort keeps previous levels intact, including within NULLs.
+                rows.sort(key=lambda row: values[row][0])
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return self.source.columnCount(parent)
+
+    def mapToSource(self, index):
+        if not index.isValid() or index.row() >= len(self.rows):
+            return QModelIndex()
+        return self.source.index(self.rows[index.row()], index.column())
+
+    def data(self, index, role=Qt.DisplayRole):
+        return self.source.data(self.mapToSource(index), role)
+
+    def flags(self, index):
+        return self.source.flags(self.mapToSource(index))
+
+    def setData(self, index, value, role=Qt.EditRole):
+        return self.source.setData(self.mapToSource(index), value, role)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        return self.source.headerData(section, orientation, role)
 
 
 class ResultFilterProxyModel(QIdentityProxyModel):
@@ -89,11 +114,31 @@ class ResultFilterProxyModel(QIdentityProxyModel):
         self._source = source
         self._mapping = None
         self.setSourceModel(source)
-        source.modelReset.connect(self._reset)
+        source.modelAboutToBeReset.connect(self._reset)
+        source.dataChanged.connect(self._invalidate_values)
+
+    def _invalidate_values(self, *_):
+        self._keys.clear()
+        self._choices.clear()
+
+    def source_row(self, row):
+        if self._mapping is None:
+            return row
+        return self._mapping.rows[row]
+
+    def source_rows(self, rows):
+        if self._mapping is None:
+            return rows
+        if isinstance(rows, range) and rows.step == 1:
+            return self._mapping.rows[rows.start:rows.stop]
+        return tuple(self._mapping.rows[r] for r in rows)
+
+    def source_cell(self, row, column):
+        return self._source.cell(row, column)
 
     def _activate_mapping(self):
         if self._mapping is None:
-            self._mapping = _RowMapping(self._source, self._predicates, self)
+            self._mapping = _RowMapping(self._source, self)
             self.setSourceModel(self._mapping)
 
     @property
@@ -108,7 +153,8 @@ class ResultFilterProxyModel(QIdentityProxyModel):
 
     def choices(self, column: int):
         if column not in self._choices:
-            self._choices[column] = distinct_values((row[column] for row in self.result.rows), self.kind(column))
+            self._choices[column] = distinct_values(
+                (self._source.cell(i, column) for i in range(self._source.rowCount())), self.kind(column))
         return self._choices[column]
 
     def apply_filter(self, column: int, specification: ColumnFilter):
@@ -121,11 +167,9 @@ class ResultFilterProxyModel(QIdentityProxyModel):
         else:
             self._filters.pop(column, None)
             self._predicates.pop(column, None)
-        if self._mapping is not None:
-            self._mapping.invalidateFilter()
-        elif self._predicates:
+        if self._predicates:
             self._activate_mapping()
-        self.changed.emit()
+        self._set_order(self._orders.copy())
 
     def clear_filter(self, column: int):
         self.apply_filter(column, ColumnFilter())
@@ -155,12 +199,13 @@ class ResultFilterProxyModel(QIdentityProxyModel):
                 keys[column] = self._keys[column]
             else:
                 kind = self.kind(column)
-                keys[column] = tuple(sort_key(row[column], kind) for row in self.result.rows)
+                keys[column] = tuple(sort_key(self._source.cell(i, column), kind)
+                                     for i in range(self._source.rowCount()))
         self._orders, self._keys = orders, keys
         if orders:
             self._activate_mapping()
         if self._mapping is not None:
-            self._mapping.set_order(orders, keys)
+            self._mapping.rebuild(self._predicates, orders, keys)
         self.changed.emit()
 
     def selection(self) -> tuple[int, ...] | None:
@@ -173,20 +218,20 @@ class ResultFilterProxyModel(QIdentityProxyModel):
         proxy = self._mapping
         if proxy is None:
             return tuple(range(self.rowCount()))
-        return tuple(proxy.mapToSource(proxy.index(row, 0)).row() for row in range(proxy.rowCount()))
+        return tuple(proxy.rows)
 
     def refresh_rows(self):
         self._keys.clear()
         self._choices.clear()
-        if self._mapping is not None:
-            self._mapping.invalidateFilter()
         self._set_order(self._orders.copy())
 
     def _reset(self):
+        self._keys.clear()
         self._filters.clear()
         self._predicates.clear()
         self._choices.clear()
-        self.sort(-1)
+        self._orders.clear()
+        self.changed.emit()
 
 
 class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
@@ -337,7 +382,7 @@ class CdwResultTableView(CdwTableView):
         metrics = self.fontMetrics()
         width = 0
         for i in range(samples):
-            value = result.rows[i * (count - 1) // intervals][column]
+            value = self.model().source_cell(i * (count - 1) // intervals, column)
             if isinstance(value, bytes):
                 value = value[:self.SAMPLE_CHARACTERS]
             text = ResultTableModel.NULL_TEXT if value is None else str(value)
@@ -539,7 +584,7 @@ class ColumnFilterPopup(CdwDialog):
 
 
 class ResultTablePane(CdwWidget):
-    """One tab's source data, filter state and view. Source row data never changes."""
+    """One tab's source data, filter state and view."""
 
     changed = Signal()
     MODEL = ResultTableModel

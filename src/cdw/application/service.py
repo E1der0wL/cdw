@@ -149,6 +149,9 @@ class ApplicationService:
     def detach_database(self, path):
         return self._store.detach_database(path)
 
+    def linked_tables(self, path) -> list[WorkspaceTable]:
+        return self._store.linked_tables(path)
+
     def pivot_result(self, snapshot_id, indices, step, cancel=None):
         return self._store.pivot_result(snapshot_id, indices, step, cancel)
 
@@ -164,6 +167,15 @@ class ApplicationService:
     def execute_change(self, preset_id, sql):
         target, sources = self._workspace(preset_id)
         return self._store.execute_change(target, sql, sources)
+
+    def save_grid(self, snapshot, grid):
+        return self._store.save_grid(snapshot, grid)
+
+    def upload_grid(self, grid, target, indices, revision):
+        return self._store.upload_grid(grid, target, indices, (self.config.metadata_database,), revision)
+
+    def transform_sheet(self, grid, **options):
+        return self._store.transform_sheet(grid, **options)
 
     def save_edits(self, snapshot_id, edits):
         return self._store.save_edits(snapshot_id, edits)

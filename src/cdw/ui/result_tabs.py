@@ -1,17 +1,20 @@
 """Independent result snapshots and pending edits per tab."""
 
 from dataclasses import replace
+from uuid import uuid4
 
-from cdw.i18n import tr
-
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import QRect, Qt, Signal
+from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QAbstractItemView, QTabBar
 
+from cdw.domain.sheets import blank
+from cdw.domain.workspace import QuerySnapshot
+from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
-from cdw.ui.editable import CellEditor, EditableResultModel
 from cdw.ui.design.spec import ButtonVariant
+from cdw.ui.editable import CellEditor, EditableResultModel
 from cdw.ui.result_table import ResultTablePane
-from cdw.ui.widgets import CdwButton, CdwMenu, CdwMessageBox, CdwTabWidget, TABLE_MINIMUM_ROWS
+from cdw.ui.widgets import CdwButton, CdwMessageBox, CdwTabWidget, TABLE_MINIMUM_ROWS
 
 
 class ResultTab(ResultTablePane):
@@ -22,41 +25,32 @@ class ResultTab(ResultTablePane):
         super().__init__(snapshot.result, parent, theme=theme)
         self.view.set_embedded(True)
         self.editing = False
+        self.view.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
         if self.source_model.editable:
             delegate = CellEditor(self.view)
             delegate.modified.connect(lambda: self._editing(True))
             delegate.closeEditor.connect(lambda *_: self._editing(False))
             self.view.setItemDelegate(delegate)
-            self.view.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
-            self.view.setContextMenuPolicy(Qt.CustomContextMenu)
-            self.view.customContextMenuRequested.connect(self._cell_actions)
+            self.view.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                      | QAbstractItemView.AnyKeyPressed)
 
     @property
     def dirty(self):
-        return self.editing or bool(self.source_model.pending)
+        return self.editing or self.source_model.dirty
 
     def _editing(self, active):
         if active != self.editing:
             self.editing = active
             self.source_model.pendingChanged.emit()
 
-    def _cell_actions(self, pos):
-        index = self.view.indexAt(pos)
-        if not index.isValid() or not index.flags() & Qt.ItemIsEditable:
-            return
-        menu = CdwMenu(self, theme=self.theme)
-        edit = menu.addAction(tr("common.edit"))
-        clear = menu.addAction(tr("data.null"))
-        choice = menu.exec(self.view.viewport().mapToGlobal(pos))
-        if choice is edit:
-            self.view.edit(index)
-        elif choice is clear:
-            self.proxy.setData(index, None, Qt.EditRole)
-        menu.deleteLater()
+    @property
+    def needs_save(self):
+        return self.dirty or (self.snapshot.sheet and not self.snapshot.created_at)
 
-    def apply_saved(self, updates):
-        self.source_model.finish(updates)
-        self.snapshot = replace(self.snapshot, result=self.source_model.result)
+    def apply_saved(self, snapshot):
+        self.snapshot = snapshot
+        self.source_model.finish(snapshot.result)
         self.proxy.refresh_rows()
 
     def confirm_discard(self):
@@ -81,11 +75,20 @@ class ResultCloseButton(CdwButton):
 
 class QueryResultsTabs(CdwTabWidget):
 
+    ATTACHED_TOP = True
     UNTITLED_RESULT = tr('ui.pages.sql.text.result_section')
     DUPLICATE_TITLE = "{title} ({number})"
 
     closeRequested = Signal(int)
     pendingChanged = Signal()
+    added = Signal(object)
+
+    def new_sheet(self, result=None, title=""):
+        name = tr("sheet.title") + (" · " + title if title else "")
+        pane = self.add_snapshot(QuerySnapshot(uuid4().hex, name, result or blank(), "", sheet=True))
+        pane.view.setCurrentIndex(pane.proxy.index(0, 0))
+        pane.view.setFocus()
+        return pane
 
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, theme=theme, **kwargs)
@@ -95,6 +98,16 @@ class QueryResultsTabs(CdwTabWidget):
     def apply_style(self, style):
         super().apply_style(style)
         self.setMinimumHeight(style.metric("table_row") * TABLE_MINIMUM_ROWS + style.metric("control_height"))
+
+    def _paint_tab_header(self, painter, style, rect, radius, geometry):
+        line, active = geometry
+        width = style.metric("border")
+        painter.fillRect(QRect(0, 0, self.width(), line.bottom() + 1), QColor(style.colors["secondary_surface"]))
+        if active.isValid():
+            painter.fillRect(active, QColor(style.colors["surface"]))
+            painter.fillRect(active.left(), 0, active.width(), 2 * width, QColor(style.colors["accent"]))
+            for edge in (active.left(), active.right() - width + 1):
+                painter.fillRect(edge, 0, width, line.bottom() + 1, QColor(style.colors["border"]))
 
     def _available_label(self, title):
         # Tab data follows a moved tab and excludes its unsaved-edit marker.
@@ -122,6 +135,7 @@ class QueryResultsTabs(CdwTabWidget):
         close.clicked.connect(lambda: self.closeRequested.emit(self.indexOf(pane)))
         self.tabBar().setTabButton(index, QTabBar.RightSide, close)
         self.setCurrentIndex(index)
+        self.added.emit(pane)
         return pane
 
     def remove_snapshot(self, snapshot_id):
@@ -129,6 +143,9 @@ class QueryResultsTabs(CdwTabWidget):
             pane = self.widget(index)
             if pane.snapshot.id == snapshot_id:
                 self.removeTab(index)
+                if hasattr(pane, "sheet_actions"):
+                    pane.sheet_actions.handle.actions = None
+                    pane.sheet_actions = None
                 pane.deleteLater()
                 return
 
@@ -139,6 +156,7 @@ class QueryResultsTabs(CdwTabWidget):
         for pane in self.file_panes(path):
             pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="")
             pane.source_model.editable = False
+            pane.source_model.finish()
             pane.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
 
     def confirm_discard(self):

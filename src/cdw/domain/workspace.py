@@ -36,6 +36,7 @@ class QuerySnapshot:
     created_at: str
     editable_table: str = ""
     editable_file: str = ""
+    sheet: bool = False
 
 
 @dataclass(frozen=True, slots=True)

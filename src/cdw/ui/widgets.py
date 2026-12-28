@@ -496,6 +496,7 @@ class CdwStackedWidget(StyledWidgetMixin, QStackedWidget):
 class CdwTabWidget(StyledWidgetMixin, QTabWidget):
     """One rounded frame encloses both the native tab bar and its pages."""
 
+    ATTACHED_TOP = False
     TAB_BAR_GEOMETRY_EVENTS = frozenset((QEvent.Paint, QEvent.Resize, QEvent.Move,
                                         QEvent.LayoutRequest, QEvent.Show, QEvent.Hide))
 
@@ -614,7 +615,8 @@ class CdwTabWidget(StyledWidgetMixin, QTabWidget):
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         outline = QPainterPath()
-        outline.addRoundedRect(rect, radius, radius)
+        frame = rect.adjusted(0, -radius - width, 0, 0) if self.ATTACHED_TOP else rect
+        outline.addRoundedRect(frame, radius, radius)
         painter.fillPath(outline, QColor(style.colors["surface"]))
         self._separator_geometry = self._tab_separator_geometry()
         if self._separator_geometry is not None:

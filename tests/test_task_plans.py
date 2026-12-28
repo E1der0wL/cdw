@@ -24,7 +24,7 @@ from cdw.ui.pages.base import PageId
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.schedule_dialog import ScheduleDialog
 from cdw.ui.task_dialog import TaskDialog
-from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwMessageBox
+from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwMenu, CdwMessageBox
 from cdw.i18n import tr
 from helpers import make_preset
 from test_result_workflow_ui import application, idle, query, window
@@ -318,6 +318,127 @@ def test_task_loading_overlay_guards_the_dialog(window, sources, monkeypatch, ac
         dialog.reject()
 
 
+def test_table_header_connects_db_and_selects_tables_alongside_presets(application, window, sources, monkeypatch):
+    page = window.page(PageId.SQL)
+    preset = window.service.save_preset(make_preset(window.service.config, memory=True))
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    combo = page.preset_combo
+    assert page.attach_button.parentWidget() is combo.parentWidget()
+    assert combo.parentWidget().heading.text() == "테이블"
+    assert page.schema_tree.parentWidget().heading.text() == "속성"
+    assert page.attach_button.text() == "DB 연결"
+    assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
+    monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: ("", ""))
+    page.attach_button.click()
+    assert combo.count() == 1 and page.selected_preset_id == preset.id
+    path = sources[0].path
+    monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
+    page.sql_editor.setPlainText("SELECT 42")
+    page.attach_button.click()
+    idle(application, window)
+    assert page.sql_editor.toPlainText() == "SELECT 42"
+    assert combo.count() == 4 and page.selected_preset_id == preset.id
+    assert all(Path(path).name in combo.itemText(i) for i in range(1, 4))
+    combo.setCurrentIndex(next(i for i in range(1, 4) if combo.itemText(i).startswith("people")))
+    assert not page.selected_preset_id
+    assert not page.collect_button.isEnabled() and not page.edit_button.isEnabled()
+    assert page.collect_button.text() == "DB 연결됨"
+    assert page.schema_tree.currentItem().text(1) == "people"
+    assert "people" in page.sql_editor.toPlainText()
+    page.query_button.click()
+    idle(application, window)
+    assert page.result_tabs.current_pane().source_model.rowCount() == 2
+    page.refresh_tables_button.click()
+    idle(application, window)
+    assert combo.currentText().startswith("people")
+    page.detach_button.click()
+    idle(application, window)
+    assert combo.count() == 1 and page.selected_preset_id == preset.id
+    assert page.collect_button.isEnabled() and page.edit_button.isEnabled()
+    assert page.collect_button.text() == "수집"
+    assert preset.table_name in page.sql_editor.toPlainText()
+
+
+def test_same_named_tables_remain_distinct_and_keep_manual_sql(application, window, tmp_path, monkeypatch):
+    page = window.page(PageId.SQL)
+    combo = page.preset_combo
+    page.sql_editor.setPlainText("SELECT 42")
+    for index in range(2):
+        path = tmp_path / str(index) / "output.duckdb"
+        path.parent.mkdir()
+        with duckdb.connect(path) as db:
+            db.execute(f'CREATE TABLE "job hosts" AS SELECT {index} AS id')
+        monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
+        page.attach_button.click()
+        idle(application, window)
+    assert combo.count() == 2 and combo.itemText(0) != combo.itemText(1)
+    assert combo.currentIndex() == -1 and page.sql_editor.toPlainText() == "SELECT 42"
+    assert page.collect_button.text() == "수집" and not page.collect_button.isEnabled()
+    combo.setCurrentIndex(0)
+    sql = page.sql_editor.toPlainText()
+    assert '"job hosts"' in sql
+    combo.setCurrentIndex(1)
+    assert sql != page.sql_editor.toPlainText()
+    page.detach_button.click()
+    idle(application, window)
+    assert combo.count() == 1 and page.sql_editor.toPlainText() == sql
+
+
+def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(application, window, tmp_path, monkeypatch):
+    page = window.page(PageId.SQL)
+    tree = page.schema_tree
+    service = window.service
+    preset = service.save_preset(make_preset(service.config, memory=True))
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    page.collect_button.click()
+    idle(application, window)
+    files = [service.create_database(tmp_path / name) for name in ("first.db", "second.db")]
+    for path in files:
+        service.save_schema(path, TableSchema("original", (Column("id", "BIGINT"),)))
+        window.controller.attach_database(path)
+        idle(application, window)
+    assert tree.font().pointSizeF() < page.font().pointSizeF()
+    assert tree.header().height() >= tree.header().fontMetrics().height()
+    root, first, second = (tree.topLevelItem(i) for i in range(3))
+    assert root.text(1) == "프리셋" and root.child(0).text(1) == preset.table_name
+    assert first.text(1) == "first.db" and second.text(1) == "second.db"
+    assert first.child(0).child(0).text(1) == "id"
+    first_label = page.preset_combo.itemText(1)
+    tree.setCurrentItem(root.child(0))
+    tree.itemDoubleClicked.emit(root.child(0), 1)
+    assert page.selected_preset_id == preset.id and not page.detach_button.isEnabled()
+    assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
+    for path in files:
+        service.save_schema(path, TableSchema("added", (Column("value", "INTEGER"),)))
+    second.setExpanded(False)
+    first.child(0).setExpanded(True)
+    tree.setCurrentItem(first)
+    assert page.detach_button.isEnabled() and not page.drop_button.isEnabled()
+    page.refresh_tables_button.click()
+    idle(application, window)
+    assert tree.currentItem() is first
+    assert first.childCount() == 2 and second.childCount() == 1
+    assert first.child(1).isExpanded() and not second.isExpanded()
+    assert [t.storage_key for t in tree.tables if t.display_name == "added"] == [files[0]]
+    assert page.preset_combo.count() == 4
+    assert page.preset_combo.itemText(2) == first_label
+    assert page.selected_preset_id == preset.id and preset.table_name in page.sql_editor.toPlainText()
+    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
+    tree.customContextMenuRequested.emit(tree.visualItemRect(second).center())
+    idle(application, window)
+    assert second.childCount() == 2 and tree.selected_file() == files[1]
+    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[1])
+    tree.customContextMenuRequested.emit(tree.visualItemRect(first).center())
+    idle(application, window)
+    assert set(tree.linked_files) == {files[1]}
+    assert [tree.topLevelItem(i).text(1) for i in range(2)] == ["프리셋", "second.db"]
+    assert page.preset_combo.count() == 3
+    with pytest.raises(CdwError):
+        service.linked_tables(files[0])
+
+
 def test_connect_task_output_edit_original_and_detach(application, window, sources, tmp_path, monkeypatch):
     service = window.service
     path = tmp_path / "task's output.duckdb"
@@ -332,6 +453,9 @@ def test_connect_task_output_edit_original_and_detach(application, window, sourc
         page.attach_button.click()
         idle(application, window)
         assert page.schema_tree.topLevelItemCount() == 1
+        assert page.preset_combo.count() == 1 and page.preset_combo.currentText().startswith("people")
+        assert page.collect_button.text() == "DB 연결됨" and not page.collect_button.isEnabled()
+        assert "people" in page.sql_editor.toPlainText()
     file = page.schema_tree.topLevelItem(0)
     assert file.text(1) == path.name and file.childCount() == 1
     page.schema_tree.setCurrentItem(file)
