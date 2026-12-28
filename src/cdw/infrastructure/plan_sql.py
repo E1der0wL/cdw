@@ -82,7 +82,7 @@ def condition(row):
     return f"{key} {op} {literal(value)}"
 
 
-def join_sql(left, step):
+def join_sql(left, step, relation=col):
     mode = step["mode"]
     if mode not in ("LEFT", "INNER", "RIGHT", "FULL", "ANTI", "SEMI"):
         raise ValueError(tr("plan.invalid"))
@@ -92,7 +92,7 @@ def join_sql(left, step):
     extra = ""
     if mode not in ("ANTI", "SEMI"):
         extra = "".join(f", b.{col(key)}" for key in step["columns"]) or ", b.*"
-    return f"SELECT a.*{extra} FROM {left} a {mode} JOIN {col(step['right'])} b ON {on}"
+    return f"SELECT a.*{extra} FROM {left} a {mode} JOIN {relation(step['right'])} b ON {on}"
 
 
 def repeated_join_keys(db, step):
@@ -106,11 +106,11 @@ def repeated_join_keys(db, step):
                       f"JOIN {repeated(step['right'], right)} b ON {on} LIMIT 1").fetchone() is not None
 
 
-def merge_sql(left, step):
+def merge_sql(left, step, relation=col):
     sql = f"SELECT * FROM {left}"
     if step["kind"] == "merge":
         projection = ", ".join(f"{col(old)} AS {col(new)}" for old, new in step.get("pairs", [])) or "*"
-        sql += f" UNION ALL BY NAME SELECT {projection} FROM {col(step['right'])}"
+        sql += f" UNION ALL BY NAME SELECT {projection} FROM {relation(step['right'])}"
     if not step.get("keys") or step.get("match") == "any":
         return sql
     position = col("_cdw_" + uuid4().hex)
@@ -118,6 +118,15 @@ def merge_sql(left, step):
     return (f"SELECT * EXCLUDE ({position}) FROM (SELECT row_number() OVER () AS {position}, * FROM ({sql})) "
             f"QUALIFY row_number() OVER (PARTITION BY {fields(step['keys'])} ORDER BY {position} {order}) = 1 "
             f"ORDER BY {position}")
+
+
+def can_transform_sql(text):
+    """Parse only. No catalog binding or execution while typing."""
+    try:
+        statements = duckdb.extract_statements(text)
+    except duckdb.Error:
+        return False
+    return len(statements) == 1 and statements[0].type.name == "SELECT"
 
 
 def query_body(text):
@@ -136,7 +145,7 @@ def requires_materialization(step):
     return step["kind"] in ("merge", "dedup") and step.get("keys") and step.get("match") == "any"
 
 
-def _ordered_merge_sql(step):
+def _ordered_merge_sql(step, relation):
     """Render any-key conflicts in one query, including ordered key release."""
     keys = [col(key) for key in step["keys"]]
     position = col("_cdw_pos_" + uuid4().hex)
@@ -170,7 +179,7 @@ def _ordered_merge_sql(step):
   )
   SELECT pos FROM rounds WHERE chosen"""
     return f"""WITH batch AS MATERIALIZED (
-    SELECT row_number() OVER () AS {position}, * FROM ({step_sql(step)})
+    SELECT row_number() OVER () AS {position}, * FROM ({step_sql(step, relation)})
   ), keyed AS (
     SELECT CASE WHEN {nulls} THEN error({literal(tr("keys.null"))}) ELSE {position} END AS pos,
            {projected} FROM batch
@@ -196,32 +205,46 @@ def execution_steps(steps):
                        sql=f"SELECT * FROM {col(step['input'])}")
 
 
+def standalone_step_sql(step, relation=col):
+    """Render one operation without relying on the plan engine's temporary tables."""
+    return _ordered_merge_sql(step, relation) if requires_materialization(step) else step_sql(step, relation)
+
+
 def plan_sql(sources, steps, *, base=None):
     """Render transformations as one executable, editable query."""
     if not sources:
         return ""
-    name = base or sources[0].alias
+    return _render_query(execution_steps(steps), base or sources[0].alias, col)
+
+
+def workspace_sql(tables, steps):
+    """Use catalog-qualified identifiers only for known workspace tables."""
+    qualified = {table.name for table in tables}
+    return _render_query(steps, None, lambda name: name if name in qualified else col(name))
+
+
+def _render_query(steps, name, relation):
     statements = []
-    for step in execution_steps(steps):
+    for step in steps:
         name = step["name"]
-        body = _ordered_merge_sql(step) if requires_materialization(step) else step_sql(step)
+        body = standalone_step_sql(step, relation)
         statements.append(f"{col(name)} AS (\n  {body}\n)")
     prefix = "WITH " + ",\n".join(statements) + "\n" if statements else ""
     return prefix + f"SELECT * FROM {col(name)}"
 
 
-def step_sql(step):
+def step_sql(step, relation=col):
     kind = step["kind"]
     if kind == "sql":
         return query_body(step["sql"])
-    source = col(step["input"])
+    source = relation(step["input"])
     select = f"SELECT * FROM {source}"
     if kind in ("group", "pivot"):
         return grouped(source, step)
     if kind == "join":
-        return join_sql(source, step)
+        return join_sql(source, step, relation)
     if kind in ("merge", "dedup"):
-        return merge_sql(source, step)
+        return merge_sql(source, step, relation)
     if kind == "filter":
         op = " OR " if step.get("any") else " AND "
         return select + " WHERE " + op.join(map(condition, step["conditions"]))

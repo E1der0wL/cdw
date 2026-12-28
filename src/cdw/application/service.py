@@ -19,6 +19,7 @@ from cdw.infrastructure.duckdb_store import DuckDBStore
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.parsers import OutputParser
+from cdw.infrastructure.plan_sql import can_transform_sql, workspace_sql
 from cdw.infrastructure.runner import SubprocessRunner
 from cdw.domain.appearance import AppearanceSettings
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, QuerySnapshot, WorkspaceTable
@@ -32,6 +33,8 @@ class ApplicationService:
     """
 
     COLLECTION_SQL = "SELECT * FROM {table}"
+    can_transform_sql = staticmethod(can_transform_sql)
+    workspace_sql = staticmethod(workspace_sql)
 
     def __init__(self, config: AppConfig, *, store=None, runner: CommandRunner | None = None,
                  parser: OutputReader | None = None, database: MetadataDatabase | None = None) -> None:
@@ -117,6 +120,10 @@ class ApplicationService:
     def query_workspace(self, preset_id: str | None, sql: str, cancel: threading.Event | None = None) -> QuerySnapshot:
         target, sources = self._workspace(preset_id)
         return self._store.query_workspace(target, sql, sources, cancel)
+
+    def workspace_columns(self, preset_id, sql, cancel=None):
+        target, sources = self._workspace(preset_id)
+        return self._store.workspace_columns(target, sql, sources, cancel)
 
     def _workspace(self, preset_id):
         sources = self.metadata.workspace_sources()

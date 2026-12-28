@@ -292,6 +292,11 @@ class QueryExecutor:
         with self._query(target, sql, cancel) as (connection, started):
             return fetch_result(connection.execute(sql), started, cancel, policy.preview_rows)
 
+    def workspace_columns(self, target, sql, sources, cancel=None):
+        with self._query(target, sql, cancel, sources) as (connection, _):
+            # Bind the relation without fetching rows or creating a result snapshot.
+            return tuple(connection.sql(sql).columns)
+
     def query_workspace(self, target: StorageTarget | None, sql: str, presets: list[WorkspaceSource | Preset],
                         cancel: threading.Event | None = None) -> QuerySnapshot:
         with self._query(target, sql, cancel, presets) as (connection, started):

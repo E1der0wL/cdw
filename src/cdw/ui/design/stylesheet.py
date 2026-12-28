@@ -50,11 +50,11 @@ QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{ background
 QSpinBox::up-button:disabled, QSpinBox::down-button:disabled,
 QDoubleSpinBox::up-button:disabled, QDoubleSpinBox::down-button:disabled {{ background: transparent; }}
 QSpinBox::up-arrow, QSpinBox::down-arrow, QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {{ image: none; width: 0; height: 0; }}
-QComboBox QAbstractItemView {{ background: {surface}; color: {text};
+QComboBox QAbstractItemView, QAbstractItemView[cdwCompletion="true"] {{ background: {surface}; color: {text};
     border: none; border-radius: {popup_radius}px; padding: {gap_small}px; outline: none;
     selection-background-color: {selection}; selection-color: {selection_text}; }}
-QComboBox QAbstractItemView::item {{ padding: {padding_y}px {padding_x}px; border-radius: {radius}px; }}
-QComboBox QAbstractItemView::item:selected {{ background: {selection}; color: {selection_text}; }}
+QComboBox QAbstractItemView::item, QAbstractItemView[cdwCompletion="true"]::item {{ padding: {padding_y}px {padding_x}px; border-radius: {radius}px; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView[cdwCompletion="true"]::item:selected {{ background: {selection}; color: {selection_text}; }}
 QPlainTextEdit {{ background: {secondary_surface}; color: {text}; border: {border_width}px solid {border};
     border-radius: {radius}px; padding: {padding_y}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};

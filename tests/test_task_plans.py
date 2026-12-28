@@ -21,7 +21,7 @@ from cdw.infrastructure.plan_engine import private_files
 from cdw.domain.schedules import WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import KINDS, SqlStepDialog, StepDialog
+from cdw.ui.plan_step import KINDS, StepDialog
 from cdw.ui.schedule_dialog import ScheduleDialog
 from cdw.ui.task_dialog import TaskDialog
 from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwMenu, CdwMessageBox
@@ -353,7 +353,6 @@ def test_multiple_helpers_register_the_exact_editor_text_as_one_step(application
 
 
 def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sources, monkeypatch):
-    from test_result_workflow_ui import modal
     dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
     dialog.show()
     ed = dialog.data_editor
@@ -371,17 +370,142 @@ def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sou
     assert ed.step_name.text() == "invalid"
     assert len(ed.steps) == 1 and ed.sql.toPlainText() == "SELECT bad FROM"
     assert ed.step_table.isEnabled() and ed.step_buttons[0].isEnabled()
-    modal(application, ed.step_buttons[0].click, SqlStepDialog,
-          lambda d: d.sql.setPlainText("SELECT * FROM jobs WHERE cpu > 20"))
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
+    ed.step_buttons[0].click()
+    assert ed.sql.toPlainText() == "SELECT bad FROM" and ed.step_name.text() == "invalid"
+    assert not ed.reload_step_button.isVisible()
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
+    ed.step_buttons[0].click()
+    assert ed.sql.toPlainText() == ed.steps[0]["sql"] and ed.step_name.text() == "high CPU"
+    assert ed.reload_step_button.isVisible() and ed.apply_button.toolTip() == tr("plan.apply")
+    ed.sql.setPlainText("SELECT * FROM jobs WHERE cpu > 20")
+    assert ed.preview.model().result is previous and not ed.worker
+    ed.apply_button.click()
     wait_for(lambda: ed.worker is None)
     assert ed.preview.model().rowCount() == 1 and ed.steps[0]["sql"].endswith("> 20")
-    assert ed.sql.toPlainText() == "SELECT bad FROM"
+    assert ed.sql.toPlainText() == 'SELECT * FROM "high CPU"' and not ed.step_name.text()
+    assert len(ed.steps) == 1 and not ed.reload_step_button.isVisible()
+    ed.sql.setPlainText("SELECT bad FROM")
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
     dialog.save_button.click()
     assert not dialog.saved_task and ed.sql.toPlainText() == "SELECT bad FROM"
     ed.step_buttons[1].click()
     wait_for(lambda: ed.worker is None)
     assert not ed.steps and ed.sql.toPlainText() == "SELECT bad FROM"
+    dialog.reject()
+
+
+def test_double_click_edits_step_in_place_and_preserves_following_steps(application, window, sources, monkeypatch):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    first = dict(kind="sql", name="filtered", input="jobs", sql="SELECT * FROM jobs WHERE cpu > 10; -- keep")
+    second = dict(kind="sql", name="total", input="filtered", sql="SELECT count(*) FROM filtered")
+    ed._commit([sources[0]], [first, second], source_index=0)
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.preview.model().result.rows == ((2,),)
+    assert set(ed.sql.catalog.tables) == {("jobs",), ("filtered",), ("total",)}
+    assert "cpu" in ed.sql.catalog.tables[("filtered",)]
+    ed.split.setSizes((0, 400))
+    application.processEvents()
+    table = ed.step_table
+    pos = table.visualItemRect(table.item(0, 2)).center()
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
+    QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=pos)
+    application.processEvents()
+    assert application.activeModalWidget() is None
+    assert ed.sql.isEnabled() and ed.sql.height() > 0 and ed.sql.toPlainText() == first["sql"]
+    assert ed.step_name.text() == "filtered" and not ed.has_unapplied_changes
+    assert set(ed.sql.catalog.tables) == {("jobs",)}
+    ed.sql.setPlainText("SELECT missing FROM jobs")
+    wait_for(lambda: "missing" in ed.sql_panel.diagnostic.text())
+    assert ed.preview.model().result.rows == ((2,),)
+    register_step(ed, "total")
+    assert ed.status.text() == tr("plan.duplicate")
+    ed.step_name.setText("filtered")
+    ed.apply_button.click()
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.steps == [first, second] and ed.reload_step_button.isVisible()
+    assert ed.preview.model().result.rows == ((2,),)
+    table.selectRow(1)
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
+    ed.edit()
+    assert ed.sql.toPlainText() == "SELECT missing FROM jobs" and table.currentRow() == 0
+    ed.sql.setPlainText("SELECT * FROM jobs WHERE cpu > 20")
+    configure_helper(ed, "limit", lambda d: d.fields["count"].setText("5"), monkeypatch)
+    assert "LIMIT 5" in ed.sql.toPlainText()
+    QTest.keyClick(ed.step_name, Qt.Key_Return)
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.preview.model().result.rows == ((1,),), ed.status.text()
+    assert len(ed.steps) == 2 and ed.steps[1] == second and ed.steps[0]["input"] == "jobs"
+    assert ed.sql.toPlainText() == 'SELECT * FROM "total"' and not ed.has_unapplied_changes
+    assert ("total",) in ed.sql.catalog.tables
+    assert ed.apply_button.toolTip() == tr("plan.register")
+    dialog.reject()
+
+
+def test_switch_step_confirms_only_unsaved_input(window, sources, monkeypatch):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    steps = [dict(kind="sql", name="first", input="jobs", sql="SELECT * FROM jobs"),
+             dict(kind="sql", name="second", input="first", sql="SELECT count(*) FROM first")]
+    ed._commit([sources[0]], steps, source_index=0)
+    wait_for(lambda: not ed.preview_busy)
+    prompts = []
+    def confirm(parent, title, text):
+        prompts.append(text)
+        return CdwMessageBox.Yes
+
+    monkeypatch.setattr(CdwMessageBox, "question", confirm)
+    ed.step_name.setText("draft")
+    ed.step_table.cellDoubleClicked.emit(0, 2)
+    assert prompts == [tr("plan.discard_for_edit").format(name="first")]
+    ed.step_table.cellDoubleClicked.emit(1, 1)
+    assert ed.step_name.text() == "second" and len(prompts) == 1
+    ed.sql.setPlainText("changed SQL")
+    ed.step_table.cellDoubleClicked.emit(1, 2)
+    assert ed.sql.toPlainText() == "changed SQL" and len(prompts) == 1
+    ed.step_table.cellDoubleClicked.emit(0, 1)
+    assert len(prompts) == 2 and ed.sql.toPlainText() == steps[0]["sql"]
+    ed.step_name.setText("renamed")
+    ed.step_table.cellDoubleClicked.emit(1, 2)
+    assert len(prompts) == 3 and ed.step_name.text() == "second"
+    ed.apply_button.click()
+    assert ed.steps == steps and ed.sql.toPlainText() == 'SELECT * FROM "second"'
+    assert not ed.has_unapplied_changes
+    dialog.reject()
+
+
+def test_inline_edit_reload_and_unchecked_legacy_step(window, sources):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    step = dict(kind="limit", name="first", input="jobs", count="2", enabled=False)
+    ed._commit([sources[0]], [step], source_index=0)
+    wait_for(lambda: not ed.preview_busy)
+    ed.step_table.cellDoubleClicked.emit(0, 1)
+    assert ed.sql.toPlainText() == 'SELECT * FROM "jobs" LIMIT 2'
+    assert ed.toolbar.heading.text() == "SQL"
+    assert not ed.reload_step_button.text() and ed.reload_step_button.toolTip() == tr("plan.reload_step")
+    previous = ed.preview.model().result
+    ed.sql.setPlainText("unfinished edit")
+    ed.step_name.setText("renamed")
+    ed.reload_step_button.click()
+    assert ed.sql.toPlainText() == 'SELECT * FROM "jobs" LIMIT 2' and ed.step_name.text() == "first"
+    assert ed.reload_step_button.isVisible() and not ed.has_draft
+    assert ed.preview.model().result is previous and ed.worker is None
+    ed.sql.setPlainText("another edit")
+    QTest.keyClick(ed.sql, Qt.Key_Escape)
+    assert dialog.isVisible() and ed.reload_step_button.isVisible()
+    assert ed.steps == [step] and ed.sql.toPlainText() == "another edit"
+    ed.sql.setPlainText("SELECT * FROM jobs LIMIT 1")
+    register_step(ed, "edited")
+    assert len(ed.steps) == 1 and ed.steps[0]["name"] == "edited"
+    assert not ed.steps[0]["enabled"] and ed.preview.model().rowCount() == 3
+    ed.step_table.item(0, 0).setCheckState(Qt.Checked)
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.preview.model().rowCount() == 1
     dialog.reject()
 
 
@@ -721,10 +845,10 @@ def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window
     QTest.qWait(100)
     ed.sql.setPlainText("SELECT 42")
     handle = ed.split.handle(1)
-    assert ed.toolbar.geometry().bottom() + 1 == ed.split.y()
+    assert ed.toolbar.geometry().bottom() + 1 == ed.sql.y()
     assert ed.toolbar.width() == ed.sql.width()
     assert ed.toolbar.heading.text() == "SQL"
-    buttons = ed.toolbar.findChildren(CdwButton)
+    buttons = [button for button in ed.toolbar.findChildren(CdwButton) if button.isVisible()]
     assert len(buttons) == 7
     assert ed.apply_button.toolTip() == "등록"
     assert all(not button.text() and not button.icon().isNull() and button.toolTip() for button in buttons)

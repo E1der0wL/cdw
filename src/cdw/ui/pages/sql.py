@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
+from pathlib import Path
 import re
 
 from cdw.i18n import tr
@@ -9,10 +11,11 @@ from qtpy.QtGui import QKeySequence, QShortcut
 from cdw.domain.contracts import CdwError, StorageMode
 from cdw.ui.controller import Operation
 from cdw.ui.query_sections import CatalogTree, QueryResultsSection
+from cdw.ui.sql_editor import SqlEditorPanel, unique_name
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
-from cdw.ui.widgets import (CdwButton, CdwComboBox, CdwFileDialog, CdwIconButton, CdwMessageBox, CdwQueryEditor,
+from cdw.ui.widgets import (CdwButton, CdwComboBox, CdwFileDialog, CdwIconButton, CdwMessageBox,
                             CdwSection, CdwSectionSplitter, CdwVBoxLayout)
 
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
@@ -32,7 +35,6 @@ class SqlPage(BasePage):
         'connected': tr('ui.pages.sql.text.connected'),
         'collected': tr('ui.pages.sql.text.collected'),
         'edit': tr('common.edit'),
-        'editor_section': tr('ui.pages.sql.text.editor_section'),
         'new': tr('ui.pages.sql.text.new'),
         'no_tables': tr('ui.pages.sql.text.no_tables'),
         'tables': tr('ui.pages.sql.text.tables'),
@@ -109,19 +111,19 @@ class SqlPage(BasePage):
         self.schema_tree.itemSelectionChanged.connect(self._drop_state)
         catalog.content.addWidget(self.schema_tree)
         split.addWidget(catalog)
-        query_split = CdwSectionSplitter(Qt.Vertical)
+        self.query_split = query_split = CdwSectionSplitter(Qt.Vertical)
         query_split.setObjectName("query_split")
-        editor_panel = CdwSection(SqlPage.TEXT["editor_section"])
-        editor_layout = editor_panel.content
-        self.sql_editor = CdwQueryEditor()
+        self.sql_panel = SqlEditorPanel(theme=self.theme, inset=True)
+        self.sql_panel.requested.connect(self._configure_helper)
+        self.sql_editor = self.sql_panel.editor
         self.sql_editor.setObjectName("sql_editor")
         self.sql_editor.setPlaceholderText(SqlPage.TEXT["sql_hint"])
-        editor_layout.addWidget(self.sql_editor, 1)
+        self.sql_editor.textChanged.connect(self._update_helpers)
         self.query_button = CdwButton(SqlPage.TEXT["query"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY)
         self.query_button.setObjectName("query")
         self.query_button.clicked.connect(self.run_query)
-        editor_panel.header.addWidget(self.query_button)
-        query_split.addWidget(editor_panel)
+        self.sql_panel.toolbar.row.addWidget(self.query_button)
+        query_split.addWidget(self.sql_panel)
         self.results = QueryResultsSection(self.controller, self.task_service,
                                            self.service.config.data_directory, theme=self.theme)
         self.results.log.connect(self.log)
@@ -176,6 +178,11 @@ class SqlPage(BasePage):
         previous = self._preview_sql()
         sql = self.sql_editor.toPlainText()
         self.schema_tree.show_tables(tables, path=path)
+        self.sql_editor.set_catalog({
+            (t.name.split(".", 1)[0], t.schema_name, t.display_name): tuple(name for name, _ in t.columns)
+            for t in self.schema_tree.tables
+        })
+        self.sql_panel.reset_chain()
         target = None
         if self._attached_path:
             target = next((t.name for t in self.schema_tree.tables if t.storage_key == self._attached_path), None)
@@ -229,6 +236,65 @@ class SqlPage(BasePage):
         if self.selected_preset_id and self.controller.collect(self.selected_preset_id):
             self.log(SqlPage.TEXT["working"])
             self._set_busy()
+
+    def _update_helpers(self):
+        text = self.sql_editor.toPlainText()
+        available = self.service.can_transform_sql(text) if text.strip() else bool(self.schema_tree.tables)
+        self.sql_panel.actions.setEnabled(available and not self.controller.busy)
+
+    def _configure_helper(self, kind):
+        if not self.sql_panel.actions.isEnabled():
+            return
+        sql = self.sql_editor.toPlainText()
+        tables = self.schema_tree.tables
+        # The catalog already contains columns for the default table query.
+        base = next((t.name for t in tables if sql == self.PREVIEW_SQL.format(table=t.name)
+                     or (t.preset_id and t.preset_id == self.selected_preset_id and sql == self._preview_sql())), None)
+        if sql.strip() and not base:
+            self.controller.query_columns(self.selected_preset_id, sql, kind)
+        else:
+            self._prepare_helper(kind, sql, base=base)
+
+    def _prepare_helper(self, kind, sql, *, base=None, columns=None):
+        if self.sql_editor.toPlainText() != sql:
+            return
+        tables = self.schema_tree.tables
+        schemas = {t.name: tuple(name for name, _ in t.columns) for t in tables}
+        counts = Counter(t.display_name for t in tables)
+        labels = {}
+        used = set()
+        for table in tables:
+            label = table.display_name
+            if counts[label] > 1:
+                group = tr("common.preset") if table.storage_mode == StorageMode.MEMORY else Path(table.storage_key).name
+                label = f"{label} · {group}"
+            if label in used:
+                label = f"{label} · {table.name}"
+            labels[table.name] = label
+            used.add(label)
+        item = self.schema_tree.currentItem()
+        selected = item.data(0, Qt.UserRole) if item else None
+        draft = []
+        if columns is not None:
+            base = unique_name(tr("plan.current_sql"), [*labels, *labels.values()])
+            labels[base] = base
+            schemas[base] = columns
+            draft.append(dict(kind="sql", name=base, sql=sql))
+        if not schemas:
+            return
+        if not base:
+            base = selected if selected in schemas else next(iter(schemas))
+        step = self.sql_panel.prepare(kind, schemas, base, right=selected, labels=labels)
+        if step is None:
+            return
+        try:
+            self.sql_panel.insert([*draft, step], schemas, lambda steps: self.service.workspace_sql(tables, steps))
+        except (CdwError, ValueError, KeyError) as error:
+            self.log(str(error))
+            return
+        if not self.sql_editor.height():
+            self.query_split.setSizes(self.QUERY_SPLIT_SIZES)
+        self.sql_editor.setFocus()
 
     def run_query(self) -> None:
         if self.controller.busy:
@@ -307,6 +373,7 @@ class SqlPage(BasePage):
         self.collect_button.setEnabled(selected and not busy)
         self.query_button.setEnabled(not busy)
         self.sql_editor.setReadOnly(busy)
+        self._update_helpers()
         self.schema_tree.setEnabled(not busy)
         self.attach_button.setEnabled(not busy)
         self.refresh_tables_button.setEnabled(not busy)
@@ -328,6 +395,9 @@ class SqlPage(BasePage):
             return
         if operation == Operation.BOOT:
             self.refresh_presets()
+        elif operation == Operation.QUERY_COLUMNS:
+            kind, sql, columns = value
+            self._prepare_helper(kind, sql, columns=columns)
         elif operation == Operation.CONTEXT:
             self._show_tables(value)
         elif operation == Operation.REFRESH_DATABASE:

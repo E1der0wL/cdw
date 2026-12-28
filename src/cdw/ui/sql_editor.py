@@ -1,0 +1,96 @@
+"""Shared SQL authoring controls. Callers own data access and execution."""
+from qtpy.QtCore import Signal
+from qtpy.QtGui import QTextCursor
+from qtpy.QtWidgets import QSizePolicy
+
+from cdw.i18n import tr
+from cdw.ui.design.icons import IconName
+from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
+from cdw.ui.plan_step import KINDS, StepDialog
+from cdw.ui.query_assist import AssistedQueryEditor
+from cdw.ui.widgets import CdwHBoxLayout, CdwIconButton, CdwLabel, CdwMenu, CdwVBoxLayout, CdwWidget
+from cdw.ui.workspace_toolbar import AttachedToolbar
+
+
+def unique_name(label, names):
+    used = {name.casefold() for name in names}
+    name = label
+    number = 1
+    while name.casefold() in used:
+        number += 1
+        name = f"{label} {number}"
+    return name
+
+
+def change_reference(steps, old, new):
+    return [{key: new if key in ("input", "right") and value == old else value
+             for key, value in step.items()} for step in steps]
+
+
+class SqlEditorPanel(CdwWidget):
+    requested = Signal(str)
+    TOOLS = {"merge": IconName.MERGE, "join": IconName.JOIN, "group": IconName.GROUP,
+             "filter": IconName.FILTER, "sort": IconName.SORT}
+
+    def __init__(self, *, theme, inset=False):
+        super().__init__(theme=theme)
+        layout = CdwVBoxLayout(self, role=LayoutRole.SECTION if inset else LayoutRole.FLUSH, theme=theme)
+        content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=theme)
+        layout.addLayout(content, 1)
+        self.toolbar = AttachedToolbar(tr("plan.sql_title"), theme=theme)
+        self.heading = self.toolbar.heading
+        content.addWidget(self.toolbar)
+        self.actions = CdwWidget(theme=theme)
+        row = CdwHBoxLayout(self.actions, role=LayoutRole.FLUSH, theme=theme)
+        self.toolbar.row.addWidget(self.actions)
+        self.buttons = {}
+        for kind, icon in self.TOOLS.items():
+            button = CdwIconButton(KINDS[kind], icon=icon, variant=ButtonVariant.TOOL, theme=theme)
+            button.clicked.connect(lambda checked=False, k=kind: self.requested.emit(k))
+            self.buttons[kind] = button
+            row.addWidget(button)
+        more = CdwIconButton(tr("plan.more"), icon=IconName.MORE, variant=ButtonVariant.TOOL, theme=theme)
+        self.menu = CdwMenu(more, theme=theme)
+        for kind, label in KINDS.items():
+            if kind not in self.TOOLS and kind != "pivot":
+                self.menu.addAction(label).triggered.connect(lambda checked=False, k=kind: self.requested.emit(k))
+        more.clicked.connect(lambda: self.menu.popup(more.mapToGlobal(more.rect().bottomLeft())))
+        row.addWidget(more)
+        self.diagnostic = CdwLabel(role=TextRole.ERROR, theme=theme)
+        self.diagnostic.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.toolbar.row.addWidget(self.diagnostic, 1)
+        self.editor = AssistedQueryEditor(theme=theme)
+        self.editor.diagnosticChanged.connect(self.diagnostic.setText)
+        self.editor.setProperty("cdwAttached", True)
+        content.addWidget(self.editor, 1)
+        self._chain = None
+
+    def reset_chain(self):
+        self._chain = None
+
+    def prepare(self, kind, schemas, base, *, right=None, reserved=(), labels=None):
+        name = unique_name(KINDS[kind], [*schemas, *reserved])
+        initial = dict(name=name, input=base)
+        if kind in ("join", "merge") and right in schemas and right != base:
+            initial["right"] = right
+        dialog = StepDialog(kind, schemas, initial, self, preparing=True, labels=labels)
+        try:
+            return dialog.step if dialog.exec() else None
+        finally:
+            dialog.deleteLater()
+
+    def insert(self, draft, reserved, render):
+        # Flatten consecutive helpers while the generated query is unchanged.
+        if len(draft) == 2 and self._chain and draft[0].get("sql") == self._chain[0]:
+            previous = self._chain[1]
+            helper = change_reference([draft[-1]], draft[0]["name"], previous[-1]["name"])[0]
+            names = [*reserved, *(step["name"] for step in previous)]
+            helper["name"] = unique_name(KINDS[helper["kind"]], names)
+            draft = [*previous, helper]
+        generated = render(draft)
+        self._chain = generated, draft
+        # One undo operation restores the complete previous query.
+        cursor = self.editor.textCursor()
+        cursor.select(QTextCursor.Document)
+        cursor.insertText(generated)
+        self.editor.setTextCursor(cursor)

@@ -192,7 +192,7 @@ class TaskDialog(CdwDialog):
         )
 
     def _save(self):
-        if (self.data_editor.has_draft or self.data_editor.step_name.text().strip()) and CdwMessageBox.question(
+        if self.data_editor.has_unapplied_changes and CdwMessageBox.question(
                 self, tr("plan.sql_title"), tr("plan.unapplied")) != CdwMessageBox.Yes:
             self.tabs.setCurrentIndex(0)
             self.data_editor.sql.setFocus()

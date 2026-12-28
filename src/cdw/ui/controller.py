@@ -24,6 +24,7 @@ class Operation(StrEnum):
     REFRESH_DATABASE = "refresh_database"
     DETACH_DATABASE = "detach_database"
     QUERY = "query"
+    QUERY_COLUMNS = "query_columns"
     COPY = "copy"
     EXPORT = "export"
     SAVE_EDITS = "save_edits"
@@ -39,7 +40,7 @@ class Operation(StrEnum):
 
 @dataclass(frozen=True)
 class ExecutionState:
-    CANCELLABLE_OPERATIONS = frozenset((Operation.COLLECT, Operation.QUERY, Operation.TASK))
+    CANCELLABLE_OPERATIONS = frozenset((Operation.COLLECT, Operation.QUERY, Operation.QUERY_COLUMNS, Operation.TASK))
 
     operation: Operation | None = None
     stage: RunState | None = None
@@ -161,6 +162,10 @@ class Controller(QObject):
     def query(self, preset_id, sql):
         return self.submit(Operation.QUERY, lambda: self.service.query_workspace(preset_id, sql, self._cancel))
 
+    def query_columns(self, preset_id, sql, kind):
+        return self.submit(Operation.QUERY_COLUMNS, lambda: (
+            kind, sql, self.service.workspace_columns(preset_id, sql, self._cancel)))
+
     def pivot(self, snapshot_id, indices, step):
         return self.submit(Operation.QUERY, lambda: self.service.pivot_result(snapshot_id, indices, step, self._cancel))
 
@@ -213,7 +218,7 @@ class Controller(QObject):
             return False
         self._cancel.set()
         self._set_state(replace(self.state, cancellation_requested=True))
-        if self.state.operation == Operation.QUERY:
+        if self.state.operation in (Operation.QUERY, Operation.QUERY_COLUMNS):
             self.service.interrupt_query(self._cancel)
         return True
 

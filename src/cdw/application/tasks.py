@@ -16,7 +16,7 @@ from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.task_runner import TableTaskRunner
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.infrastructure.plan_engine import PlanEngine, private_files
-from cdw.infrastructure.plan_sql import plan_sql
+from cdw.infrastructure.plan_sql import plan_sql, standalone_step_sql
 from cdw.i18n import tr
 
 
@@ -37,6 +37,10 @@ class TaskRunner(Protocol):
 
 class TaskService:
     plan_sql = staticmethod(plan_sql)
+
+    @staticmethod
+    def editable_step_sql(step):
+        return step["sql"] if step["kind"] == "sql" else standalone_step_sql(step)
 
     def __init__(self, config: AppConfig, *, database: MetadataDatabase | None = None,
                  runner: TaskRunner | None = None, repository: TaskStore | None = None, metadata=None, file_store=None):

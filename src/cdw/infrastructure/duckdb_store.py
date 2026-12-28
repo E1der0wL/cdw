@@ -118,6 +118,9 @@ class DuckDBStore:
                         cancel: threading.Event | None = None) -> QuerySnapshot:
         return self._queries.query_workspace(target, sql, presets, cancel)
 
+    def workspace_columns(self, target, sql, sources, cancel=None):
+        return self._queries.workspace_columns(target, sql, sources, cancel)
+
     def database_tables(self, path):
         return self._files.tables(path)
 

@@ -23,6 +23,7 @@ _LABELS = {
     Operation.REFRESH_DATABASE: tr("busy.context"),
     Operation.DETACH_DATABASE: tr("dbfile.detaching"),
     Operation.QUERY: tr("busy.query"),
+    Operation.QUERY_COLUMNS: tr("schema.loading"),
     Operation.COPY: tr("busy.copy"),
     Operation.EXPORT: tr("busy.export"),
     Operation.SAVE_EDITS: tr("run.saving"),

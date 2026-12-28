@@ -3,7 +3,7 @@ from cdw.i18n import tr
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.unique_columns import UniqueColumns
-from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwSqlEditor, CdwWidget
+from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwWidget
 
 
 KINDS = {"merge": tr("plan.merge"), "join": tr("plan.join"), "group": tr("plan.group"),
@@ -86,38 +86,16 @@ class FieldRows(RowEditor):
         return [[field_value(w) for w in row] for row in self.rows]
 
 
-class SqlStepDialog(ResultActionDialog):
-    """Editing an applied query must not borrow the main draft editor."""
-
-    def __init__(self, step, parent):
-        super().__init__(tr("plan.sql_title"), parent, theme=parent.theme)
-        self.step = step
-        self.name_edit = CdwLineEdit(step["name"], theme=self.theme)
-        self.sql = CdwSqlEditor(theme=self.theme)
-        self.sql.setPlainText(step["sql"])
-        self.form.addRow(tr("plan.step_name"), self.name_edit)
-        self.form.addRow(self.sql)
-        self.finish(tr("plan.apply"), self._submit)
-
-    def _submit(self):
-        name = self.name_edit.text().strip()
-        text = self.sql.toPlainText()
-        if not name or not text.strip():
-            self.feedback.setText(tr("plan.invalid"))
-            return
-        self.step = dict(self.step, name=name, sql=text)
-        self.accept()
-
-
 class StepDialog(ResultActionDialog):
-    def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False):
+    def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False, labels=None):
         super().__init__(KINDS[kind], parent, theme=parent.theme, scrollable=True)
         self.resize(max(self.width(), parent.width() * 3 // 4), self.height())
         self.kind, self.schemas, self.initial = kind, schemas, initial
         self.fields = {}
         self.step = None
         self.name_edit = None
-        self.base = combo(self.theme, schemas.keys(), initial["input"])
+        options = labels or schemas.keys()
+        self.base = combo(self.theme, options, initial["input"])
         if not standalone and not preparing:
             self.name_edit = CdwLineEdit(initial["name"], theme=self.theme)
             self.form.addRow(tr("plan.step_name"), self.name_edit)
@@ -126,7 +104,7 @@ class StepDialog(ResultActionDialog):
         self.right = None
         if kind in ("join", "merge"):
             default = next((key for key in schemas if key != initial["input"]), None)
-            self.right = combo(self.theme, schemas.keys(), initial.get("right", default))
+            self.right = combo(self.theme, options, initial.get("right", default))
             self.form.addRow(tr("plan.target"), self.right)
             self.right.currentIndexChanged.connect(self._rebuild)
         self.base.currentIndexChanged.connect(self._rebuild)
