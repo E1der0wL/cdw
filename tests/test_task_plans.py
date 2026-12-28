@@ -21,7 +21,7 @@ from cdw.infrastructure.plan_engine import private_files
 from cdw.domain.schedules import WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.plan_step import KINDS, SqlStepDialog, StepDialog
 from cdw.ui.schedule_dialog import ScheduleDialog
 from cdw.ui.task_dialog import TaskDialog
 from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwMenu, CdwMessageBox
@@ -67,6 +67,13 @@ def wait_for(check):
     assert check()
 
 
+def register_step(ed, name):
+    ed.step_name.setText(name)
+    assert ed.apply_button.isEnabled()
+    ed.apply_button.click()
+    wait_for(lambda: ed.worker is None)
+
+
 @pytest.mark.parametrize("mode,expected", [("append", 5), ("update", 3), ("ignore", 3)])
 def test_merge_and_branching(tmp_path, sources, mode, expected):
     service = TaskService(build_config(tmp_path))
@@ -84,6 +91,10 @@ def test_merge_and_branching(tmp_path, sources, mode, expected):
         merge = dict(merge, keys=["id", "cpu"], match="any")
         result, _, generated, _ = service.preview_plan(replace(plan, steps=(merge,)))
         assert len(result.rows) == 3 and not generated
+        sql = service.plan_sql(sources, [merge])
+        single = dict(kind="sql", name="output", input="jobs", sql=sql)
+        applied = TaskPlan(sources, (single,))
+        assert service.preview_plan(applied)[0].rows == result.rows
 
 
 def test_join_group_sort_filter_and_full_preview(tmp_path, sources):
@@ -151,7 +162,7 @@ def test_editor_only_runs_new_presets_until_explicit_refresh(application, window
         wait_for(lambda: ed.worker is None)
         assert ed.actions.isEnabled() and alias in ed.schemas, ed.status.text()
         assert log.read_text() == expected
-    ed.run_button.click()
+    ed.run_preview()
     wait_for(lambda: ed.worker is None)
     assert log.read_text() == "ab"
     ed.load_button.click()
@@ -184,7 +195,19 @@ def test_file_preview_survives_failed_addition_and_alias_change(tmp_path, source
     assert service.preview_plan(plan)[0].rows == ()
 
 
-def test_manual_sql_and_buttons_share_one_editable_query(application, window, sources, tmp_path):
+def configure_helper(ed, kind, fill, monkeypatch):
+    def submit(dialog):
+        fill(dialog)
+        dialog.submit_button.click()
+        return dialog.result()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(StepDialog, "exec", submit)
+        ed.configure(kind)
+        wait_for(lambda: ed.worker is None)
+
+
+def test_manual_sql_and_buttons_share_one_editable_query(application, window, sources, tmp_path, monkeypatch):
     service = window.service.tasks
     dialog = TaskDialog(service, parent=window.page(PageId.TASKS))
     dialog.show()
@@ -196,7 +219,7 @@ def test_manual_sql_and_buttons_share_one_editable_query(application, window, so
     ed._commit(list(sources[:2]), [], source_index=1)
     wait_for(lambda: ed.worker is None)
     assert ed.sql.toPlainText() == raw and ed.actions.isEnabled()
-    from test_result_workflow_ui import modal
+    previous = ed.preview.model().result
 
     def configure_filter(step):
         column, op, value = step.fields["conditions"].rows[0]
@@ -205,30 +228,213 @@ def test_manual_sql_and_buttons_share_one_editable_query(application, window, so
         op.setCurrentText(">")
         value.setText("40")
 
-    ed.run_button.click()
-    wait_for(lambda: ed.worker is None)
-    modal(application, lambda: ed.configure("filter"), StepDialog, configure_filter)
-    wait_for(lambda: ed.worker is None)
+    configure_helper(ed, "filter", configure_filter, monkeypatch)
     combined = ed.sql.toPlainText()
     assert "cpu * 2" in combined and "WHERE cpu > 10" in combined and '"doubled" >' in combined
-    assert ed.preview.model().result.rows == ((2, 44, "한글;"),), ed.status.text()
+    assert ed.preview.model().result is previous
     target = Destination(str(tmp_path / "edited.duckdb"), "saved")
     register_table(target, [("id", "INTEGER"), ("doubled", "INTEGER"), ("label", "VARCHAR")])
-    task = service.save_task(save_task(ed.plan(target)))
-    assert task.plan.sql == combined
+    assert not ed.steps and not ed.plan(target).steps
     ed.sql.undo()
-    assert ed.sql.toPlainText() == raw and ed.plan().manual
+    assert ed.sql.toPlainText() == raw and not ed.steps
     ed.sql.redo()
     assert ed.sql.toPlainText() == combined
-    ed.sql.setPlainText(combined + " LIMIT 0")
-    assert service.preview_plan(ed.plan())[0].rows == ()
+    register_step(ed, "filtered")
+    assert ed.preview.model().result.rows == ((2, 44, "한글;"),), ed.status.text()
+    assert ed.steps == [dict(kind="sql", name="filtered", sql=combined, input="jobs")]
+    assert ed.step_table.rowCount() == 1 and not ed.step_name.text()
+    assert not ed.apply_button.isEnabled()
+    task = service.save_task(save_task(ed.plan(target)))
+    assert task.plan.steps[0]["sql"] == combined and '"filtered"' in task.plan.sql
+    base = ed.sql.toPlainText()
+    previous = ed.preview.model().result
+    ed.sql.setPlainText(base + " LIMIT 0")
+    assert ed.worker is None and ed.preview.model().result is previous
+    assert service.preview_plan(ed.plan())[0].rows == ((2, 44, "한글;"),)
     dialog.reject()
     reopened = TaskDialog(service, service.get_task(task.id), parent=window.page(PageId.TASKS))
-    assert reopened.data_editor.sql.toPlainText() == combined
+    assert reopened.data_editor.sql.toPlainText() == base
+    assert reopened.data_editor.steps == list(task.plan.steps)
     reopened.reject()
     service.run_task(task.id)
     with duckdb.connect(target.path) as db:
         assert db.execute("SELECT * FROM saved").fetchall() == [(2, 44, "한글;")]
+
+
+def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources, tmp_path):
+    tasks = window.service.tasks
+    dialog = TaskDialog(tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    steps = [dict(kind="sql", name="high cpu", input="jobs", sql="SELECT * FROM jobs WHERE cpu > 10"),
+             dict(kind="sql", name="top", input="high cpu",
+                  sql='SELECT cpu FROM "high cpu" ORDER BY cpu DESC LIMIT 1'),
+             dict(kind="sql", name="total", input="top", sql="SELECT sum(cpu)::BIGINT AS value FROM top")]
+    ed._commit([sources[0]], steps, source_index=0)
+    wait_for(lambda: ed.worker is None)
+    assert ed.preview.model().result.rows == ((22,),)
+    table = ed.step_table
+    assert all(table.item(row, 0).checkState() == Qt.Checked for row in range(3))
+    ed.sql.setPlainText("SELECT unfinished FROM")
+    ed.step_name.setText("next")
+    pos = table.visualItemRect(table.item(1, 0)).center()
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
+    wait_for(lambda: ed.worker is None)
+    assert ed.preview.model().result.rows == ((40,),), ed.status.text()
+    assert ed.steps[1] == dict(steps[1], enabled=False)
+    assert ed.sql.toPlainText() == "SELECT unfinished FROM" and ed.step_name.text() == "next"
+    target = Destination(str(tmp_path / "checked.duckdb"), "saved")
+    register_table(target, [("value", "BIGINT")])
+    task = tasks.save_task(save_task(ed.plan(target)))
+    assert "LIMIT 1" not in task.plan.sql
+    assert tasks.preview_plan(replace(task.plan, manual=True))[0].rows == ((40,),)
+    dialog.reject()
+    tasks.run_task(task.id)
+    with duckdb.connect(target.path) as db:
+        assert db.execute("SELECT * FROM saved").fetchall() == [(40,)]
+    reopened = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    reopened.show()
+    ed = reopened.data_editor
+    table = ed.step_table
+    assert table.item(1, 0).checkState() == Qt.Unchecked
+    ed.load_button.click()
+    wait_for(lambda: ed.worker is None)
+    assert ed.preview.model().result.rows == ((40,),)
+    table.item(2, 0).setCheckState(Qt.Unchecked)
+    wait_for(lambda: ed.worker is None)
+    assert ed.sql.toPlainText() == 'SELECT * FROM "high cpu"'
+    assert ed.preview.model().rowCount() == 2 and not ed.has_draft
+    table.item(0, 0).setCheckState(Qt.Unchecked)
+    wait_for(lambda: ed.worker is None)
+    assert ed.sql.toPlainText() == 'SELECT * FROM "jobs"'
+    assert ed.preview.model().rowCount() == 3 and not ed.has_draft
+    for row in reversed(range(3)):
+        table.item(row, 0).setCheckState(Qt.Checked)
+    wait_for(lambda: ed.worker is None)
+    assert ed.preview.model().result.rows == ((22,),)
+    assert ed.sql.toPlainText() == 'SELECT * FROM "total"'
+    reopened.reject()
+
+
+def test_multiple_helpers_register_the_exact_editor_text_as_one_step(application, window, sources, monkeypatch):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    ed._commit(list(sources[:2]), [], source_index=1)
+    wait_for(lambda: ed.worker is None)
+    previous = ed.preview.model().result
+    ed._insert_sql([JOIN])
+    assert ed.worker is None
+    configure_helper(ed, "limit", lambda d: d.fields["count"].setText("2"), monkeypatch)
+    assert not ed.steps and ed.preview.model().result is previous
+    text = ed.sql.toPlainText()
+    assert text.count("WITH ") == 1 and "JOIN" in text and "LIMIT 2" in text
+    register_step(ed, "joined subset")
+    assert ed.preview.model().rowCount() == 2
+    assert ed.steps == [dict(kind="sql", name="joined subset", input="jobs", sql=text)]
+    assert ed.sql.toPlainText() == 'SELECT * FROM "joined subset"'
+    ed.sql.setPlainText('SELECT count(*) FROM "joined subset"')
+    register_step(ed, "total")
+    assert ed.preview.model().result.rows == ((2,),)
+    assert ed.step_table.item(1, 1).text() == "2"
+    dialog.reject()
+
+
+def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sources, monkeypatch):
+    from test_result_workflow_ui import modal
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    ed._commit([sources[0]], [], source_index=0)
+    wait_for(lambda: ed.worker is None)
+    ed.sql.setPlainText("SELECT * FROM jobs WHERE cpu > 10")
+    register_step(ed, "high CPU")
+    assert len(ed.steps) == 1 and ed.preview.model().rowCount() == 2
+    assert ed.step_table.item(0, 1).text() == "1"
+    assert ed.step_table.item(0, 2).text() == "high CPU"
+    ed.sql.setPlainText("SELECT bad FROM")
+    previous = ed.preview.model().result
+    register_step(ed, "invalid")
+    assert ed.preview.model().result is previous
+    assert ed.step_name.text() == "invalid"
+    assert len(ed.steps) == 1 and ed.sql.toPlainText() == "SELECT bad FROM"
+    assert ed.step_table.isEnabled() and ed.step_buttons[0].isEnabled()
+    modal(application, ed.step_buttons[0].click, SqlStepDialog,
+          lambda d: d.sql.setPlainText("SELECT * FROM jobs WHERE cpu > 20"))
+    wait_for(lambda: ed.worker is None)
+    assert ed.preview.model().rowCount() == 1 and ed.steps[0]["sql"].endswith("> 20")
+    assert ed.sql.toPlainText() == "SELECT bad FROM"
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
+    dialog.save_button.click()
+    assert not dialog.saved_task and ed.sql.toPlainText() == "SELECT bad FROM"
+    ed.step_buttons[1].click()
+    wait_for(lambda: ed.worker is None)
+    assert not ed.steps and ed.sql.toPlainText() == "SELECT bad FROM"
+    dialog.reject()
+
+
+def test_edit_structured_steps_without_running_the_sql_draft(application, window, sources):
+    from test_result_workflow_ui import modal
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    ed._commit([sources[0]], [dict(kind="limit", name="first", input="jobs", count="2"),
+                              dict(kind="sort", name="sorted", input="first", sort=[["cpu", "desc"]])],
+               source_index=0)
+    wait_for(lambda: ed.worker is None)
+    ed.sql.setPlainText("unfinished query")
+    ed.step_table.selectRow(0)
+    modal(application, ed.step_buttons[0].click, StepDialog, lambda d: d.fields["count"].setText("1"))
+    wait_for(lambda: ed.worker is None)
+    assert ed.preview.model().result.rows == ((1, "RUN", 10),)
+    ed.step_buttons[3].click()
+    wait_for(lambda: ed.worker is None)
+    assert [step["name"] for step in ed.steps] == ["sorted", "first"]
+    assert [(ed.step_table.item(r, 1).text(), ed.step_table.item(r, 2).text()) for r in range(2)] == [
+        ("1", "sorted"), ("2", "first")]
+    assert ed.preview.model().result.rows == ((2, "PEND", 22),)
+    assert ed.sql.toPlainText() == "unfinished query"
+    dialog.reject()
+
+
+def test_inline_step_name_is_required_and_unique(window, sources):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    ed._commit([sources[0]], [dict(kind="limit", name="recent", input="jobs", count="2")], source_index=0)
+    wait_for(lambda: ed.worker is None)
+    ed.sql.setPlainText("SELECT * FROM recent WHERE cpu > 10")
+    ed.step_name.setText("  ")
+    assert not ed.apply_button.isEnabled()
+    for invalid in ("Jobs", "RECENT"):
+        register_step(ed, invalid)
+        assert ed.step_name.text() == invalid and ed.status.text() == tr("plan.duplicate")
+        assert len(ed.steps) == 1 and ed.has_draft
+    ed.step_name.setText("high cpu")
+    QTest.keyClick(ed.step_name, Qt.Key_Return)
+    wait_for(lambda: ed.worker is None)
+    assert ed.steps[1]["name"] == "high cpu" and ed.step_table.item(1, 1).text() == "2"
+    assert not ed.step_name.text() and not ed.has_draft
+    dialog.reject()
+
+
+def test_legacy_sql_is_an_applied_step_and_draft_does_not_override_it(window, sources, tmp_path, monkeypatch):
+    service = window.service.tasks
+    target = Destination(str(tmp_path / "legacy.duckdb"), "saved")
+    register_table(target, [("id", "INTEGER")])
+    sql = "SELECT id FROM jobs WHERE cpu > 20"
+    original = service.save_task(save_task(TaskPlan((sources[0],), (), sql, True, target)))
+    dialog = TaskDialog(service, original, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    assert not ed.has_draft and ed.steps[0]["sql"] == sql
+    ed.sql.setPlainText("SELECT unfinished")
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
+    dialog.save_button.click()
+    assert dialog.saved_task, dialog.feedback.text()
+    saved = service.get_task(original.id).plan
+    assert len(saved.steps) == 1 and saved.steps[0]["sql"] == sql
+    assert service.preview_plan(saved)[0].rows == ((2,),)
 
 
 def test_task_table_shows_last_row_for_source_sql_and_step(window, sources):
@@ -242,8 +448,7 @@ def test_task_table_shows_last_row_for_source_sql_and_step(window, sources):
     model = ed.preview.model()
     assert model.rowCount() == 2501 and not model.result.truncated
     ed.sql.setPlainText("SELECT id FROM jobs ORDER BY id DESC")
-    ed.run_button.click()
-    wait_for(lambda: ed.worker is None)
+    register_step(ed, "descending")
     assert model.rowCount() == 2501 and model.index(2500, 0).data() == "0"
     ed._commit(ed.sources, [dict(kind="sort", name="ordered", input="jobs", sort=[["id", "asc"]])])
     wait_for(lambda: ed.worker is None)
@@ -502,6 +707,25 @@ def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window
     QTest.qWait(100)
     ed.sql.setPlainText("SELECT 42")
     handle = ed.split.handle(1)
+    assert ed.toolbar.geometry().bottom() + 1 == ed.split.y()
+    assert ed.toolbar.width() == ed.sql.width()
+    assert ed.toolbar.heading.text() == "SQL"
+    buttons = ed.toolbar.findChildren(CdwButton)
+    assert len(buttons) == 7
+    assert ed.apply_button.toolTip() == "등록"
+    assert all(not button.text() and not button.icon().isNull() and button.toolTip() for button in buttons)
+    assert ed.toolbar.row.indexOf(ed.step_name) == ed.toolbar.row.count() - 1
+    assert ed.actions.geometry().right() < ed.step_name.x()
+    assert ed.apply_button.parentWidget() is ed.step_name
+    assert ed.step_name.rect().contains(ed.apply_button.geometry())
+    assert ed.apply_button.geometry().right() == ed.step_name.rect().right()
+    assert ed.step_name.textMargins().right() >= ed.apply_button.width() >= ed.apply_button.sizeHint().width()
+    assert ed.step_name.placeholderText() == "단계 이름"
+    assert ed.load_button.parentWidget() is ed.step_buttons[0].parentWidget() is ed.sidebar
+    assert ed.load_button.y() < ed.source_table.y() < ed.step_buttons[0].y() < ed.step_table.y()
+    assert ed.step_table.horizontalHeaderItem(0).text() == "적용"
+    assert ed.step_table.horizontalHeaderItem(1).text() == "순번"
+    assert not hasattr(ed, "run_button") and not hasattr(ed, "sql_preview_button")
     assert handle.width() == ed.preview.width() == ed.sql.width()
     image = handle.grab().toImage()
     y = round(handle.rect().center().y() * image.devicePixelRatio())
@@ -521,7 +745,7 @@ def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window
     drag(-ed.split.height())
     assert ed.sql.height() == 0 and not ed.sql.isEnabled()
     assert ed.preview.height() >= before + height
-    assert ed.actions.isVisible() and ed.run_button.isVisible()
+    assert ed.actions.isVisible() and ed.apply_button.isVisible()
     drag(height)
     assert ed.sql.height() > 0 and ed.sql.isEnabled() and ed.sql.toPlainText() == "SELECT 42"
     dialog.reject()
@@ -558,7 +782,6 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         def fill():
             step = application.activeModalWidget()
             assert isinstance(step, StepDialog)
-            step.name_edit.setText(spec["name"])
             if spec == JOIN:
                 assert step.right.currentData() == "people"
                 step.right.setCurrentText("jobs")
@@ -573,7 +796,11 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         ed.configure(spec["kind"])
         wait_for(lambda: ed.worker is None)
         assert ed.preview.model().result is not None, ed.status.text()
-        assert spec["name"] in ed.sql.toPlainText()
+        assert KINDS[spec["kind"]] in ed.sql.toPlainText()
+        assert spec["name"] not in [step["name"] for step in ed.steps]
+        register_step(ed, spec["name"])
+        assert ed.steps[-1]["name"] == spec["name"] and ed.steps[-1]["kind"] == "sql"
+        assert ed.schemas[spec["name"]] == ed.preview.model().result.columns
     assert sorted(ed.preview.model().result.rows) == [("kim", 18, 10), ("lee", 22, None)]
     if output := os.getenv("CDW_CAPTURE_DIR"):
         dialog.resize(1100, 720)
@@ -616,7 +843,9 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     with duckdb.connect(str(target)) as db:
         assert db.execute("SELECT count(*) FROM summary").fetchone() == (4,)
     replacement = replace(task.plan.destination, mode=WriteMode.REPLACE)
-    service.tasks.save_task(replace(task, plan=replace(task.plan, destination=replacement)))
+    skipped = dict(kind="limit", name="one row", input=task.plan.steps[-1]["name"], count="1", enabled=False)
+    scheduled = replace(task.plan, steps=(*task.plan.steps, skipped), destination=replacement)
+    service.tasks.save_task(replace(task, plan=scheduled))
     run = service.schedules.run_workflow(key)
     wait_for(lambda: service.schedules.get_run(run).finished_at)
     record = service.schedules.get_run(run)
@@ -641,7 +870,7 @@ def test_saved_pivot_still_runs_without_creation_buttons(application, window, so
             assert tr("plan.pivot") not in [b.text() for b in area.findChildren(CdwButton)]
         assert tr("plan.pivot") not in [action.text() for action in editor.menu.actions()]
         assert editor.steps[-1]["kind"] == "pivot"
-        editor.run_button.click()
+        editor.load_button.click()
         wait_for(lambda: editor.worker is None)
         assert sorted(editor.preview.model().result.rows) == [("kim", 18, 10), ("lee", 22, None)]
     finally:

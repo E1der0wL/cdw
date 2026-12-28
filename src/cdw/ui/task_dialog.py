@@ -185,6 +185,11 @@ class TaskDialog(CdwDialog):
         )
 
     def _save(self):
+        if (self.data_editor.has_draft or self.data_editor.step_name.text().strip()) and CdwMessageBox.question(
+                self, tr("plan.sql_title"), tr("plan.unapplied")) != CdwMessageBox.Yes:
+            self.tabs.setCurrentIndex(0)
+            self.data_editor.sql.setFocus()
+            return
         try:
             identifier = self.original.id if self.original else str(uuid4())
             if self.action_combo.currentData() == "file":

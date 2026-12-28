@@ -16,7 +16,7 @@ from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.task_runner import TableTaskRunner
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.infrastructure.plan_engine import PlanEngine, private_files
-from cdw.infrastructure.plan_sql import plan_sql, requires_materialization
+from cdw.infrastructure.plan_sql import plan_sql
 from cdw.i18n import tr
 
 
@@ -37,14 +37,6 @@ class TaskRunner(Protocol):
 
 class TaskService:
     plan_sql = staticmethod(plan_sql)
-
-    @staticmethod
-    def sql_inputs(steps):
-        """Keep steps that supply tables unavailable in standalone SQL."""
-        for i in range(len(steps) - 1, -1, -1):
-            if requires_materialization(steps[i]):
-                return steps[:i + 1]
-        return []
 
     def __init__(self, config: AppConfig, *, database: MetadataDatabase | None = None,
                  runner: TaskRunner | None = None, repository: TaskStore | None = None, metadata=None, file_store=None):
@@ -81,7 +73,7 @@ class TaskService:
         with private_files() as files:
             return files.table_schema(path, name)
 
-    def preview_plan(self, plan, refresh=False, source_index=0, *, cancel=None, session=None):
+    def preview_plan(self, plan, refresh=False, source_index=0, schema_only=False, *, cancel=None, session=None):
         cancel = cancel or threading.Event()
         keys = {source.key for source in plan.sources}
         with self._lock:
@@ -101,7 +93,8 @@ class TaskService:
                 # A closed editor or a newer request invalidates this capture.
                 if self._previews.get(session) is retained:
                     self._previews[session] = frames
-        return self._plans.evaluate(plan, inputs, cancel, preview=True, source_index=source_index)
+        return self._plans.evaluate(plan, inputs, cancel, preview=True, source_index=source_index,
+                                    schema_only=schema_only)
 
     def clear_preview(self, session=None):
         with self._lock:

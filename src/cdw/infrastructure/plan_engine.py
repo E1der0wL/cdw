@@ -13,7 +13,7 @@ from cdw.infrastructure.duckdb_queries import fetch_result
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.parsers import OutputParser
-from cdw.infrastructure.plan_sql import query_body, repeated_join_keys, requires_materialization, step_sql
+from cdw.infrastructure.plan_sql import execution_steps, query_body, repeated_join_keys, requires_materialization, step_sql
 from cdw.infrastructure.runner import SubprocessRunner
 from cdw.infrastructure.unique_keys import write_archive_rows
 
@@ -105,7 +105,7 @@ class PlanEngine:
         statements = []
         generated = True
         last = plan.sources[source_index].alias
-        for step in plan.steps:
+        for step in execution_steps(plan.steps):
             check(cancel)
             last = step["name"]
             name = col(last)
@@ -132,7 +132,8 @@ class PlanEngine:
         prefix = "WITH " + ",\n".join(statements) + "\n" if statements else ""
         return query, prefix + query if generated else ""
 
-    def evaluate(self, plan, inputs, cancel, *, preview=False, saving=None, source_index=0, database=None):
+    def evaluate(self, plan, inputs, cancel, *, preview=False, saving=None, source_index=0, database=None,
+                 schema_only=False):
         started = time.monotonic()
         with computing(cancel, database) as db:
             schemas = {}
@@ -144,10 +145,11 @@ class PlanEngine:
                 query, generated = query_body(plan.sql), ""
                 validate_query(db, query)
             else:
-                query, generated = self._steps(db, plan, schemas, cancel, source_index, warnings if preview else None)
+                query, generated = self._steps(db, plan, schemas, cancel, source_index,
+                                               warnings if preview and not schema_only else None)
             check(cancel)
             if preview:
-                result = fetch_result(db.execute(query), started, cancel)
+                result = None if schema_only else fetch_result(db.execute(query), started, cancel)
                 return result, schemas, generated, tuple(warnings)
             if database:
                 # Only the final table is persistent. All step intermediates are temporary.

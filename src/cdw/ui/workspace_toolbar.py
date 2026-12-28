@@ -1,4 +1,4 @@
-"""Editing and output controls sharing a frame with the result tabs."""
+"""Attached toolbars for task SQL and the data workspace."""
 
 from qtpy.QtCore import QRect, QRectF, Qt
 from qtpy.QtGui import QColor, QPainter, QPen
@@ -10,10 +10,10 @@ from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.widgets import CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwWidget
 
 
-class _SaveButton(CdwIconButton):
+class AccentToolButton(CdwIconButton):
     def _refresh_icon(self, *_):
         if self.isEnabled():
-            self.setIcon(self.theme.icons.icon(IconName.SAVE, self.theme.current.colors["accent"]))
+            self.setIcon(self.theme.icons.icon(self.icon_name, self.theme.current.colors["accent"]))
         else:
             super()._refresh_icon()
 
@@ -73,31 +73,17 @@ class _OutputButton(CdwButton):
         self.setToolTip(self.text() if self.width() < self.sizeHint().width() else "")
 
 
-class WorkspaceToolbar(CdwWidget):
-    def __init__(self, *, theme):
+class AttachedToolbar(CdwWidget):
+    def __init__(self, title, *, theme):
         super().__init__(theme=theme)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        row = CdwHBoxLayout(self, role=LayoutRole.TOOLBAR, theme=theme)
-        self.heading = CdwLabel(tr("ui.pages.sql.text.workspace"), role=TextRole.SECTION_HEADING, theme=theme)
-        row.addWidget(self.heading)
-        row.addWidget(_ToolDivider(theme=theme))
-        options = dict(variant=ButtonVariant.TOOL, theme=theme)
-        self.new_button = CdwIconButton(tr("sheet.new"), icon=IconName.ADD, **options)
-        row.addWidget(self.new_button)
-        self.save_button = _SaveButton(tr("ui.pages.sql.text.save_table"), icon=IconName.SAVE, **options)
-        self.undo_button = CdwIconButton(tr("data.undo"), icon=IconName.UNDO, **options)
-        self.redo_button = CdwIconButton(tr("data.redo"), icon=IconName.REDO, **options)
-        self.menu_button = CdwIconButton(tr("data.edit_menu"), icon=IconName.CHEVRON_DOWN, **options)
-        for button in (self.save_button, self.undo_button, self.redo_button, self.menu_button):
-            row.addWidget(button)
-        row.addStretch(1)
-        self.share_button = _OutputButton(tr("ui.pages.sql.text.share"), IconName.SHARE, theme=theme)
-        self.task_button = _OutputButton(tr("pages.tasks.title"), IconName.TASKS, theme=theme)
-        self.database_button = _OutputButton(tr("dbfile.upload"), IconName.DATABASE, theme=theme)
-        row.addWidget(self.share_button)
-        row.addWidget(_ToolDivider(theme=theme))
-        row.addWidget(self.task_button)
-        row.addWidget(self.database_button)
+        self.row = CdwHBoxLayout(self, role=LayoutRole.TOOLBAR, theme=theme)
+        self.heading = CdwLabel(title, role=TextRole.SECTION_HEADING, theme=theme)
+        self.row.addWidget(self.heading)
+        self.add_divider()
+
+    def add_divider(self):
+        self.row.addWidget(_ToolDivider(theme=self.theme))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -108,8 +94,31 @@ class WorkspaceToolbar(CdwWidget):
         border = QColor(style.colors["border"])
         painter.setPen(QPen(border, width))
         painter.setBrush(QColor(style.colors["subtle"]))
-        # Clip the bottom corners where the tab strip continues the frame.
+        # Clip the bottom corners where the editor or tab strip continues the frame.
         rect = QRectF(self.rect()).adjusted(width / 2, width / 2, -width / 2, radius)
         painter.drawRoundedRect(rect, radius, radius)
         painter.fillRect(0, self.height() - width, self.width(), width, border)
         painter.end()
+
+
+class WorkspaceToolbar(AttachedToolbar):
+    def __init__(self, *, theme):
+        super().__init__(tr("ui.pages.sql.text.workspace"), theme=theme)
+        row = self.row
+        options = dict(variant=ButtonVariant.TOOL, theme=theme)
+        self.new_button = CdwIconButton(tr("sheet.new"), icon=IconName.ADD, **options)
+        row.addWidget(self.new_button)
+        self.save_button = AccentToolButton(tr("ui.pages.sql.text.save_table"), icon=IconName.SAVE, **options)
+        self.undo_button = CdwIconButton(tr("data.undo"), icon=IconName.UNDO, **options)
+        self.redo_button = CdwIconButton(tr("data.redo"), icon=IconName.REDO, **options)
+        self.menu_button = CdwIconButton(tr("data.edit_menu"), icon=IconName.CHEVRON_DOWN, **options)
+        for button in (self.save_button, self.undo_button, self.redo_button, self.menu_button):
+            row.addWidget(button)
+        row.addStretch(1)
+        self.share_button = _OutputButton(tr("ui.pages.sql.text.share"), IconName.SHARE, theme=theme)
+        self.task_button = _OutputButton(tr("pages.tasks.title"), IconName.TASKS, theme=theme)
+        self.database_button = _OutputButton(tr("dbfile.upload"), IconName.DATABASE, theme=theme)
+        row.addWidget(self.share_button)
+        self.add_divider()
+        row.addWidget(self.task_button)
+        row.addWidget(self.database_button)

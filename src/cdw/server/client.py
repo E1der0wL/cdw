@@ -179,10 +179,10 @@ class RemoteTaskService:
     def list_tasks(self):
         return self._call("list_tasks")
 
-    def preview_plan(self, plan, refresh=False, *, cancel=None, source_index=0):
+    def preview_plan(self, plan, refresh=False, *, cancel=None, source_index=0, schema_only=False):
         if self._standalone():
-            return self._local.preview_plan(plan, refresh, source_index, cancel=cancel)
-        return self.client.run("preview_plan", plan, refresh, source_index, cancel=cancel)
+            return self._local.preview_plan(plan, refresh, source_index, schema_only, cancel=cancel)
+        return self.client.run("preview_plan", plan, refresh, source_index, schema_only, cancel=cancel)
 
     def clear_preview(self):
         if "_local" in self.__dict__:

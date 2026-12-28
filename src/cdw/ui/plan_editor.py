@@ -2,21 +2,22 @@
 import threading
 from pathlib import Path
 
-from qtpy.QtCore import QThreadPool, QTimer, Qt, Signal, Slot
+from qtpy.QtCore import QSignalBlocker, QThreadPool, QTimer, Qt, Signal, Slot
 from qtpy.QtGui import QTextCursor
-from qtpy.QtWidgets import QApplication, QTableWidgetItem
+from qtpy.QtWidgets import QApplication, QSizePolicy, QTableWidgetItem
 
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.i18n import tr
 from cdw.ui.database_dialogs import TaskSourceDialog
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole
-from cdw.ui.plan_step import KINDS, StepDialog
+from cdw.ui.design.spec import ButtonVariant, LayoutRole
+from cdw.ui.plan_step import KINDS, SqlStepDialog, StepDialog
+from cdw.ui.workspace_toolbar import AttachedToolbar
 from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import CdwResultTableView
 from cdw.ui.background import ServerAction
-from cdw.ui.widgets import (CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit,
+from cdw.ui.widgets import (CdwActionLineEdit, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit,
                             CdwListTable, CdwMenu, CdwQueryEditor, CdwSectionSplitter, CdwVBoxLayout, CdwWidget)
 
 
@@ -62,17 +63,21 @@ class PlanEditor(CdwWidget):
         self.service = service
         self.sources = list(plan.sources) if plan else []
         self.steps = list(plan.steps) if plan and not plan.manual else []
+        if plan and plan.manual:
+            name = self._new_name(tr("plan.current_sql"), [])
+            self.steps = [dict(kind="sql", name=name, input=self.sources[0].alias, sql=plan.sql)]
         self.schemas = {}
         self.worker = None
-        self.generated = service.plan_sql(self.sources, self.steps)
-        self._preview_sql = None
+        self._helper_query = None
+        self._schema_plan = None
         self._pending = None
+        self._refresh_steps = False
         self.cancel = threading.Event()
         self._used = False
-        self._build(plan)
+        self._build()
         self._refresh()
 
-    def _build(self, plan):
+    def _build(self):
         layout = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=self.theme)
         content = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         layout.addLayout(content, 1)
@@ -81,46 +86,46 @@ class PlanEditor(CdwWidget):
         content.addWidget(self.sidebar, 2)
         sources = self._bar(left, tr("plan.sources"))
         self.source_table = self._table(left, tr("plan.alias"), tr("dbfile.source"))
+        self.load_button = self._icon(sources, IconName.REFRESH, tr("plan.load"),
+                                      lambda: self.run_preview(refresh=True))
         self._icon(sources, IconName.ADD, tr("common.add"), lambda: self.source())
         self._icon(sources, IconName.EDIT, tr("common.edit"), lambda: self.source(True))
         self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
         self.source_table.cellDoubleClicked.connect(lambda *_: self.source(True))
         steps = self._bar(left, tr("plan.steps"))
-        self.step_table = self._table(left, tr("plan.one_step"), tr("plan.base"))
+        self.step_table = self._table(left, tr("plan.apply"), tr("plan.sequence"), tr("plan.one_step"), tr("plan.base"))
+        for column in (0, 1):
+            self.step_table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         self.step_buttons = [
             self._icon(steps, IconName.EDIT, tr("common.edit"), self.edit),
             self._icon(steps, IconName.DELETE, tr("common.delete"), self.delete_step),
             self._icon(steps, IconName.CHEVRON_DOWN, tr("plan.up"), lambda: self.move(-1), rotation=180),
             self._icon(steps, IconName.CHEVRON_DOWN, tr("plan.down"), lambda: self.move(1)),
         ]
-        self.step_table.cellDoubleClicked.connect(lambda *_: self.edit())
+        self.step_table.currentCellChanged.connect(self._step_controls)
+        self.step_table.itemChanged.connect(self._toggle_step)
+        self.step_table.cellDoubleClicked.connect(lambda row, column: self.edit() if column else None)
         self.inspect_timer = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval())
-        self.inspect_timer.timeout.connect(self._inspect)
-        self.step_table.cellClicked.connect(lambda *_: self._queue_inspection(False))
-        self.source_table.cellClicked.connect(lambda *_: self._queue_inspection(True))
+        self.inspect_timer.timeout.connect(self._inspect_source)
+        self.step_table.cellClicked.connect(lambda *_: self.inspect_timer.stop())
+        self.source_table.cellClicked.connect(self._queue_inspection)
 
         self.body = CdwWidget(theme=self.theme)
-        right = CdwVBoxLayout(self.body, role=LayoutRole.ROW, theme=self.theme)
+        workspace = CdwVBoxLayout(self.body, role=LayoutRole.FLUSH, theme=self.theme)
         content.addWidget(self.body, 5)
-        bar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        right.addLayout(bar)
-        bar.addWidget(CdwLabel(tr("plan.sql_title"), theme=self.theme))
-        bar.addStretch()
-        self.load_button = CdwButton(tr("plan.load"), icon=IconName.REFRESH, theme=self.theme)
-        self.load_button.clicked.connect(lambda: self.run_preview(refresh=True, steps=()))
-        bar.addWidget(self.load_button)
-        self.run_button = CdwButton(tr("plan.preview"), icon=IconName.PLAY, theme=self.theme)
-        self.run_button.clicked.connect(lambda: self.run_preview())
-        bar.addWidget(self.run_button)
+        self.toolbar = AttachedToolbar(tr("plan.sql_title"), theme=self.theme)
+        workspace.addWidget(self.toolbar)
         self.actions = CdwWidget(theme=self.theme)
-        tools = CdwHBoxLayout(self.actions, role=LayoutRole.ROW, theme=self.theme)
-        right.addWidget(self.actions)
-        toolbar_kinds = ("merge", "join", "group", "filter", "sort")
-        for kind in toolbar_kinds:
-            b = CdwButton(KINDS[kind], theme=self.theme)
+        tools = CdwHBoxLayout(self.actions, role=LayoutRole.FLUSH, theme=self.theme)
+        self.toolbar.row.addWidget(self.actions)
+        style = dict(variant=ButtonVariant.TOOL, theme=self.theme)
+        toolbar_kinds = {"merge": IconName.MERGE, "join": IconName.JOIN, "group": IconName.GROUP,
+                         "filter": IconName.FILTER, "sort": IconName.SORT}
+        for kind, icon in toolbar_kinds.items():
+            b = CdwIconButton(KINDS[kind], icon=icon, **style)
             b.clicked.connect(lambda checked=False, k=kind: self.configure(k))
             tools.addWidget(b)
-        more = CdwButton(tr("plan.more"), theme=self.theme)
+        more = CdwIconButton(tr("plan.more"), icon=IconName.MORE, **style)
         self.menu = CdwMenu(more, theme=self.theme)
         for kind, label in KINDS.items():
             if kind in toolbar_kinds or kind == "pivot":
@@ -128,10 +133,22 @@ class PlanEditor(CdwWidget):
             self.menu.addAction(label).triggered.connect(lambda checked=False, k=kind: self.configure(k))
         more.clicked.connect(lambda: self.menu.popup(more.mapToGlobal(more.rect().bottomLeft())))
         tools.addWidget(more)
-        tools.addStretch()
+        self.toolbar.row.addStretch()
+        self.step_name = CdwActionLineEdit(action_text=tr("plan.register"), action_icon=IconName.CHECK,
+                                           theme=self.theme)
+        self.step_name.setPlaceholderText(tr("plan.step_name"))
+        self.step_name.setAccessibleName(tr("plan.step_name"))
+        self.step_name.setObjectName("plan_step_name")
+        self.step_name.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.step_name.textChanged.connect(self._sql_controls)
+        self.step_name.returnPressed.connect(self.apply_draft)
+        self.toolbar.row.addWidget(self.step_name)
+        self.apply_button = self.step_name.action_button
+        self.apply_button.clicked.connect(self.apply_draft)
         self.sql = CdwQueryEditor(theme=self.theme)
+        self.sql.setProperty("cdwAttached", True)
         self.sql.setPlaceholderText(tr("plan.manual_help"))
-        self.sql.setPlainText(plan.sql if plan and plan.manual else self.generated)
+        self.sql.setPlainText(self._base_query())
         self.sql.textChanged.connect(self._sql_changed)
         self.preview = CdwResultTableView(theme=self.theme)
         self.preview.setModel(ResultTableModel(self.preview, theme=self.theme))
@@ -141,7 +158,7 @@ class PlanEditor(CdwWidget):
         self.split.addWidget(self.preview)
         self.split.setStretchFactor(1, 1)
         self.split.setSizes((130, 270))
-        right.addWidget(self.split, 1)
+        workspace.addWidget(self.split, 1)
         self.status = CdwLabel(tr("plan.hint") if self.sources else "", theme=self.theme)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -164,19 +181,53 @@ class PlanEditor(CdwWidget):
         layout.addWidget(table, 1)
         return table
 
-    def _custom(self):
-        return self.sql.toPlainText() != self.generated
+    def _base_name(self):
+        return next((s["name"] for s in reversed(self.steps) if s.get("enabled", True)),
+                    self.sources[0].alias if self.sources else None)
+
+    def _base_query(self):
+        return self.service.plan_sql(self.sources, (), base=self._base_name())
+
+    @property
+    def has_draft(self):
+        text = self.sql.toPlainText()
+        return bool(self.sources and text.strip() and text != self._base_query())
 
     def _sql_changed(self):
         self.inspect_timer.stop()
-        self._preview_sql = None
-        self._step_controls()
+        self._sql_controls()
 
-    def _step_controls(self):
-        editable = bool(self.steps) and not self._custom()
-        self.step_table.setEnabled(editable)
-        for button in self.step_buttons:
-            button.setEnabled(editable)
+    def _sql_controls(self):
+        self.step_name.setEnabled(bool(self.sources))
+        has_sql = bool(self.sources and self.sql.toPlainText().strip())
+        self.apply_button.setEnabled(bool(has_sql and self.step_name.text().strip()))
+
+    def _step_controls(self, *_):
+        index = self.step_table.currentRow()
+        selected = 0 <= index < len(self.steps)
+        self.step_table.setEnabled(bool(self.steps))
+        for button, enabled in zip(self.step_buttons, (selected, selected, index > 0,
+                                                       selected and index+1 < len(self.steps))):
+            button.setEnabled(enabled)
+
+    def _toggle_step(self, item):
+        if item.column() != 0:
+            return
+        index = item.row()
+        step = self.steps[index]
+        enabled = item.checkState() == Qt.Checked
+        if enabled == step.get("enabled", True):
+            return
+        preserve = self.sql.toPlainText() != self._base_query()
+        self.steps = self.steps.copy()
+        self.steps[index] = dict(step, enabled=enabled)
+        if not preserve:
+            self._reset_draft()
+        self.schemas = {s.alias: self.schemas[s.alias] for s in self.sources if s.alias in self.schemas}
+        if self.worker:
+            self._refresh_steps = True
+        else:
+            self.run_preview()
 
     def _write_query(self, text):
         if text == self.sql.toPlainText():
@@ -188,12 +239,54 @@ class PlanEditor(CdwWidget):
         cursor.insertText(text)
         self.sql.setTextCursor(cursor)
 
-    def _sql_steps(self):
-        # Treat manually written SQL as the input to subsequent button actions.
-        steps = self.service.sql_inputs(self.steps)
-        base = steps[-1]["name"] if steps else self.sources[0].alias
-        name = self._new_name(tr("plan.current_sql"), steps)
-        return [*steps, dict(kind="sql", name=name, input=base, sql=self.sql.toPlainText())]
+    def _sql_step(self, name):
+        return dict(kind="sql", name=name, input=self._base_name(), sql=self.sql.toPlainText())
+
+    def _draft_steps(self):
+        if not self.has_draft:
+            return []
+        return [self._sql_step(self._new_name(tr("plan.current_sql"), self.steps))]
+
+    def _reset_draft(self):
+        self._helper_query = None
+        self.sql.setPlainText(self._base_query())
+
+    def apply_draft(self):
+        if self.worker or not self.apply_button.isEnabled():
+            return
+        self.inspect_timer.stop()
+        name = self.step_name.text().strip()
+        taken = {s.alias.casefold() for s in self.sources} | {s["name"].casefold() for s in self.steps}
+        if name.casefold() in taken:
+            self.status.setText(tr("plan.duplicate"))
+            self.step_name.setFocus()
+            self.step_name.selectAll()
+            return
+        self._validate_steps([*self.steps, self._sql_step(name)], len(self.steps), applying=True)
+
+    def _validate_steps(self, steps, index, *, applying=False):
+        """Only commit a successful preview. An independent draft may be incomplete."""
+        self.inspect_timer.stop()
+        try:
+            plan = TaskPlan(tuple(self.sources), tuple(steps))
+            self.service.plan_sql(self.sources, steps)
+        except (CdwError, ValueError, KeyError) as exc:
+            self.status.setText(str(exc))
+            return
+
+        def accept():
+            preserve = not applying and self.sql.toPlainText() != self._base_query()
+            self.steps = steps
+            if applying:
+                self.step_name.clear()
+            if not preserve:
+                self._reset_draft()
+            self._refresh()
+            if index >= 0:
+                self.step_table.selectRow(index)
+            self._show_status(tr("plan.all_steps"))
+
+        self.run_preview(steps=plan.steps, then=accept)
 
     def _new_name(self, label, steps):
         used = {s.alias.casefold() for s in self.sources} | {s["name"].casefold() for s in steps}
@@ -207,44 +300,44 @@ class PlanEditor(CdwWidget):
     def _refresh(self):
         for table, rows in (
             (self.source_table, [(s.alias, Path(s.path).name if s.path else tr("common.preset")) for s in self.sources]),
-            (self.step_table, [(s["name"], " + ".join([s["input"], s["right"]]) if "right" in s else s["input"])
-                               for s in self.steps])):
-            table.setRowCount(len(rows))
-            for i, values in enumerate(rows):
-                for j, value in enumerate(values):
-                    table.setItem(i, j, QTableWidgetItem(value))
-            table.fit_columns()
+            (self.step_table, [("", str(i), s["name"], " + ".join([s["input"], s["right"]]) if "right" in s else s["input"])
+                               for i, s in enumerate(self.steps, 1)])):
+            with QSignalBlocker(table):
+                table.setRowCount(len(rows))
+                for i, values in enumerate(rows):
+                    for j, value in enumerate(values):
+                        item = QTableWidgetItem(value)
+                        if table is self.step_table and j == 0:
+                            item.setCheckState(Qt.Checked if self.steps[i].get("enabled", True) else Qt.Unchecked)
+                        elif table is self.step_table and j == 1:
+                            item.setTextAlignment(Qt.AlignCenter)
+                        table.setItem(i, j, item)
+            table.fit_columns(fill_column=2 if table is self.step_table else None)
         self.actions.setEnabled(bool(self.schemas))
         self._step_controls()
+        self._sql_controls()
         self.load_button.setEnabled(bool(self.sources))
-        self.run_button.setEnabled(bool(self.sources))
 
     def _commit(self, sources, steps, *, source_index=None):
         self.inspect_timer.stop()
         try:
             if sources or steps:
                 TaskPlan(tuple(sources), tuple(steps))
-        except ValueError as exc:
-            self.status.setText(str(exc))
-            return
-        sources_changed = sources != self.sources
-        preserve = sources_changed and self._custom() and bool(self.sql.toPlainText().strip())
-        if preserve:
-            steps = self.service.sql_inputs(steps)
-        try:
-            generated = self.service.plan_sql(sources, steps)
+                self.service.plan_sql(sources, steps)
         except (CdwError, ValueError, KeyError) as exc:
             self.status.setText(str(exc))
             return
+        sources_changed = sources != self.sources
+        preserve = bool(sources and self.sql.toPlainText().strip()
+                        and self.sql.toPlainText() != self._base_query())
         self.sources, self.steps = sources, steps
-        self.generated = generated
-        self._preview_sql = None
         if not preserve:
-            self._write_query(generated)
+            self._reset_draft()
         if sources_changed:
             self.schemas = {}
         self._refresh()
         if not sources:
+            self._schema_plan = None
             self.preview.model().set_result(None)
             self.status.clear()
             self.service.clear_preview()
@@ -252,13 +345,11 @@ class PlanEditor(CdwWidget):
         if source_index is not None:
             self.source_table.selectRow(source_index)
         if sources_changed and source_index is None and not self._used:
-            # Deleting an input in an unopened plan must not launch commands.
             self.status.setText(tr("plan.hint"))
-        elif sources_changed and (not steps or preserve):
-            # Inspect the selected source without executing unfinished manual SQL.
+        elif sources_changed and not steps:
             self.run_preview(steps=(), source=source_index or 0)
         else:
-            self.run_preview()
+            self.run_preview(steps=tuple(steps))
 
     def source(self, edit=False):
         self.inspect_timer.stop()
@@ -287,113 +378,118 @@ class PlanEditor(CdwWidget):
 
     def edit(self):
         index = self.step_table.currentRow()
-        if index >= 0 and not self._custom():
-            if self.steps[index]["kind"] == "sql":
-                self.sql.setFocus()
-                self.sql.find(self.steps[index]["sql"].strip().rstrip(";"))
-            else:
-                self.configure(self.steps[index]["kind"], index)
+        if index >= 0:
+            self.configure(self.steps[index]["kind"], index)
 
     def configure(self, kind, index=None):
         self.inspect_timer.stop()
         if not self.sources or self.worker:
             return
-        steps = self.steps.copy()
-        schemas = self.schemas.copy()
-        if self._custom():
-            if index is not None:
+        if kind == "sql" and index is not None:
+            dialog = SqlStepDialog(self.steps[index], self)
+        else:
+            draft = self._draft_steps() if index is None else []
+            inputs = [*self.steps, *draft] if index is None else self.steps[:index]
+            active = [step["name"] for step in inputs if step.get("enabled", True)]
+            refs = [s.alias for s in self.sources] + active
+            if (any(key not in self.schemas for key in refs) or
+                    (draft and (not self._schema_plan or self._schema_plan.steps != tuple(inputs)))):
+                self.run_preview(steps=tuple(inputs), schema_only=True, then=lambda: self.configure(kind, index))
                 return
-            if self._preview_sql != self.sql.toPlainText():
-                self.run_preview(pending=kind)
-                return
-            steps = self._sql_steps()
-            schemas[steps[-1]["name"]] = self.preview.model().result.columns
-        count = len(steps) if index is None else index
-        refs = [s.alias for s in self.sources] + [s["name"] for s in steps[:count]]
-        if any(key not in schemas for key in refs):
-            self.status.setText(tr("plan.hint"))
-            return
-        name = self._new_name(KINDS[kind], steps)
-        initial = steps[index] if index is not None else {"name": name, "input": refs[-1] if count else refs[0]}
-        selected = self.source_table.currentRow()
-        if index is None and kind in ("join", "merge") and 0 <= selected < len(self.sources):
-            target = self.sources[selected].alias
-            if target != initial["input"]:
-                initial["right"] = target
-        dialog = StepDialog(kind, {key: schemas[key] for key in refs}, initial, self)
+            name = self._new_name(KINDS[kind], inputs)
+            initial = self.steps[index] if index is not None else {
+                "name": name, "input": active[-1] if active else refs[0]}
+            selected = self.source_table.currentRow()
+            if index is None and kind in ("join", "merge") and 0 <= selected < len(self.sources):
+                target = self.sources[selected].alias
+                if target != initial["input"]:
+                    initial["right"] = target
+            dialog = StepDialog(kind, {key: self.schemas[key] for key in refs}, initial, self,
+                                preparing=index is None)
         if dialog.exec():
             if index is None:
-                steps.append(dialog.step)
+                self._insert_sql([*draft, dialog.step])
             else:
-                steps = change_reference(steps, initial["name"], dialog.step["name"])
-                steps[index] = dialog.step
-            self._commit(self.sources, steps)
+                steps = change_reference(self.steps, self.steps[index]["name"], dialog.step["name"])
+                steps[index] = dialog.step if self.steps[index].get("enabled", True) else dict(dialog.step, enabled=False)
+                self._validate_steps(steps, index)
         dialog.deleteLater()
+
+    def _insert_sql(self, draft):
+        # Keep consecutive button insertions in a single WITH list. An edit
+        # to the text takes precedence over any previously generated query.
+        if len(draft) == 2 and self._helper_query and draft[0]["sql"] == self._helper_query[0]:
+            previous = self._helper_query[1]
+            helper = change_reference([draft[-1]], draft[0]["name"], previous[-1]["name"])[0]
+            helper["name"] = self._new_name(KINDS[helper["kind"]], [*self.steps, *previous])
+            draft = [*previous, helper]
+        try:
+            TaskPlan(tuple(self.sources), (*self.steps, *draft))
+            generated = self.service.plan_sql(self.sources, draft)
+        except (CdwError, ValueError, KeyError) as exc:
+            self.status.setText(str(exc))
+            return
+        self._helper_query = generated, draft
+        self._write_query(generated)
 
     def delete_step(self):
         i = self.step_table.currentRow()
-        if i >= 0 and not self._custom():
+        if i >= 0:
             removed = self.steps[i]
-            steps = change_reference(self.steps[:i] + self.steps[i + 1:], removed["name"], removed["input"])
-            self._commit(self.sources, steps)
+            steps = change_reference(self.steps[:i] + self.steps[i+1:], removed["name"], removed["input"])
+            self._validate_steps(steps, min(i, len(steps)-1))
 
     def move(self, delta):
         index = self.step_table.currentRow()
-        if index < 0 or not 0 <= index + delta < len(self.steps) or self._custom():
+        if index < 0 or not 0 <= index + delta < len(self.steps):
             return
         steps = self.steps.copy()
         i = min(index, index + delta)
-        a, b = steps[i:i + 2]
-        if "sql" in (a["kind"], b["kind"]):
-            return
+        a, b = steps[i:i+2]
         if b["input"] == a["name"]:
-            steps[i + 2:] = change_reference(steps[i + 2:], b["name"], a["name"])
+            steps[i+2:] = change_reference(steps[i+2:], b["name"], a["name"])
             a, b = dict(a, input=b["name"]), dict(b, input=a["input"])
-        steps[i:i + 2] = [b, a]
-        self._commit(self.sources, steps)
-        self.step_table.selectRow(index + delta)
+        steps[i:i+2] = [b, a]
+        self._validate_steps(steps, index + delta)
 
     def plan(self, destination=None):
         if not self.sources:
             return None
-        text = self.sql.toPlainText()
-        if self._custom() or not self.steps:
-            if self.service.sql_inputs(self.steps):
-                return TaskPlan(tuple(self.sources), tuple(self._sql_steps()), text, False, destination)
-            return TaskPlan(tuple(self.sources), (), text, True, destination)
-        return TaskPlan(tuple(self.sources), tuple(self.steps), text, False, destination)
+        sql = self.service.plan_sql(self.sources, self.steps)
+        return TaskPlan(tuple(self.sources), tuple(self.steps), sql, False, destination)
 
-    def _queue_inspection(self, source):
-        if self.schemas and (source or not self._custom()):
-            self._source_selected = source
+    def _queue_inspection(self):
+        if self.schemas:
             self.inspect_timer.start()
 
-    def _inspect(self):
-        if self._source_selected:
-            self.run_preview(steps=(), source=self.source_table.currentRow())
-        else:
-            self.run_preview(steps=tuple(self.steps[:self.step_table.currentRow() + 1]))
+    def _inspect_source(self):
+        row = self.source_table.currentRow()
+        if row >= 0:
+            self.run_preview(steps=(), source=row)
 
-    def run_preview(self, *, refresh=False, steps=None, source=0, pending=None):
+    def run_preview(self, *, refresh=False, steps=None, source=0, then=None, schema_only=False):
         self.inspect_timer.stop()
         if self.worker or not self.sources:
             return
         try:
-            plan = self.plan() if steps is None else TaskPlan(tuple(self.sources), steps)
+            preview = tuple(self.steps) if steps is None else steps
+            plan = TaskPlan(tuple(self.sources), preview)
         except ValueError as exc:
             self.status.setText(str(exc))
             return
         self._used = True
-        self._pending = pending
-        self._preview_sql = None
+        self._pending = then
+        self._running_plan = plan
         self.cancel = threading.Event()
-        self._final = steps is None or (steps == tuple(self.steps) and not source and not self._custom())
-        self._label = tr("plan.all_steps") if self._final else (
-            steps[-1]["name"] if steps else self.sources[source].alias)
-        self.status.clear()
-        self.preview.model().set_result(None)
+        if plan.steps == tuple(self.steps) and not source:
+            self._label = tr("plan.all_steps")
+        else:
+            self._label = plan.steps[-1]["name"] if plan.steps else self.sources[source].alias
+        if not schema_only and then is None:
+            self.status.clear()
+            self.preview.model().set_result(None)
         self.worker = ServerAction(lambda: self.service.preview_plan(plan, refresh, cancel=self.cancel,
-                                                                    source_index=source))
+                                                                    source_index=source, schema_only=schema_only))
         self.worker.signals.completed.connect(self._completed, Qt.QueuedConnection)
         self.busyChanged.emit(True)
         QThreadPool.globalInstance().start(self.worker)
@@ -404,12 +500,17 @@ class PlanEditor(CdwWidget):
 
     def cancel_preview(self):
         self._pending = None
+        self._refresh_steps = False
         self.cancel.set()
 
     @Slot(object, object)
     def _completed(self, value, error):
         self.worker = None
         pending, self._pending = self._pending, None
+        if self._refresh_steps:
+            self._refresh_steps = False
+            self.run_preview()
+            return
         if self.cancel.is_set():
             self.status.setText(str(CdwError(ErrorCode.CANCELLED)))
             self.busyChanged.emit(False)
@@ -419,19 +520,24 @@ class PlanEditor(CdwWidget):
             self.status.setText(getattr(error, "details", "") or str(error))
             return
         result, schemas, _, warnings = value
+        self._schema_plan = self._running_plan
         self.schemas.update(schemas)
         self.actions.setEnabled(True)
-        if self._final:
-            self._preview_sql = self.sql.toPlainText()
-        self.preview.model().set_result(result)
-        self.preview.fit_columns()
-        label = tr("plan.show_rows")
-        status = self._label + "   ·   " + label.format(rows=len(result.rows), cols=len(result.columns))
-        if warnings:
-            status += "   ·   " + ", ".join(warnings) + "   " + tr("plan.check_join")
-        self.status.setText(status)
+        if result is not None:
+            self._warnings = warnings
+            self.preview.model().set_result(result)
+            self.preview.fit_columns()
+            self._show_status(self._label)
         if pending:
-            self.configure(pending)
+            pending()
+
+    def _show_status(self, title):
+        result = self.preview.model().result
+        label = tr("plan.show_rows")
+        status = title + "   ·   " + label.format(rows=len(result.rows), cols=len(result.columns))
+        if self._warnings:
+            status += "   ·   " + ", ".join(self._warnings) + "   " + tr("plan.check_join")
+        self.status.setText(status)
 
     def dispose(self):
         self.inspect_timer.stop()

@@ -71,7 +71,8 @@ class TaskPlan:
         if len(names) != len(self.sources):
             raise ValueError(tr("plan.duplicate"))
         for step in self.steps:
-            if not isinstance(step, dict) or not step.get("kind"):
+            if (not isinstance(step, dict) or not step.get("kind")
+                    or type(step.get("enabled", True)) is not bool):
                 raise ValueError(tr("plan.invalid"))
             if step["kind"] == "sql" and (not isinstance(step.get("sql"), str) or not step["sql"].strip()):
                 raise ValueError(tr("plan.invalid"))

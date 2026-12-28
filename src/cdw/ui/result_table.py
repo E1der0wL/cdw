@@ -133,7 +133,7 @@ class ResultFilterProxyModel(QIdentityProxyModel):
             return self._mapping.rows[rows.start:rows.stop]
         return tuple(self._mapping.rows[r] for r in rows)
 
-    def source_cell(self, row, column):
+    def cell(self, row, column):
         return self._source.cell(row, column)
 
     def _activate_mapping(self):
@@ -382,7 +382,7 @@ class CdwResultTableView(CdwTableView):
         metrics = self.fontMetrics()
         width = 0
         for i in range(samples):
-            value = self.model().source_cell(i * (count - 1) // intervals, column)
+            value = self.model().cell(i * (count - 1) // intervals, column)
             if isinstance(value, bytes):
                 value = value[:self.SAMPLE_CHARACTERS]
             text = ResultTableModel.NULL_TEXT if value is None else str(value)

@@ -21,6 +21,7 @@ QPushButton[cdwVariant="navigation"] {{ text-align: left; }}
 QPushButton[cdwCompact="true"] {{ text-align: center; padding-left: 0; padding-right: 0; }}
 QPushButton[cdwCell="true"] {{ border: none; border-bottom: {border_width}px solid {border}; border-radius: 0; padding: 0; }}
 QPushButton[cdwVariant="field_action"] {{ border: none; border-radius: {underline_radius}px; padding: 0; }}
+QLineEdit > QPushButton[cdwVariant="field_action"]:disabled {{ background: transparent; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background: {surface}; color: {text};
     border: none; border-bottom: {border_width}px solid {border}; border-radius: {underline_radius}px;
     padding: {padding_y}px {padding_x}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
@@ -59,6 +60,7 @@ QPlainTextEdit {{ background: {secondary_surface}; color: {text}; border: {borde
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {subtle}; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView {{ padding: {radius}px; }}
+QPlainTextEdit[cdwAttached="true"] {{ border-top-left-radius: 0; border-top-right-radius: 0; border-top: none; }}
 QTableView[cdwEmbedded="true"] {{ border: none; border-radius: 0; padding: 0; }}
 QTreeWidget {{ background: transparent; border: none; padding: {section_padding}px; }}
 QTreeWidget[cdwInsetTree="true"] {{ padding: 0; }}

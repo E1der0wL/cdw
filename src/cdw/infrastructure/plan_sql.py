@@ -136,18 +136,76 @@ def requires_materialization(step):
     return step["kind"] in ("merge", "dedup") and step.get("keys") and step.get("match") == "any"
 
 
-def plan_sql(sources, steps):
-    """Render editable CTEs after any ordered conflict-resolution operation."""
+def _ordered_merge_sql(step):
+    """Render any-key conflicts in one query, including ordered key release."""
+    keys = [col(key) for key in step["keys"]]
+    position = col("_cdw_pos_" + uuid4().hex)
+    # Separate the user's columns from the working columns and their aliases.
+    nulls = " OR ".join(f"{key} IS NULL" for key in keys)
+    projected = ", ".join(f"{key} AS k{i}" for i, key in enumerate(keys))
+    columns = ", ".join(f"k{i}" for i in range(len(keys)))
+    windows = [f"PARTITION BY k{i}" for i in range(len(keys))]
+    if step["conflict"] == "update":
+        # A row is replaced by the first later row sharing any key. Two rows
+        # replaced at the same position would make that update ambiguous.
+        following = ", ".join(f"lead(pos) OVER ({window} ORDER BY pos)" for window in windows)
+        choose = f"""replacements AS (
+    SELECT pos, least({following}) AS replaced_by FROM keyed
+  )
+  SELECT pos FROM replacements WHERE replaced_by IS NULL
+    AND CASE WHEN EXISTS (
+      SELECT 1 FROM replacements WHERE replaced_by IS NOT NULL GROUP BY replaced_by HAVING count(*) > 1
+    ) THEN error({literal(tr("keys.ambiguous"))}) ELSE true END"""
+    else:
+        # In each round accept all rows first on every key, then remove those
+        # rows and their direct conflicts. Reconsider the rest in source order.
+        first = " AND ".join(f"pos = min(pos) OVER ({window})" for window in windows)
+        blocked = " OR ".join(f"bool_or(chosen) OVER ({window})" for window in windows)
+        choose = f"""rounds AS (
+    SELECT *, {first} AS chosen FROM keyed
+    UNION ALL
+    SELECT *, {first} AS chosen FROM (
+      SELECT pos, {columns} FROM rounds QUALIFY NOT ({blocked})
+    )
+  )
+  SELECT pos FROM rounds WHERE chosen"""
+    return f"""WITH batch AS MATERIALIZED (
+    SELECT row_number() OVER () AS {position}, * FROM ({step_sql(step)})
+  ), keyed AS (
+    SELECT CASE WHEN {nulls} THEN error({literal(tr("keys.null"))}) ELSE {position} END AS pos,
+           {projected} FROM batch
+  ), retained AS (
+    WITH RECURSIVE {choose}
+  )
+  SELECT * EXCLUDE ({position}) FROM batch
+  WHERE {position} IN (SELECT pos FROM retained) ORDER BY {position}"""
+
+
+def execution_steps(steps):
+    """Skip unchecked operations, retaining aliases needed by subsequent SQL."""
+    end = len(steps)
+    while end and not steps[end - 1].get("enabled", True):
+        end -= 1
+    for index in range(end):
+        step = steps[index]
+        if step.get("enabled", True):
+            yield step
+        else:
+            # A view preserves quoted table references without rewriting user SQL.
+            yield dict(kind="sql", name=step["name"], input=step["input"],
+                       sql=f"SELECT * FROM {col(step['input'])}")
+
+
+def plan_sql(sources, steps, *, base=None):
+    """Render transformations as one executable, editable query."""
     if not sources:
         return ""
-    name = sources[0].alias
+    name = base or sources[0].alias
     statements = []
-    for step in steps:
+    for step in execution_steps(steps):
         name = step["name"]
-        if requires_materialization(step):
-            statements.clear()
-        else:
-            statements.append(f"{col(name)} AS (\n  {step_sql(step)}\n)")
+        body = _ordered_merge_sql(step) if requires_materialization(step) else step_sql(step)
+        statements.append(f"{col(name)} AS (\n  {body}\n)")
     prefix = "WITH " + ",\n".join(statements) + "\n" if statements else ""
     return prefix + f"SELECT * FROM {col(name)}"
 
