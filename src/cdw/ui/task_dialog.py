@@ -53,6 +53,7 @@ class TaskDialog(CdwDialog):
         layout.addWidget(self.tabs, 1)
         self.resize(self.theme.current.metric("window_width"), self.theme.current.metric("window_height"))
         plan = task.plan if task else None
+        self._preview_on_open = plan is not None
         self.data_editor = PlanEditor(service, plan, self.theme)
         self.tabs.addTab(self.data_editor, tr("plan.data"))
         self.finished.connect(lambda *_: self.data_editor.dispose())
@@ -112,6 +113,12 @@ class TaskDialog(CdwDialog):
         if task is not None:
             self._load(task)
         self._format_changed()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._preview_on_open:
+            self._preview_on_open = False
+            self.data_editor.run_preview(refresh=True)
 
     def _preview_busy_changed(self, running):
         self.save_button.setDisabled(running)

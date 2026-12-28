@@ -134,7 +134,18 @@ def test_fresh_preset_inputs_and_external_program(window, tmp_path):
         str(tmp_path), dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(10, 65536), plan=plan)
     tasks.save_task(task)
     assert TaskDefinition.from_dict(json.loads(json.dumps(task.to_dict()))) == task
-    assert str(json.loads(tasks.run_task(task.id).stdout)["rows"][0][0]) == "3"
+    editor = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    assert marker.read_text() == "2"
+    editor.show()
+    wait_for(lambda: not editor.data_editor.preview_busy)
+    assert str(editor.data_editor.preview.model().result.rows[0][0]) == "3"
+    editor.tabs.setCurrentIndex(1)
+    editor.tabs.setCurrentIndex(0)
+    editor.hide()
+    editor.show()
+    assert not editor.data_editor.preview_busy and marker.read_text() == "3"
+    editor.reject()
+    assert str(json.loads(tasks.run_task(task.id).stdout)["rows"][0][0]) == "4"
     assert not service.workspace_tables()
     assert not tasks.result_task_choices()
 
@@ -297,9 +308,10 @@ def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources,
     ed = reopened.data_editor
     table = ed.step_table
     assert table.item(1, 0).checkState() == Qt.Unchecked
-    ed.load_button.click()
     wait_for(lambda: ed.worker is None)
     assert ed.preview.model().result.rows == ((40,),)
+    with duckdb.connect(target.path) as db:
+        assert db.execute("SELECT * FROM saved").fetchall() == [(40,)]
     table.item(2, 0).setCheckState(Qt.Unchecked)
     wait_for(lambda: ed.worker is None)
     assert ed.sql.toPlainText() == 'SELECT * FROM "high cpu"'
@@ -427,6 +439,8 @@ def test_legacy_sql_is_an_applied_step_and_draft_does_not_override_it(window, so
     dialog = TaskDialog(service, original, parent=window.page(PageId.TASKS))
     dialog.show()
     ed = dialog.data_editor
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.preview.model().result.rows == ((2,),)
     assert not ed.has_draft and ed.steps[0]["sql"] == sql
     ed.sql.setPlainText("SELECT unfinished")
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
@@ -723,8 +737,8 @@ def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window
     assert ed.step_name.placeholderText() == "단계 이름"
     assert ed.load_button.parentWidget() is ed.step_buttons[0].parentWidget() is ed.sidebar
     assert ed.load_button.y() < ed.source_table.y() < ed.step_buttons[0].y() < ed.step_table.y()
-    assert ed.step_table.horizontalHeaderItem(0).text() == "적용"
-    assert ed.step_table.horizontalHeaderItem(1).text() == "순번"
+    headers = [ed.step_table.horizontalHeaderItem(i).text() for i in range(ed.step_table.columnCount())]
+    assert headers == ["적용", "단계", "이름"]
     assert not hasattr(ed, "run_button") and not hasattr(ed, "sql_preview_button")
     assert handle.width() == ed.preview.width() == ed.sql.width()
     image = handle.grab().toImage()
@@ -870,7 +884,6 @@ def test_saved_pivot_still_runs_without_creation_buttons(application, window, so
             assert tr("plan.pivot") not in [b.text() for b in area.findChildren(CdwButton)]
         assert tr("plan.pivot") not in [action.text() for action in editor.menu.actions()]
         assert editor.steps[-1]["kind"] == "pivot"
-        editor.load_button.click()
         wait_for(lambda: editor.worker is None)
         assert sorted(editor.preview.model().result.rows) == [("kim", 18, 10), ("lee", 22, None)]
     finally:

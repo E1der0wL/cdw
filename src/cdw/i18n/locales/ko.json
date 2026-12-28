@@ -23,7 +23,6 @@
   "plan.step_data": "{name} 미리보기",
   "plan.conditions": "설정",
   "plan.one_step": "단계",
-  "plan.sequence": "순번",
   "plan.alias_placeholder": "별칭을 생략하면 원본 이름을 사용합니다.",
   "plan.no_tasks": "먼저 작업 페이지에서 작업을 등록하세요.",
   "plan.in_use": "예약에 연결된 작업입니다. 일정을 먼저 변경하세요.",

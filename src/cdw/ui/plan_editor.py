@@ -93,7 +93,7 @@ class PlanEditor(CdwWidget):
         self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
         self.source_table.cellDoubleClicked.connect(lambda *_: self.source(True))
         steps = self._bar(left, tr("plan.steps"))
-        self.step_table = self._table(left, tr("plan.apply"), tr("plan.sequence"), tr("plan.one_step"), tr("plan.base"))
+        self.step_table = self._table(left, tr("plan.apply"), tr("plan.one_step"), tr("common.name"))
         for column in (0, 1):
             self.step_table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         self.step_buttons = [
@@ -300,8 +300,7 @@ class PlanEditor(CdwWidget):
     def _refresh(self):
         for table, rows in (
             (self.source_table, [(s.alias, Path(s.path).name if s.path else tr("common.preset")) for s in self.sources]),
-            (self.step_table, [("", str(i), s["name"], " + ".join([s["input"], s["right"]]) if "right" in s else s["input"])
-                               for i, s in enumerate(self.steps, 1)])):
+            (self.step_table, [("", str(i), s["name"]) for i, s in enumerate(self.steps, 1)])):
             with QSignalBlocker(table):
                 table.setRowCount(len(rows))
                 for i, values in enumerate(rows):

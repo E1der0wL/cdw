@@ -19,7 +19,7 @@ from cdw.ui.task_dialog import TaskDialog
 from cdw.ui.widgets import CdwFileDialog, CdwMenu, CdwMessageBox, CdwTableWidget
 from helpers import make_preset
 from test_result_workflow_ui import application, idle, query, window
-from test_task_plans import save_task
+from test_task_plans import save_task, wait_for
 
 
 @pytest.fixture
@@ -264,6 +264,7 @@ def test_task_editor_restores_policy_and_resets_when_target_changes(application,
     dialog = TaskDialog(service.tasks, service.tasks.get_task(task.id), parent=window.page(PageId.TASKS))
     dialog.show()
     try:
+        wait_for(lambda: not dialog.data_editor.preview_busy)
         dialog.tabs.setCurrentIndex(1)
         fields = dialog.destination
         assert fields.mode_combo.currentData() == WriteMode.REPLACE
