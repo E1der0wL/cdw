@@ -256,6 +256,7 @@ class QueryResultsSection(CdwWidget):
         self.undo_button = self.toolbar.undo_button
         self.redo_button = self.toolbar.redo_button
         self.database_button.clicked.connect(self.save_database)
+        self.toolbar.clear_view_button.clicked.connect(self._clear_view)
         self.toolbar.menu_button.clicked.connect(self._edit_menu)
         self.undo_button.clicked.connect(lambda: self._history(redo=False))
         self.redo_button.clicked.connect(lambda: self._history(redo=True))
@@ -280,6 +281,7 @@ class QueryResultsSection(CdwWidget):
 
     def _install_actions(self, pane):
         pane.sheet_actions = SheetActions(pane, self)
+        pane.changed.connect(self._set_busy)
 
     def _set_busy(self, *_):
         pane = self.result_tabs.current_pane()
@@ -290,8 +292,17 @@ class QueryResultsSection(CdwWidget):
         self.task_button.setEnabled(available)
         self.undo_button.setEnabled(available and (pane.editing or pane.source_model.can_undo))
         self.redo_button.setEnabled(available and not pane.editing and pane.source_model.can_redo)
+        self.toolbar.clear_view_button.setEnabled(available and pane.proxy.has_filters_or_sort)
         self.toolbar.menu_button.setEnabled(available)
         self.result_tabs.setEnabled(self.controller.state.operation != Operation.SHEET)
+
+    def _clear_view(self):
+        pane = self.result_tabs.current_pane()
+        if pane is None or self.controller.busy:
+            return
+        if pane.editing:
+            pane.view.itemDelegate().commit_active()
+        pane.proxy.clear_filters_and_sort()
 
     def _history(self, *, redo):
         pane = self.result_tabs.current_pane()

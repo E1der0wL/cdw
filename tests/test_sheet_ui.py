@@ -62,6 +62,43 @@ def test_new_sheet_paste_history_and_share(application, window, monkeypatch):
     assert pane.view.currentIndex() == pane.proxy.index(2, 1)
 
 
+def test_clear_filters_and_sort_only_on_active_sheet(application, window):
+    page = window.page(PageId.SQL)
+    button = page.results.toolbar.clear_view_button
+    assert not button.isEnabled()
+    other = query(application, window, "SELECT i FROM range(3) t(i)")
+    other.proxy.sort(0, Qt.DescendingOrder)
+    assert button.isEnabled()
+    pane = query(application, window, "SELECT i, i % 2 AS n, 'abc' AS s FROM range(6) t(i)")
+    assert not button.isEnabled()
+    model = pane.source_model
+    assert model.setData(model.index(2, 2), "edited", Qt.EditRole)
+    proxy = pane.proxy
+    proxy.apply_filter(0, ColumnFilter(FilterOperator.GREATER, "1"))
+    assert button.isEnabled()
+    proxy.apply_filter(1, ColumnFilter(FilterOperator.EQUAL, "0"))
+    proxy.sort(1)
+    proxy.sort(0, Qt.DescendingOrder, extend=True)
+    assert proxy.selection() == (4, 2)
+    updates = []
+    proxy.changed.connect(lambda: updates.append(proxy.selection()))
+    button.click()
+    assert updates == [None] and not button.isEnabled()
+    assert not proxy.sort_levels and not any(proxy.filter_for(i).active for i in (0, 1))
+    assert pane.row_indices() == tuple(range(6))
+    assert model.grid[2][2] == "edited" and model.can_undo
+    page.undo_button.click()
+    assert model.grid[2][2] == "abc"
+    proxy.apply_filter(0, ColumnFilter(FilterOperator.GREATER, "99"))
+    assert proxy.rowCount() == 0 and button.isEnabled()
+    button.click()
+    assert proxy.rowCount() == 6 and not button.isEnabled()
+    page.result_tabs.setCurrentWidget(other)
+    assert button.isEnabled() and other.row_indices() == (2, 1, 0)
+    button.click()
+    assert not button.isEnabled() and other.row_indices() == (0, 1, 2)
+
+
 def test_readonly_and_sorted_selection_isolation(application, window):
     page = window.page(PageId.SQL)
     original = query(application, window, "SELECT i, 'abc' AS s FROM range(4) t(i)")

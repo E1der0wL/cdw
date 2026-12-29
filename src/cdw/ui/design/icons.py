@@ -42,6 +42,7 @@ class IconName(StrEnum):
     JOIN = "join"
     GROUP = "group"
     FILTER = "filter"
+    CLEAR_FILTERS = "clear-filters"
     SORT = "sort"
     MORE = "more"
     SHARE = "share"
@@ -68,6 +69,7 @@ WORKSPACE_PATHS = {
                     "M21.5 12a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0"),
     IconName.GROUP: "M8 3h8v6H8zM3 15h7v6H3zM14 15h7v6h-7zM12 9v3M6.5 15v-3h11v3",
     IconName.FILTER: "M3 4h18v2l-7 8v5l-4 2v-7L3 6Z",
+    IconName.CLEAR_FILTERS: "M3 4h18l-8 9v3l-4 3v-6L3 4Zm13 12 5 5m0-5-5 5",
     IconName.SORT: "M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4",
     IconName.MORE: "M4.5 12h1M11.5 12h1M18.5 12h1",
     IconName.SAVE: ("M5 3.5h11.5l4 4V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5"

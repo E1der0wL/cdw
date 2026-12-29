@@ -102,8 +102,9 @@ class WorkspaceToolbar(AttachedToolbar):
         row.addWidget(self.new_button)
         self.undo_button = CdwIconButton(tr("data.undo"), icon=IconName.UNDO, **options)
         self.redo_button = CdwIconButton(tr("data.redo"), icon=IconName.REDO, **options)
+        self.clear_view_button = CdwIconButton(tr("data.clear_filters_sort"), icon=IconName.CLEAR_FILTERS, **options)
         self.menu_button = CdwIconButton(tr("data.edit_menu"), icon=IconName.MORE, **options)
-        for button in (self.undo_button, self.redo_button, self.menu_button):
+        for button in (self.undo_button, self.redo_button, self.clear_view_button, self.menu_button):
             row.addWidget(button)
         row.addStretch(1)
         self.share_button = _OutputButton(tr("ui.pages.sql.text.share"), IconName.SHARE, theme=theme)

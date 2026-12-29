@@ -530,6 +530,7 @@
   "data.revert": "변경 전체 취소",
   "data.undo": "되돌리기",
   "data.redo": "다시 실행",
+  "data.clear_filters_sort": "필터 및 정렬 모두 해제",
   "data.edit_menu": "편집 메뉴",
   "data.null": "NULL로 설정",
   "data.drop": "테이블 삭제",

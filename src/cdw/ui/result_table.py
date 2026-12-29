@@ -175,6 +175,17 @@ class ResultFilterProxyModel(QIdentityProxyModel):
         self.apply_filter(column, ColumnFilter())
 
     @property
+    def has_filters_or_sort(self):
+        return bool(self._filters or self._orders)
+
+    def clear_filters_and_sort(self):
+        if not self.has_filters_or_sort:
+            return
+        self._filters.clear()
+        self._predicates.clear()
+        self._set_order({})
+
+    @property
     def sort_levels(self):
         return tuple(self._orders.items())
 
@@ -210,7 +221,7 @@ class ResultFilterProxyModel(QIdentityProxyModel):
 
     def selection(self) -> tuple[int, ...] | None:
         # None requests the original order. An empty tuple means zero matching rows.
-        if not self._filters and not self._orders:
+        if not self.has_filters_or_sort:
             return None
         return self.row_indices()
 
