@@ -1,6 +1,6 @@
 """Build a named graph of sources and steps. Preview never invokes the final action."""
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from qtpy.QtCore import QSignalBlocker, QThreadPool, QTimer, Qt, Signal, Slot
@@ -33,6 +33,7 @@ class SourcePicker(TaskSourceDialog):
         if old and old.preset_id:
             self.source_combo.setCurrentIndex(0)
             self.preset_combo.setCurrentIndex(self.preset_combo.findData(old.preset_id))
+            self._parameters(values=dict(old.parameters))
         elif old:
             self.source_combo.setCurrentIndex(1)
             self.path_edit.setText(old.path)
@@ -46,7 +47,8 @@ class SourcePicker(TaskSourceDialog):
     def selected(self):
         alias = self.alias_edit.text().strip()
         if "preset_id" in self.source:
-            return PlanSource(alias or self.preset_combo.currentText(), preset_id=self.source["preset_id"])
+            return PlanSource(alias or self.preset_combo.currentText(), preset_id=self.source["preset_id"],
+                              parameters=tuple(self.source.get("parameters", {}).items()))
         schema, table = self.source["table"]
         return PlanSource(alias or table, path=self.source["path"], schema=schema, table=table)
 
@@ -390,6 +392,8 @@ class PlanEditor(CdwWidget):
             if dialog.exec():
                 sources, steps = self.sources.copy(), self.steps
                 item = dialog.selected()
+                if not edit and not dialog.alias_edit.text().strip():
+                    item = replace(item, alias=self._new_name(item.alias, steps))
                 if edit:
                     old = sources[index].alias
                     steps = self._renamed(steps, old, item.alias)

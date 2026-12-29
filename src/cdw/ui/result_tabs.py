@@ -44,14 +44,12 @@ class ResultTab(ResultTablePane):
             self.editing = active
             self.source_model.pendingChanged.emit()
 
-    @property
-    def needs_save(self):
-        return self.dirty or (self.snapshot.sheet and not self.snapshot.created_at)
-
-    def apply_saved(self, snapshot):
-        self.snapshot = snapshot
-        self.source_model.finish(snapshot.result)
-        self.proxy.refresh_rows()
+    def output_grid(self):
+        if self.editing:
+            self.view.itemDelegate().commit_active()
+        if self.source_model.dirty or (self.snapshot.sheet and not self.snapshot.created_at):
+            return self.source_model.grid
+        return None
 
     def confirm_discard(self):
         return not self.dirty or CdwMessageBox.question(
@@ -155,9 +153,6 @@ class QueryResultsTabs(CdwTabWidget):
     def detach_database(self, path):
         for pane in self.file_panes(path):
             pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="")
-            pane.source_model.editable = False
-            pane.source_model.finish()
-            pane.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
 
     def confirm_discard(self):
         for index in range(self.count()):

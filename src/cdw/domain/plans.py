@@ -19,14 +19,22 @@ class PlanSource:
     path: str = ""
     schema: str = ""
     table: str = ""
+    parameters: tuple[tuple[str, str], ...] = ()
 
     @property
-    def key(self) -> str | tuple[str, str, str]:
+    def key(self):
         """Aliases of the same physical input share a capture."""
-        return self.preset_id or (self.path, self.schema, self.table)
+        return (self.preset_id, self.parameters) if self.preset_id else (self.path, self.schema, self.table)
 
     def __post_init__(self):
         _name(self.alias)
+        pairs = self.parameters
+        if (not isinstance(pairs, (tuple, list)) or (pairs and not self.preset_id)
+                or any(not isinstance(p, (list, tuple)) or len(p) != 2 or
+                       any(not isinstance(v, str) or "\0" in v for v in p) for p in pairs)
+                or len(dict(pairs)) != len(pairs)):
+            raise ValueError(tr("args.invalid"))
+        object.__setattr__(self, "parameters", tuple(sorted(dict(pairs).items())))
         if self.preset_id:
             _name(self.preset_id)
             if self.path or self.schema or self.table:

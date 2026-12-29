@@ -20,7 +20,6 @@ class Outcome:
     grid: Grid | None = None
     clipboard: str | None = None
     match: tuple | None = None
-    independent: bool = False
 
 
 class SheetActions(QObject):
@@ -55,6 +54,7 @@ class SheetActions(QObject):
         self.view.installEventFilter(self)
         if self.model.editable:
             self.view.itemDelegate().fillRequested.connect(self.fill)
+        self.model.invalid.connect(self.section.log.emit)
         self.model.modelReset.connect(self.view.fit_columns)
         for widget, callback in ((self.view, self.cells), (pane.header, self.columns),
                                  (self.view.verticalHeader(), self.rows)):
@@ -111,15 +111,12 @@ class SheetActions(QObject):
         grid = outcome.grid
         if grid is None or grid is self.model.grid:
             return
-        pane = self.pane
-        if not self.model.editable or (outcome.independent and not pane.snapshot.sheet):
-            pane = self.section.result_tabs.new_sheet(self.model.result, pane.snapshot.title)
-        pane.source_model.apply(grid)
-        pane.view.setFocus()
+        self.model.apply(grid)
+        self.view.setFocus()
 
-    def change(self, work, *, size=0, independent=False):
+    def change(self, work, *, size=0):
         grid = self.model.grid
-        self.run(lambda: Outcome(work(grid), independent=independent), size=size)
+        self.run(lambda: Outcome(work(grid)), size=size)
 
     def visible(self, rows):
         if not self.proxy.sort_levels and self.proxy.rowCount() == len(self.model.grid):
@@ -182,7 +179,7 @@ class SheetActions(QObject):
                     invalid(tr("sheet.filtered"))
                 target = available[:max(1, height)]
             updated = grid.paste(matrix, target, cols, headers, mapped=available is not None)
-            return Outcome(updated, independent=headers or len(updated.fields) != len(grid.fields))
+            return Outcome(updated)
         self.run(work, size=max(len(data), len(rows)*len(cols)))
 
     def fill(self, value):
@@ -273,7 +270,7 @@ class SheetActions(QObject):
         selected = sorted({c for _, cols in self.ranges() for c in cols})
         cols = selected if col in selected else [col]
         def move(delta):
-            self.change(lambda g: g.move(col, col+delta), independent=True)
+            self.change(lambda g: g.move(col, col+delta))
         self._menu(header, pos, [
             (tr("sheet.add_left"), lambda: self.column_dialog("add_left", col)),
             (tr("sheet.add_right"), lambda: self.column_dialog("add_right", col)),
@@ -281,7 +278,7 @@ class SheetActions(QObject):
             (tr("sheet.type"), lambda: self.column_dialog("type", col)),
             (tr("sheet.left"), (lambda: move(-1)) if col else None),
             (tr("sheet.right"), (lambda: move(1)) if col+1 < count else None),
-            (tr("sheet.drop"), (lambda: self.change(lambda g: g.drop(cols), independent=True))
+            (tr("sheet.drop"), (lambda: self.change(lambda g: g.drop(cols)))
              if len(cols) < count else None), None,
             (tr("sheet.dedup_selected"), lambda: self.dedup(cols)), (tr("sheet.calc"), lambda: self.column_dialog("calc"))])
 
@@ -311,6 +308,9 @@ class SheetActions(QObject):
         for key, default, choices in fields:
             if choices:
                 widget = CdwComboBox(theme=self.theme)
+                if key == "dtype":
+                    widget.setEditable(True)
+                    widget.setInsertPolicy(CdwComboBox.NoInsert)
                 widget.addItems(choices)
                 widget.setCurrentText(default)
             else:
@@ -350,9 +350,11 @@ class SheetActions(QObject):
         result = self.ask(command, fields)
         if not result:
             return
+        if command == "type" and result["dtype"] == f.dtype:
+            return
         name = result.get("name", f.name)
         if command == "rename":
-            self.change(lambda g: g.rename(col, name), independent=True)
+            self.change(lambda g: g.rename(col, name))
             return
         service = self.section.controller.service
         def transform(g):
@@ -362,7 +364,7 @@ class SheetActions(QObject):
             if command.startswith("add"):
                 return output.move(len(g.fields), col + int(command == "add_right"))
             return output
-        self.change(transform, size=self.ASYNC_CELLS, independent=True)
+        self.change(transform, size=self.ASYNC_CELLS)
 
     def search(self, replace_all=False):
         choices = (tr("sheet.next"), tr("sheet.replace_all"))

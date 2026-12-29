@@ -853,7 +853,7 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
         service.linked_tables(files[0])
 
 
-def test_connect_task_output_edit_original_and_detach(application, window, sources, tmp_path, monkeypatch):
+def test_connect_task_output_edit_locally_and_detach(application, window, sources, tmp_path, monkeypatch):
     service = window.service
     path = tmp_path / "task's output.duckdb"
     destination = Destination(str(path), "people")
@@ -883,13 +883,9 @@ def test_connect_task_output_edit_original_and_detach(application, window, sourc
     pane = page.result_tabs.current_pane()
     assert pane.proxy.setData(pane.proxy.index(0, 1), "edited")
     changed_id = pane.snapshot.result.rows[0][0]
-    warnings = []
-    monkeypatch.setattr(CdwMessageBox, "warning", lambda *args: warnings.append(args))
-    page.detach_button.click()
-    assert warnings and pane.dirty and page.schema_tree.topLevelItemCount() == 1
-    page.save_table_button.click()
-    idle(application, window)
-    assert not pane.dirty
+    assert pane.dirty and page.database_button.isEnabled()
+    original = pane.snapshot.result.rows[0][1]
+    assert service.query_workspace(None, sql).result.rows[0][1] == original
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
     table = service.workspace_tables()[0].name
     page.sql_editor.setPlainText(f"INSERT INTO {table} VALUES (3,'new')")
@@ -898,10 +894,11 @@ def test_connect_task_output_edit_original_and_detach(application, window, sourc
     page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
     page.detach_button.click()
     idle(application, window)
-    assert not page.schema_tree.topLevelItemCount() and not pane.source_model.editable
-    assert not pane.proxy.setData(pane.proxy.index(0, 1), "stale")
+    assert not page.schema_tree.topLevelItemCount() and pane.source_model.editable
+    assert pane.proxy.index(0, 1).data() == "edited"
+    assert pane.proxy.setData(pane.proxy.index(0, 1), "local")
     with duckdb.connect(str(path)) as db:
-        assert db.execute("SELECT username FROM people WHERE id=?", [changed_id]).fetchone() == ("edited",)
+        assert db.execute("SELECT username FROM people WHERE id=?", [changed_id]).fetchone() == (original,)
         assert db.execute("SELECT username FROM people WHERE id=3").fetchone() == ("new",)
     page.attach_button.click()
     idle(application, window)

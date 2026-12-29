@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from cdw.i18n import tr
 
+from dataclasses import replace
 import threading
 import time
 from pathlib import Path
@@ -44,6 +45,7 @@ class ApplicationService:
         self._runner = runner if runner is not None else SubprocessRunner()
         self._parser = parser if parser is not None else OutputParser()
         self._store = store if store is not None else DuckDBStore()
+        self._collected_tables = {}
         self._collection = CollectionService(self.metadata, self._store, self._runner, self._parser)
         self._preview = PreviewReader(self._parser, config.query_policy.preview_rows)
 
@@ -51,6 +53,7 @@ class ApplicationService:
         """Execute the supplied definition and parse it without changing storage."""
         cancellation = cancel if cancel is not None else threading.Event()
         started = time.monotonic()
+        preset = preset.bind()
         rules = self._parser.load_rules(preset)
         output = self._runner.run(preset.command, cancellation, allow_nonzero=True)
         stdout = output.stdout.decode(preset.encoding, errors="replace")
@@ -66,6 +69,7 @@ class ApplicationService:
     def save_preset(self, preset: Preset) -> Preset:
         preset = preset.in_memory()
         self._parser.load_rules(preset)
+        self._check_owner(preset)
         self.metadata.save_preset(preset)
         return preset
 
@@ -103,13 +107,26 @@ class ApplicationService:
         self._collection.retry_recovery()
 
     def collect(self, preset_id: str, cancel: threading.Event | None = None,
-                on_progress: Callable[[Progress], None] | None = None) -> CollectionResult:
-        return self.collect_definition(self.get_preset(preset_id), cancel, on_progress)
+                on_progress: Callable[[Progress], None] | None = None, *, parameters=None, table_name=None) -> CollectionResult:
+        return self.collect_definition(self.get_preset(preset_id).bind(parameters, table_name), cancel, on_progress)
+
+    def _check_owner(self, preset):
+        owner = self._collected_tables.get(preset.table_name.casefold())
+        if owner and owner != preset.id:
+            raise CdwError(ErrorCode.PRESET_CONFLICT, tr("args.conflict"))
 
     def collect_definition(self, preset: Preset, cancel: threading.Event | None = None,
                            on_progress: Callable[[Progress], None] | None = None) -> CollectionResult:
         """Run one captured definition even if the saved preset is edited later."""
-        return self._collection.collect(preset.in_memory(), cancel, on_progress)
+        preset = preset.bind().in_memory()
+        self._check_owner(preset)
+        name = preset.table_name.casefold()
+        if any(s.id != preset.id and s.storage.mode == StorageMode.MEMORY and s.table_name.casefold() == name
+               for s in self.metadata.workspace_sources()):
+            raise CdwError(ErrorCode.PRESET_CONFLICT, tr("args.conflict"))
+        result = self._collection.collect(preset, cancel, on_progress)
+        self._collected_tables[name] = preset.id
+        return result
 
     def query(self, preset_id: str, sql: str, cancel: threading.Event | None = None) -> QueryResult:
         return self._store.query(self.get_preset(preset_id).storage, sql, self.config.query_policy, cancel)
@@ -173,7 +190,13 @@ class ApplicationService:
 
     def execute_change(self, preset_id, sql):
         target, sources = self._workspace(preset_id)
-        return self._store.execute_change(target, sql, sources)
+        count = self._store.execute_change(target, sql, sources)
+        if count is None and self._collected_tables:
+            self.workspace_tables()
+        return count
+
+    def stage_grid(self, grid, indices=None):
+        return self._store.stage_grid(grid, indices)
 
     def save_grid(self, snapshot, grid):
         return self._store.save_grid(snapshot, grid)
@@ -193,7 +216,19 @@ class ApplicationService:
         return self._store.query_workspace(preset.storage, self.COLLECTION_SQL.format(table=preset.qualified_table), [preset], cancel)
 
     def workspace_tables(self) -> list[WorkspaceTable]:
-        return self._store.workspace_tables(self.metadata.workspace_sources(include_updates=True))
+        tables = self._store.workspace_tables(self.metadata.workspace_sources(include_updates=True))
+        if not self._collected_tables:
+            return tables
+        present = set()
+        for i, table in enumerate(tables):
+            if table.storage_mode == StorageMode.MEMORY and table.schema_name == "source":
+                key = table.display_name.casefold()
+                present.add(key)
+                if owner := self._collected_tables.get(key):
+                    tables[i] = replace(table, preset_id=owner)
+        for key in self._collected_tables.keys() - present:
+            self._collected_tables.pop(key, None)
+        return tables
 
     def workspace_definition(self, table: WorkspaceTable):
         return self._store.workspace_definition(table)

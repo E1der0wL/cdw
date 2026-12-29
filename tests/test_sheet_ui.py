@@ -15,7 +15,7 @@ def select(pane, top, left, bottom, right):
                                       QItemSelectionModel.ClearAndSelect)
 
 
-def test_new_sheet_paste_history_and_save(application, window, monkeypatch):
+def test_new_sheet_paste_history_and_share(application, window, monkeypatch):
     page = window.page(PageId.SQL)
     page.results.toolbar.new_button.click()
     pane = page.result_tabs.current_pane()
@@ -45,7 +45,7 @@ def test_new_sheet_paste_history_and_save(application, window, monkeypatch):
     pane.sheet_actions.dedup()
     assert model.rowCount() == 3
     monkeypatch.setattr(pane.sheet_actions, "ask", lambda *args: {"dtype": "INTEGER"})
-    pane.sheet_actions.column_dialog("type", 0)
+    pane.open_filter(0).type_button.click()
     idle(application, window)
     assert model.grid[0] == (1, "first")
     monkeypatch.setattr(pane.sheet_actions, "ask", lambda *args: {
@@ -53,10 +53,10 @@ def test_new_sheet_paste_history_and_save(application, window, monkeypatch):
     pane.sheet_actions.column_dialog("calc")
     idle(application, window)
     assert model.grid[2] == (3, "third", 30)
-    page.save_table_button.click()
+    page.copy_result("text")
     idle(application, window)
-    assert not pane.dirty and not page.undo_button.isEnabled()
-    assert pane.snapshot.result.rows[2] == (3, "third", 30)
+    assert pane.dirty and page.undo_button.isEnabled()
+    assert "3\tthird\t30" in application.clipboard().text()
     assert page.share_button.isEnabled()
     pane.sheet_actions.find("third")
     assert pane.view.currentIndex() == pane.proxy.index(2, 1)
@@ -80,10 +80,9 @@ def test_readonly_and_sorted_selection_isolation(application, window):
     page.undo_button.click()
     page.undo_button.click()
     assert not pane.dirty
-    original.sheet_actions.change(lambda g: g.rename(1, "label"), independent=True)
-    copy = page.result_tabs.current_pane()
-    assert copy.snapshot.sheet and copy.source_model.result.columns == ("i", "label")
-    assert original.source_model.result.columns == ("i", "s")
+    original.sheet_actions.change(lambda g: g.rename(1, "label"))
+    assert original.source_model.result.columns == ("i", "label")
+    assert pane.source_model.result.columns == ("i", "s")
 
 
 def test_large_paste_and_undo(application, window):
@@ -97,9 +96,7 @@ def test_large_paste_and_undo(application, window):
     assert pane.proxy.rowCount() == 1
     page.redo_button.click()
     assert pane.proxy.rowCount() == 100000
-    page.save_table_button.click()
-    idle(application, window)
-    assert pane.snapshot.result.rows[-1] == ("1", "ok")
+    assert pane.source_model.result.rows[-1] == ("1", "ok")
 
 
 def test_sheet_schema_and_direct_upload(application, window, tmp_path):
@@ -161,3 +158,36 @@ def test_type_into_selection_and_fill_right(application, window):
     assert model.grid[0][:2] == model.grid[1][:2] == ("new", "new")
     model.undo()
     assert model.grid[0] == ("1", "3", "5", "7")
+
+
+def test_linked_table_is_unchanged_until_upload(application, window, tmp_path, monkeypatch):
+    from cdw.domain.contracts import WriteMode
+    from cdw.domain.schema import Column, TableSchema
+    from cdw.ui.database_dialogs import SaveDatabaseDialog
+    from cdw.ui.widgets import CdwMessageBox
+    service = window.service
+    page = window.page(PageId.SQL)
+    from threading import Event
+    cancel = Event()
+    path = tmp_path / "linked.duckdb"
+    service.create_database(path)
+    service.save_schema(path, TableSchema("items", (Column("id", "INTEGER"), Column("label", "VARCHAR"))))
+    with duckdb.connect(str(path)) as db:
+        db.execute("insert into items values (1,'before'),(2,'discard')")
+    service.attach_database(path)
+    table = service.workspace_tables()[0].name
+    pane = query(application, window, f"select * from {table} order by id")
+    pane.sheet_actions.change(lambda g: g.delete([1]).fill([0], [1], "after").insert(1).paste([["3","new"]], [1], [0]))
+    assert service.read_database(path, "main", "items", cancel).rows == ((1, "before"), (2, "discard"))
+    def choose(dialog):
+        dialog.destination.path_edit.setText(str(path))
+        dialog.destination.path_edit.editingFinished.emit()
+        mode = dialog.destination.mode_combo
+        mode.setCurrentIndex(mode.findData(WriteMode.REPLACE))
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
+    modal(application, page.database_button.click, SaveDatabaseDialog, choose)
+    idle(application, window)
+    assert service.read_database(path, "main", "items", cancel).rows == ((1, "after"), (3, "new"))
+    page.undo_button.click()
+    assert pane.source_model.grid[0] == (1, "before")
+    assert service.read_database(path, "main", "items", cancel).rows[0] == (1, "after")

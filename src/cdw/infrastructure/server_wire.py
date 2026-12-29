@@ -35,7 +35,7 @@ class WireCodec:
     CONTRACT_MODULES = (
         "cdw.domain.contracts", "cdw.domain.appearance", "cdw.domain.workspace",
         "cdw.domain.filtering", "cdw.domain.tasks", "cdw.domain.execution",
-        "cdw.domain.schedules", "cdw.domain.parsing", "cdw.domain.plans", "cdw.domain.value_mappings",
+        "cdw.domain.schedules", "cdw.domain.parsing", "cdw.domain.plans", "cdw.domain.parameters", "cdw.domain.value_mappings",
     )
 
     def __init__(self):

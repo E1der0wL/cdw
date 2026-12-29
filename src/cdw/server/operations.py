@@ -22,9 +22,9 @@ class ClientOperations:
 
     def _bind(self, name, policy):
         if policy.handler == "collection":
-            return lambda cancel, progress, args, kwargs: self.inputs.collect(args[0], cancel, progress)
+            return lambda cancel, progress, args, kwargs: self.inputs.collect(args[0], cancel, progress, **kwargs)
         if policy.handler == "source_task":
-            return lambda cancel, progress, args, kwargs: self.inputs.run_source_task(*args, cancel=cancel, progress=progress)
+            return lambda cancel, progress, args, kwargs: self.inputs.run_source_task(*args, cancel=cancel, progress=progress, **kwargs)
         if policy.handler == "result_task":
             return lambda cancel, progress, args, kwargs: self.inputs.run_result_task(args[1], args[0], args[2], cancel)
         target = self.tasks if policy.handler == "task" else self.service

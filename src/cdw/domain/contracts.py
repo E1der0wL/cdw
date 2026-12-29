@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from cdw.branding import APP_NAME
 from cdw.domain.filtering import ColumnKind
+from cdw.domain.parameters import ArgumentToken, Parameter, expand, import_legacy, validate_template
 from cdw.domain.parsing import ColumnUnit, ParseSpec, validate_csv_delimiter
 from cdw.domain.sql_names import MEMORY_STORAGE_KEY, SOURCE_SCHEMA, source_table_name
 
@@ -271,6 +272,8 @@ class Preset:
     command_mode: CommandMode = CommandMode.DIRECT
     shell_script: str = ""
     parsing: ParseSpec = field(default_factory=ParseSpec)
+    parameters: tuple[Parameter, ...] = ()
+    tokens: tuple[ArgumentToken, ...] = ()
 
     def __post_init__(self, execution):
         # Accept legacy constructors without carrying their limits into a collection.
@@ -278,6 +281,21 @@ class Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["policies"])
         name = validate_definition_identity(self.id, self.name)
         command = self.command
+        if not isinstance(self.parameters, (tuple, list)) or not isinstance(self.tokens, (tuple, list)):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("args.invalid"))
+        object.__setattr__(self, "parameters", tuple(self.parameters))
+        object.__setattr__(self, "tokens", tuple(self.tokens))
+        arguments = command.arguments
+        if self.parameters or self.tokens:
+            try:
+                if self.command_mode != CommandMode.DIRECT:
+                    raise ValueError(tr("args.invalid"))
+                if not self.tokens:
+                    arguments, tokens = import_legacy(arguments)
+                    object.__setattr__(self, "tokens", tokens)
+                validate_template(arguments, self.parameters, self.tokens)
+            except ValueError as exc:
+                raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc
         if any(not isinstance(value, str) or "\0" in value for value in (self.csv_delimiter, self.table_name)):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["strings"])
         if not isinstance(self.output_format, OutputFormat):
@@ -296,7 +314,7 @@ class Preset:
         except ValueError as exc:
             raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "arguments", command.arguments)
+        object.__setattr__(self, "arguments", arguments)
         object.__setattr__(self, "environment", command.environment)
 
     @property
@@ -304,6 +322,15 @@ class Preset:
         # A derived immutable view; preset fields remain the only stored source.
         return CommandSpec(self.executable, self.arguments, self.working_directory,
                            self.environment, None, self.encoding, self.command_mode, self.shell_script)
+
+    def bind(self, values=None, table_name=None) -> Preset:
+        if not self.parameters and not values and not table_name:
+            return self
+        try:
+            arguments = expand(self.arguments, self.parameters, values, self.tokens)
+        except (TypeError, ValueError) as exc:
+            raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc
+        return replace(self, arguments=arguments, parameters=(), tokens=(), table_name=table_name or self.table_name)
 
     def in_memory(self) -> Preset:
         if self.storage.mode == StorageMode.MEMORY:

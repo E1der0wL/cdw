@@ -105,3 +105,30 @@ def test_ambiguous_batch_cannot_delete_more_than_selected(database):
     with pytest.raises(CdwError):
         store.save_grid(snapshot, Grid.start(snapshot.result).delete([0]))
     assert db.execute("FROM duplicates").fetchall() == [(1,), (1,)]
+
+
+@pytest.mark.parametrize("dtype,good,bad", [
+    ("TINYINT", "-128", "-129"), ("UINTEGER", "1", "-1"),
+    ("INTEGER", "42", "42.7"), ("DECIMAL(5,2)", "123.40", "123.456"),
+    ("DECIMAL(5,2)", "0.01", "1234"), ("FLOAT", "1.25", "1e40"),
+    ("DOUBLE", "1.25e4", "NaN"), ("BOOLEAN", "false", "word"),
+    ("DATE", "2024-02-29", "2026-02-29"), ("TIME", "23:59:59", "24:00:00"),
+    ("TIMESTAMP", "2026-12-24 13:22:12", "2026-12-24 13:72:12"),
+    ("TIMESTAMP_MS", "2026-12-24 13:22:12.123", "2026-12-24 13:22:12.1234"),
+])
+def test_workspace_type_change_and_entry_validate_before_apply(database, dtype, good, bad):
+    _, store = database
+    grid = Grid.start(blank()).paste([[good], [bad]], [0], [0])
+    with pytest.raises(CdwError) as error:
+        store.transform_sheet(grid, name="A", dtype=dtype, col=0)
+    assert "2" in error.value.details and dtype in error.value.details
+    assert grid[1] == (bad,)
+    typed = store.transform_sheet(grid.delete([1]), name="A", dtype=dtype, col=0)
+    with pytest.raises(CdwError):
+        typed.fill([0], [0], bad)
+    assert typed.fill([0], [0], None)[0] == (None,)
+    identifier = store.stage_grid(typed)
+    try:
+        assert store.result_snapshot(identifier).rows[0][0] == typed[0][0]
+    finally:
+        store.release_result(identifier)

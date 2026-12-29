@@ -173,7 +173,7 @@ def test_workspace_toolbar_keeps_actions_visible_at_small_widths(application, wi
             for width in (bar.sizeHint().width() + 120, bar.minimumSizeHint().width()):
                 bar.resize(width, bar.sizeHint().height())
                 application.processEvents()
-                for button in (bar.save_button, bar.undo_button, bar.redo_button, bar.menu_button):
+                for button in (bar.undo_button, bar.redo_button, bar.menu_button):
                     assert not button.text() and button.toolTip() == button.accessibleName()
                     assert bar.rect().contains(button.geometry()) and not button.icon().isNull()
                 for button in (bar.share_button, bar.task_button, bar.database_button):

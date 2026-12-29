@@ -9,6 +9,7 @@ from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyPolicy, WriteMode
 from cdw.domain.plans import Destination
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
+from cdw.ui.parameters import ParameterFields
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.unique_columns import WriteFields, duplicate_policy_combo
 from cdw.ui.widgets import CdwActionLineEdit, CdwComboBox, CdwFileDialog, CdwMessageBox
@@ -177,7 +178,9 @@ class SaveDatabaseDialog(ResultActionDialog):
 
 class TaskSourceDialog(ResultActionDialog):
     def __init__(self, service, parent=None, *, theme=None):
-        super().__init__(tr("dbfile.input_title"), parent, theme=theme)
+        super().__init__(tr("dbfile.input_title"), parent, theme=theme, scrollable=True)
+        self.inputs = None
+        self.preset_error = ""
         self.service = service
         self.source_combo = CdwComboBox(theme=self.theme)
         self.source_combo.addItem(tr("common.preset"))
@@ -189,6 +192,7 @@ class TaskSourceDialog(ResultActionDialog):
         self.table_combo = CdwComboBox(theme=self.theme)
         self.form.addRow(tr("dbfile.source"), self.source_combo)
         self.form.addRow(tr("common.preset"), self.preset_combo)
+        self.preset_combo.currentIndexChanged.connect(self._parameters)
         self.form.addRow(tr("dbfile.file"), self.path_edit)
         self.form.addRow(tr("ui.preset_dialog.labels.table"), self.table_combo)
         self.path_edit.action_button.clicked.connect(self._browse)
@@ -198,14 +202,32 @@ class TaskSourceDialog(ResultActionDialog):
         self.finish(tr("tasks.page.run"), self._run)
         self._loaded = None
         self.source_combo.setCurrentIndex(0 if self.preset_combo.count() else 1)
+        self._parameters()
+        self._toggle()
+
+    def _parameters(self, *_args, values=None):
+        if self.inputs is not None:
+            self.form.removeRow(self.inputs)
+            self.inputs = None
+        self.preset_error = ""
+        if self.preset_combo.currentData():
+            try:
+                preset = self.service.get_preset(self.preset_combo.currentData())
+                if preset.parameters:
+                    self.inputs = ParameterFields(preset, values or {}, theme=self.theme)
+                    self.form.insertRow(2, self.inputs)
+            except CdwError as exc:
+                self.preset_error = exc.details or str(exc)
         self._toggle()
 
     def _toggle(self):
         file = self.source_combo.currentIndex() == 1
         self.form.setRowVisible(self.preset_combo, not file)
+        if self.inputs is not None:
+            self.form.setRowVisible(self.inputs, not file)
         self.form.setRowVisible(self.path_edit, file)
         self.form.setRowVisible(self.table_combo, file)
-        self.feedback.clear()
+        self.feedback.setText("" if file else self.preset_error)
 
     def _browse(self):
         path, _ = CdwFileDialog.getOpenFileName(self, tr("dbfile.file"), self.path_edit.text(),
@@ -236,7 +258,15 @@ class TaskSourceDialog(ResultActionDialog):
     def _run(self):
         if self.source_combo.currentIndex() == 0:
             if self.preset_combo.currentData():
+                if self.preset_error:
+                    return
                 self.source = {"preset_id": self.preset_combo.currentData()}
+                if self.inputs is not None:
+                    try:
+                        self.source["parameters"] = self.inputs.values()
+                    except CdwError as exc:
+                        self.feedback.setText(exc.details or str(exc))
+                        return
                 self.accept()
                 return
         else:

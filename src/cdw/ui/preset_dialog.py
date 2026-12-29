@@ -12,6 +12,7 @@ from cdw.ui.busy_overlay import BusyOverlay
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.manager import ThemeManager
 from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.parameters import ParameterDialog
 from cdw.ui.preset_inputs import InvalidCommandLine, PresetInputs
 from cdw.ui.preset_tabs import CommandTab, ParsingTab
 from cdw.ui.preview_controller import PreviewController
@@ -26,6 +27,7 @@ class PresetDialog(CdwDialog):
         super().__init__(parent, theme=getattr(parent, "theme", None) or ThemeManager.for_service(service))
         self.service = service
         self.original = preset
+        self.preview_values = {}
         self.saved_preset = None
         self._preset_id = preset.id if preset else str(uuid4())
         self._preview_controller = PreviewController(service, self)
@@ -98,13 +100,13 @@ class PresetDialog(CdwDialog):
         return scroll
 
     def _candidate(self, *, preview=False):
-        inputs = PresetInputs(
-            name=self.name_edit.text(), command=self.command_edit.text(), directory=self.cwd_edit.text(),
-            environment=self.environment_editor.environment(),
-            encoding=self.parsing.encoding_edit.text(), parsing=self.parsing.inputs(),
-            table=self.table_edit.text(),
-        )
         try:
+            inputs = PresetInputs(
+                name=self.name_edit.text(), command=self.command_edit.command(), directory=self.cwd_edit.text(),
+                environment=self.environment_editor.environment(),
+                encoding=self.parsing.encoding_edit.text(), parsing=self.parsing.inputs(),
+                table=self.table_edit.text(),
+            )
             return inputs.build(self._preset_id, preview=preview)
         except InvalidCommandLine:
             self.tabs.setCurrentWidget(self.command_page)
@@ -142,6 +144,15 @@ class PresetDialog(CdwDialog):
             return
         try:
             candidate = self._candidate(preview=True)
+            if candidate.parameters and previous is None:
+                dialog = ParameterDialog(candidate, self, values=self.preview_values)
+                try:
+                    if not dialog.exec():
+                        return
+                    self.preview_values = dialog.parameters
+                    candidate = dialog.bound
+                finally:
+                    dialog.deleteLater()
         except (CdwError, ValueError) as error:
             self._show_error(error)
             return

@@ -169,7 +169,7 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     assert mime.html().count("<tr>") == 4
 
     page = window.page(PageId.SQL)
-    assert not page.save_table_button.isEnabled()
+    assert not hasattr(page, "save_table_button")
     second.view.setCurrentIndex(second.proxy.index(0, 3))
     second.view.setFocus()
     QTest.keyClick(second.view, Qt.Key_F2)
@@ -177,19 +177,21 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     editor = second.view.findChild(CdwLineEdit)
     assert editor is not None and editor.isVisible()
     QTest.keyClicks(editor, "edited")
-    assert page.save_table_button.isEnabled() and not page.share_button.isEnabled()
-    QTest.mouseClick(page.save_table_button, Qt.LeftButton)
+    assert page.share_button.isEnabled()
+    QTest.keyClick(editor, Qt.Key_Return)
+    page.copy_result("text")
     idle(application, window)
     assert second.current_result().rows[0][3] == "edited", window.log_dialog.log_view.toPlainText()
     assert second.proxy.selection() is not None
-    assert not page.save_table_button.isEnabled() and page.share_button.isEnabled()
+    assert "edited" in application.clipboard().text() and page.share_button.isEnabled()
     check = sql + " WHERE cpu_percent >= 30 ORDER BY cpu_percent DESC"
     saved = query(application, window, check)
-    assert saved.current_result().rows == second.current_result().rows
+    assert saved.current_result().rows[0][3] != "edited"
+    page.result_tabs.setCurrentWidget(second)
     assert page.result_tabs.tabText(2) == "host_inventory (3)"
 
     # The chooser gets the definition from the real task page's persisted repository.
-    program = "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); print('task-rows:'+','.join(r[0] for r in d['rows']))"
+    program = "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); print('task-rows:'+','.join(r[0] for r in d['rows']), d['rows'][0][3])"
     task = TaskDefinition("inspect-cpu", "CPU 결과 확인", sys.executable, ("-c", program, "{input}"),
                           None, dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(5, 1024 * 1024))
     window.task_service.save_task(task)
@@ -197,8 +199,9 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     modal(application, lambda: QTest.mouseClick(window.page(PageId.SQL).task_button, Qt.LeftButton), ChooseTaskDialog,
           lambda dialog: dialog.task_combo.setCurrentIndex(dialog.task_combo.findData(task.id)))
     idle(application, window)
-    assert "task-rows:" + ",".join(expected) in window.log_dialog.log_view.toPlainText()
+    assert "task-rows:" + ",".join(expected) + " edited" in window.log_dialog.log_view.toPlainText()
     assert "작업 완료" in window.log_bar.message_label.text()
+    page.result_tabs.setCurrentWidget(saved)
     capture(application, window, "workspace-result-tabs")
 
     # Refreshing command data preserves snapshots and each tab's filters.
@@ -355,7 +358,7 @@ def test_failed_query_and_missing_task_leave_tabs_usable(application, window):
     idle(application, window)
     assert window.page(PageId.SQL).result_tabs.count() == 0
     assert all(label.text() != "조회 결과가 없습니다." for label in window.page(PageId.SQL).findChildren(QLabel))
-    assert not window.page(PageId.SQL).share_button.isEnabled() and not window.page(PageId.SQL).save_table_button.isEnabled()
+    assert not window.page(PageId.SQL).share_button.isEnabled()
 
 
 def test_task_repository_error_is_reported_without_losing_result(application, window, monkeypatch):
@@ -478,9 +481,9 @@ def test_workspace_history_uses_source_cells_and_isolated_tabs(application, wind
     assert first.proxy.setData(first.proxy.index(*key), "first")
     assert not page.redo_button.isEnabled()
     assert second.source_model.pending == {(0, 4): "second"}
-    page.save_table_button.click()
+    page.copy_result("text")
     idle(application, window)
-    assert not first.dirty and not page.undo_button.isEnabled() and not page.redo_button.isEnabled()
+    assert first.dirty and page.undo_button.isEnabled() and not page.redo_button.isEnabled()
     assert model.index(*key).data() == "first"
     page.result_tabs.setCurrentIndex(1)
     page.undo_button.click()
@@ -516,17 +519,17 @@ def test_workspace_shortcuts_for_edits_do_not_capture_sql_undo(application, wind
     assert pane.source_model.pending == {(0, 1): "test"}
     QTest.keyClick(pane.view, Qt.Key_S, Qt.ControlModifier)
     idle(application, window)
-    assert not pane.dirty and not page.undo_button.isEnabled()
+    assert pane.dirty and page.undo_button.isEnabled()
     assert pane.proxy.index(0, 1).data() == "test"
     pane.proxy.setData(pane.proxy.index(0, 1), None)
     page.undo_button.click()
     assert page.redo_button.isEnabled()
     page.detach_button.click()
     idle(application, window)
-    assert not page.redo_button.isEnabled() and not pane.source_model.editable
+    assert page.redo_button.isEnabled() and pane.source_model.editable
 
 
-def test_failed_save_keeps_edits_and_protects_unsaved_tab(application, window, monkeypatch):
+def test_invalid_number_keeps_edits_and_protects_unsaved_tab(application, window, monkeypatch):
     preset = window.service.save_preset(make_preset(window.service.config, memory=True))
     window.service.collect(preset.id)
     page = window.page(PageId.SQL)
@@ -535,10 +538,9 @@ def test_failed_save_keeps_edits_and_protects_unsaved_tab(application, window, m
     pane = query(application, window, "SELECT * FROM source.host_inventory ORDER BY hostname")
     before = pane.current_result()
     assert pane.proxy.setData(pane.proxy.index(0, 4), "edited")
-    assert pane.proxy.setData(pane.proxy.index(1, 2), "invalid number")
-    QTest.mouseClick(page.save_table_button, Qt.LeftButton)
-    idle(application, window)
-    assert pane.dirty and page.save_table_button.isEnabled()
+    assert not pane.proxy.setData(pane.proxy.index(1, 2), "invalid number")
+    assert pane.proxy.index(1, 2).data() == str(before.rows[1][2])
+    assert pane.dirty and page.share_button.isEnabled()
     assert page.undo_button.isEnabled()
     assert pane.proxy.index(0, 4).data() == "edited"
     assert window.service.query(preset.id, page.sql_editor.toPlainText()).rows == before.rows
@@ -571,7 +573,9 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
     window.service.create_database(output)
     window.service.save_schema(output, TableSchema("chosen", (Column("n", "BIGINT"),)))
 
-    assert not page.save_table_button.text() and page.save_table_button.toolTip() == "저장"
+    from cdw.ui.design.icons import IconName
+    assert page.results.toolbar.menu_button.icon_name == IconName.MORE
+    assert not page.results.toolbar.menu_button.text()
     assert page.database_button.text() == "올리기"
 
     def choose_file(dialog):

@@ -167,20 +167,21 @@ class SnapshotStore:
     def transform_sheet(self, grid, **options):
         return transform(self._session.connection(MEMORY_TARGET, create=False), grid, **options)
 
-    @contextmanager
-    def staged_grid(self, grid, indices):
+    def stage_grid(self, grid, indices=None):
+        """Expose local edits to output actions without rewriting the original snapshot."""
         db = self._session.connection(MEMORY_TARGET, create=False)
         if indices is not None:
             grid = replace(grid, order=tuple(grid.order[i] for i in indices))
+        index = self.SNAPSHOT_INDEX_PREFIX + uuid4().hex
         table = qualified("temp", "main", self.SNAPSHOT_TABLE_PREFIX + uuid4().hex)
-        index = quote_identifier(self.SNAPSHOT_INDEX_PREFIX + uuid4().hex)
+        snapshot = QuerySnapshot(uuid4().hex, "", grid.result(), utc_now(), sheet=True)
         try:
-            materialize(db, table, index, grid)
-            yield f"SELECT * EXCLUDE ({index}) FROM {table} ORDER BY {index}"
+            with transaction(db):
+                materialize(db, table, quote_identifier(index), grid)
         except duckdb.Error as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
-        finally:
-            db.execute(f"DROP TABLE IF EXISTS {table}")
+        self._snapshots[snapshot.id] = _SnapshotState(snapshot, table, index)
+        return snapshot.id
 
     def save_grid(self, snapshot, grid):
         started = time.monotonic()
@@ -197,7 +198,7 @@ class SnapshotStore:
             if not grid.structural and grid.base is state.snapshot.result:
                 count = sum(len(page) for f in grid.fields for page in f.pages.values())
                 if count == 1:
-                    edits = [(r, c, v) for c, f in enumerate(grid.fields) for r, v in f.edits()]
+                    edits = [(r, c, None if v is None else str(v)) for c, f in enumerate(grid.fields) for r, v in f.edits()]
                     self.save_edits(snapshot.id, edits)
                     return self._snapshots[snapshot.id].snapshot
             table, index = state.table, state.index_column

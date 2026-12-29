@@ -278,6 +278,7 @@ class ContentTransition(QObject):
         self._previous_index = self.host.currentIndex()
 
     def eventFilter(self, watched, event):
-        if watched is self.host and event.type() in self.CANCEL_HOST_EVENTS:
+        # Qt can deliver a final hide event after Python has cleared the wrapper.
+        if watched is getattr(self, "host", None) and event.type() in self.CANCEL_HOST_EVENTS:
             self.stop()
         return super().eventFilter(watched, event)

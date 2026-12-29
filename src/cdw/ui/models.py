@@ -4,6 +4,7 @@ from qtpy.QtCore import QAbstractTableModel, QModelIndex, Qt
 from qtpy.QtGui import QColor
 
 from cdw.domain.contracts import QueryResult
+from cdw.domain.filtering import ColumnKind
 from cdw.ui.design.manager import ThemeManager
 
 
@@ -49,7 +50,7 @@ class ResultTableModel(QAbstractTableModel):
             return text if len(text) <= ResultTableModel.MAX_CELL_CHARACTERS else text[:ResultTableModel.MAX_CELL_CHARACTERS] + ResultTableModel.ELLIPSIS
         if role == Qt.ForegroundRole and value is None:
             return QColor(self.theme.current.colors["muted"])
-        if role == Qt.TextAlignmentRole and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if role == Qt.TextAlignmentRole and self.result.kinds[index.column()] == ColumnKind.NUMBER:
             return Qt.AlignRight | Qt.AlignVCenter
         return None
 

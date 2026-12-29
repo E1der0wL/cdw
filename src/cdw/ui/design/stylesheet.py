@@ -22,10 +22,10 @@ QPushButton[cdwCompact="true"] {{ text-align: center; padding-left: 0; padding-r
 QPushButton[cdwCell="true"] {{ border: none; border-bottom: {border_width}px solid {border}; border-radius: 0; padding: 0; }}
 QPushButton[cdwVariant="field_action"] {{ border: none; border-radius: {underline_radius}px; padding: 0; }}
 QLineEdit > QPushButton[cdwVariant="field_action"]:disabled {{ background: transparent; }}
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background: {surface}; color: {text};
+QLineEdit, QTextEdit[cdwCommand="true"], QComboBox, QSpinBox, QDoubleSpinBox {{ background: {surface}; color: {text};
     border: none; border-bottom: {border_width}px solid {border}; border-radius: {underline_radius}px;
     padding: {padding_y}px {padding_x}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {accent}; }}
+QLineEdit:focus, QTextEdit[cdwCommand="true"]:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {accent}; }}
 QComboBox {{ padding-right: {field_button_width}px; }}
 QComboBox:editable {{ padding-right: 0; }}
 QComboBox:enabled:hover, QComboBox:enabled:on {{ border-color: {accent}; }}

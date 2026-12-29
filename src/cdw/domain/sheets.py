@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from io import StringIO
 from itertools import chain, repeat
 
+from cdw.domain.cell_types import cell_value
 from cdw.domain.contracts import CdwError, ErrorCode, QueryResult
 from cdw.domain.filtering import ColumnKind
 from cdw.domain.schema import Column
@@ -174,6 +175,7 @@ class Grid:
                 page, offset = divmod(key, PAGE)
                 old = self.base.cell(key, f.source) if f.source is not None and key < len(self.base.rows) else None
                 current = pages[page].get(offset, old) if page in pages else old
+                value = cell_value(f, row, value)
                 if text(current) == text(value):
                     continue
                 if isinstance(old, (dict, list, tuple, bytes)):

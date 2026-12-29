@@ -267,8 +267,8 @@ class RemoteApplicationService:
         if not self.client.status()["running"]:
             raise CdwError(ErrorCode.INTERNAL, tr("cli.workspace.unavailable"))
 
-    def collect(self, preset_id, cancel=None, on_progress=None):
-        return self.client.run("collect", preset_id, cancel=cancel, on_progress=on_progress)
+    def collect(self, preset_id, cancel=None, on_progress=None, **options):
+        return self.client.run("collect", preset_id, cancel=cancel, on_progress=on_progress, **options)
 
     def preview(self, preset, cancel=None):
         return self.client.run("preview", preset, cancel=cancel)
@@ -329,8 +329,8 @@ class RemoteApplicationService:
     def database_tables(self, path):
         return self.client.run("database_tables", str(path))
 
-    def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None):
-        return self.client.run("run_source_task", task_id, preset_id, str(path) if path else None, table, cancel=cancel)
+    def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None, parameters=None):
+        return self.client.run("run_source_task", task_id, preset_id, str(path) if path else None, table, cancel=cancel, parameters=parameters)
 
     def save_edits(self, snapshot_id, edits):
         return self.client.run("save_edits", snapshot_id, edits)

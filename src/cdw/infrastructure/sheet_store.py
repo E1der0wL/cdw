@@ -102,7 +102,7 @@ def transform(db, grid, name, dtype, col=None, expression=None):
         fields = list(grid.fields)
         fields[col] = Field(name, dtype, kind)
         output = grid.columns(fields)
-        sql, refs = f"c{col}", (col,)
+        return output.write(range(len(grid)), [col], [(grid.cell(row, col) for row in range(len(grid)))])
     else:
         return grid.add(len(grid.fields), name, dtype, kind)
 

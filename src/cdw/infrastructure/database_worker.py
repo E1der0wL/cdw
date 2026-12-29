@@ -13,7 +13,7 @@ class DatabaseWorker:
                          "workspace_columns", "database_tables", "read_database", "save_database", "save_collection_file",
                          "attach_database", "detach_database", "linked_tables",
                          "create_database", "schema_tables", "table_schema", "save_schema", "workspace_definition",
-                         "read_arrow", "collect_arrow", "upload_result", "save_grid", "transform_sheet", "upload_grid",
+                         "read_arrow", "collect_arrow", "upload_result", "stage_grid", "save_grid", "transform_sheet", "upload_grid",
                          "save_edits", "execute_change", "result_snapshot", "export_result", "copy_result", "clipboard", "release_result"))
     QUERY_METHODS = frozenset(("query", "query_workspace", "workspace_columns", "pivot_result"))
     CANCEL_POSITION = 3

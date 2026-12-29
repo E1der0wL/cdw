@@ -26,7 +26,6 @@ _LABELS = {
     Operation.QUERY_COLUMNS: tr("schema.loading"),
     Operation.COPY: tr("busy.copy"),
     Operation.EXPORT: tr("busy.export"),
-    Operation.SAVE_EDITS: tr("run.saving"),
     Operation.SHEET: tr("sheet.working"),
     Operation.SAVE_DATABASE: tr("busy.archive"),
     Operation.SCHEMA_LOAD: tr("schema.loading"),

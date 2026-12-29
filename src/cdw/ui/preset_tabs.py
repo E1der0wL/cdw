@@ -9,6 +9,7 @@ from cdw.i18n import tr
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.token_editor import CommandTokenEdit
 from cdw.ui.preset_inputs import ParsingInputs, RuleSettings, TAB_LITERAL
 from cdw.ui.preview_panel import PreviewPanel
 from cdw.ui.rules_dialog import RulesDialog
@@ -31,8 +32,8 @@ class CommandTab(PresetTab):
 
     def __init__(self, preset, *, theme):
         super().__init__(theme=theme)
-        self.fields = CommandFields(self.form, theme)
-        self.command_edit = self.fields.command_edit
+        self.command_edit = CommandTokenEdit(theme=theme)
+        self.fields = CommandFields(self.form, theme, editor=self.command_edit)
         self.cwd_edit = self.fields.cwd_edit
         self.table_edit = CdwLineEdit(preset.table_name if preset else self.DEFAULT_TABLE, theme=self.theme)
         self.table_edit.setObjectName("table_name")
@@ -46,7 +47,8 @@ class CommandTab(PresetTab):
             self._load(preset)
 
     def _load(self, preset):
-        self.fields.load(preset.command)
+        self.command_edit.load(preset)
+        self.cwd_edit.setText(preset.working_directory or "")
         self.environment_editor.load_environment(preset.environment)
 
 

@@ -89,3 +89,19 @@ def test_cli_has_no_demo_command_and_error_does_not_start_server(tmp_path):
     outcome = invoke(tmp_path, "demo")
     assert outcome.returncode == 2
     assert not (tmp_path / ".runtime" / "server.json").exists()
+
+
+def test_cli_arguments_and_table(workspace):
+    from dataclasses import replace
+    from cdw.domain.parameters import Parameter
+    script = "import sys,json;print(json.dumps([dict(who=sys.argv[1])]))"
+    preset = replace(make_preset(build_config(workspace), memory=True),
+                     arguments=("-c", script, "{user}"), parameters=(Parameter("user", required=True),))
+    path = workspace / "template.json"
+    path.write_text(json.dumps(preset_to_dict(preset)), encoding="utf-8")
+    assert invoke(workspace, "register", str(path)).returncode == 0
+    assert invoke(workspace, "collect", preset.id).returncode == 1
+    run = invoke(workspace, "collect", preset.id, "--arg", "user=Lee Kim", "--table", "custom")
+    assert run.returncode == 0, run.stderr
+    result = invoke(workspace, "query", preset.id, "--sql", "select who from source.custom")
+    assert json.loads(result.stdout)["rows"] == [["Lee Kim"]]

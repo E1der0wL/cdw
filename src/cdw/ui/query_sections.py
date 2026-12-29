@@ -39,6 +39,7 @@ class CatalogTree(CdwTreeWidget):
         self.linked_items = {}
         self.groups = {}
         self.preset_items = {}
+        self.collected = {}
         self.presets = ()
         self.tables = ()
         self.setHeaderLabels(self.CATALOG_COLUMNS)
@@ -146,19 +147,23 @@ class CatalogTree(CdwTreeWidget):
             self.linked_items[table.name] = item
         elif table.preset_id:
             item.setData(0, self.PRESET_ROLE, table.preset_id)
-            self.preset_items[table.preset_id] = item
+            self.collected[table.name] = item
+            self.preset_items.setdefault(table.preset_id, item)
         return item
 
     def _include_presets(self):
-        for identifier, label, mode, _ in self.presets:
-            item = self.preset_items.get(identifier)
+        for identifier, label, mode, default_table in self.presets:
+            item = self.collected.get(default_table) or self.preset_items.get(identifier)
             if item is None:
                 item = QTreeWidgetItem([self.CATALOG_TYPE_LABELS[mode], label, tr("data.uncollected")])
                 item.setData(0, self.PRESET_ROLE, identifier)
                 self.groups[None].addChild(item)
-                self.preset_items[identifier] = item
-            elif item.text(1) != label:
-                item.setText(1, f"{label} · {item.text(1)}")
+            self.preset_items[identifier] = item
+        labels = {key: label for key, label, *_ in self.presets}
+        for item in self.collected.values():
+            label = labels.get(item.data(0, self.PRESET_ROLE))
+            if label and item.text(1) != label:
+                item.setText(1, f"{item.text(1)} · {label}")
 
     def _replace_file_tables(self, path, tables):
         group = self.groups[path]
@@ -194,6 +199,7 @@ class CatalogTree(CdwTreeWidget):
                 self.tables = tables
                 self.linked_items.clear()
                 self.preset_items.clear()
+                self.collected.clear()
                 self.clear()
                 self._build_groups()
             else:
@@ -209,7 +215,7 @@ class CatalogTree(CdwTreeWidget):
                                         if item.child(i).text(1) == field), item)
             if path is None:
                 self._include_presets()
-                if selected_id and not field:
+                if selected_id and not field and selected_table not in self.collected:
                     restore = self.preset_items.get(selected_id)
             for key in self.groups if path is None else (path,):
                 self.groups[key].setExpanded(key not in collapsed)
@@ -246,7 +252,6 @@ class QueryResultsSection(CdwWidget):
         self.heading = self.toolbar.heading
         self.share_button = self.toolbar.share_button
         self.task_button = self.toolbar.task_button
-        self.save_table_button = self.toolbar.save_button
         self.database_button = self.toolbar.database_button
         self.undo_button = self.toolbar.undo_button
         self.redo_button = self.toolbar.redo_button
@@ -256,8 +261,7 @@ class QueryResultsSection(CdwWidget):
         self.redo_button.clicked.connect(lambda: self._history(redo=True))
         self.share_button.clicked.connect(self.share_result)
         self.task_button.clicked.connect(self.run_result_task)
-        self.save_table_button.clicked.connect(self.save_edits)
-        for keys, button in (("Ctrl+S", self.save_table_button), ("Ctrl+Z", self.undo_button),
+        for keys, button in (("Ctrl+Z", self.undo_button),
                              ("Ctrl+Y", self.redo_button), ("Ctrl+Shift+Z", self.redo_button)):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
@@ -280,16 +284,14 @@ class QueryResultsSection(CdwWidget):
     def _set_busy(self, *_):
         pane = self.result_tabs.current_pane()
         available = pane is not None and not self.controller.busy
-        dirty = pane is not None and pane.needs_save
         self.toolbar.new_button.setEnabled(not self.controller.busy)
-        self.share_button.setEnabled(available and not dirty)
-        self.database_button.setEnabled(available and (not dirty or pane.snapshot.sheet))
-        self.task_button.setEnabled(available and not dirty)
+        self.share_button.setEnabled(available)
+        self.database_button.setEnabled(available)
+        self.task_button.setEnabled(available)
         self.undo_button.setEnabled(available and (pane.editing or pane.source_model.can_undo))
         self.redo_button.setEnabled(available and not pane.editing and pane.source_model.can_redo)
         self.toolbar.menu_button.setEnabled(available)
-        self.save_table_button.setEnabled(available and dirty)
-        self.result_tabs.setEnabled(self.controller.state.operation not in (Operation.SAVE_EDITS, Operation.SHEET))
+        self.result_tabs.setEnabled(self.controller.state.operation != Operation.SHEET)
 
     def _history(self, *, redo):
         pane = self.result_tabs.current_pane()
@@ -344,7 +346,8 @@ class QueryResultsSection(CdwWidget):
     def copy_result(self, format):
         pane = self.result_tabs.current_pane()
         if pane is not None and not self.controller.busy:
-            if self.controller.copy_result(pane.snapshot.id, format, pane.proxy.selection()):
+            grid = pane.output_grid()
+            if self.controller.copy_result(pane.snapshot.id, format, pane.proxy.selection(), grid=grid):
                 self.log.emit(self.TEXT["working"])
 
     def export_result(self, format):
@@ -354,37 +357,29 @@ class QueryResultsSection(CdwWidget):
         dialog = ExportResultDialog(format, self.result_tabs.tabText(self.result_tabs.currentIndex()),
                                     self.directory, self, theme=self.theme)
         if dialog.exec():
+            grid = pane.output_grid()
             if self.controller.export_result(pane.snapshot.id, dialog.path, dialog.format,
-                                             dialog.delimiter, pane.proxy.selection()):
+                                             dialog.delimiter, pane.proxy.selection(), grid=grid):
                 self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
 
     def save_database(self):
         pane = self.result_tabs.current_pane()
-        if pane is None or (pane.dirty and not pane.snapshot.sheet) or self.controller.busy:
+        if pane is None or self.controller.busy:
             return
         if pane.editing:
             pane.view.itemDelegate().commit_active()
         dialog = SaveDatabaseDialog(self.controller.service, self, theme=self.theme)
         if dialog.exec():
             target, indices, revision = dialog.target, pane.proxy.selection(), dialog.schema.revision
-            if pane.needs_save:
-                grid = pane.source_model.grid
+            grid = pane.output_grid()
+            if grid is not None:
                 self.controller.submit(Operation.SAVE_DATABASE, lambda: self.controller.service.upload_grid(
                     grid, target, indices, revision))
             else:
                 self.controller.upload_result(pane.snapshot.id, target, indices, revision)
             self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
-
-    def save_edits(self):
-        pane = self.result_tabs.current_pane()
-        if pane is not None and pane.editing:
-            pane.view.itemDelegate().commit_active()
-        if pane is not None and pane.needs_save and not self.controller.busy:
-            snapshot, grid = pane.snapshot, pane.source_model.grid
-            if self.controller.submit(Operation.SAVE_EDITS, lambda: self.controller.service.save_grid(snapshot, grid)):
-                self.log.emit(self.TEXT["working"])
 
     def run_result_task(self):
         pane = self.result_tabs.current_pane()
@@ -403,7 +398,8 @@ class QueryResultsSection(CdwWidget):
         if dialog.exec():
             requires_input = next(required for key, _, required in tasks if key == dialog.task_id)
             if requires_input:
-                started = self.controller.run_result_task(dialog.task_id, pane.snapshot.id, pane.proxy.selection())
+                grid = pane.output_grid()
+                started = self.controller.run_result_task(dialog.task_id, pane.snapshot.id, pane.proxy.selection(), grid=grid)
             else:
                 started = self.controller.run_task(dialog.task_id)
             if started:
@@ -423,13 +419,6 @@ class QueryResultsSection(CdwWidget):
                 if pane.snapshot.id == identifier:
                     pane.sheet_actions.complete(outcome)
                     break
-        elif operation == Operation.SAVE_EDITS:
-            for index in range(self.result_tabs.count()):
-                pane = self.result_tabs.widget(index)
-                if pane.snapshot.id == value.id:
-                    pane.apply_saved(value)
-                    break
-            self.log.emit(tr("sheet.saved") if value.sheet else tr("sheet.applied"))
         elif operation == Operation.RELEASE_RESULT:
             self.result_tabs.remove_snapshot(value)
         elif operation == Operation.COPY:

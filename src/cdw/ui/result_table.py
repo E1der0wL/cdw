@@ -20,7 +20,7 @@ from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.filter_values import GroupedValues, VirtualValues
 from cdw.ui.models import ResultTableModel
 from cdw.ui.widgets import (
-    CdwButton, CdwComboBox, CdwDialog, CdwFormLayout, CdwHBoxLayout,
+    CdwButton, CdwIconButton, CdwComboBox, CdwDialog, CdwFormLayout, CdwHBoxLayout,
     CdwLabel, CdwLineEdit, CdwScrollArea, CdwTableView,
     CdwVBoxLayout, CdwWidget, StyledWidgetMixin,
 )
@@ -454,7 +454,16 @@ class ColumnFilterPopup(CdwDialog):
         self.type_label = CdwLabel(TEXT["type"].format(type=proxy.result.types[column]),
                                    role=TextRole.MUTED, theme=self.theme)
         self.type_label.setAccessibleDescription(self.KIND_HELP[self.kind])
-        outer.addWidget(self.type_label)
+        type_row = CdwHBoxLayout(theme=self.theme)
+        type_row.addWidget(self.type_label)
+        sheet_actions = getattr(parent, "sheet_actions", None)
+        if sheet_actions is not None:
+            self.type_button = CdwIconButton(tr("sheet.type"), icon=IconName.EDIT, theme=self.theme)
+            self.type_button.clicked.connect(self.reject)
+            self.type_button.clicked.connect(lambda: sheet_actions.column_dialog("type", column))
+            type_row.addWidget(self.type_button)
+        type_row.addStretch(1)
+        outer.addLayout(type_row)
         order = CdwHBoxLayout(theme=self.theme)
         self.ascending_button = CdwButton(TEXT["ascending"], theme=self.theme)
         self.descending_button = CdwButton(TEXT["descending"], theme=self.theme)

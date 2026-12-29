@@ -10,14 +10,6 @@ from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.widgets import CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwWidget
 
 
-class AccentToolButton(CdwIconButton):
-    def _refresh_icon(self, *_):
-        if self.isEnabled():
-            self.setIcon(self.theme.icons.icon(self.icon_name, self.theme.current.colors["accent"]))
-        else:
-            super()._refresh_icon()
-
-
 class _ToolDivider(CdwWidget):
     def apply_style(self, style):
         super().apply_style(style)
@@ -108,11 +100,10 @@ class WorkspaceToolbar(AttachedToolbar):
         options = dict(variant=ButtonVariant.TOOL, theme=theme)
         self.new_button = CdwIconButton(tr("sheet.new"), icon=IconName.ADD, **options)
         row.addWidget(self.new_button)
-        self.save_button = AccentToolButton(tr("ui.pages.sql.text.save_table"), icon=IconName.SAVE, **options)
         self.undo_button = CdwIconButton(tr("data.undo"), icon=IconName.UNDO, **options)
         self.redo_button = CdwIconButton(tr("data.redo"), icon=IconName.REDO, **options)
-        self.menu_button = CdwIconButton(tr("data.edit_menu"), icon=IconName.CHEVRON_DOWN, **options)
-        for button in (self.save_button, self.undo_button, self.redo_button, self.menu_button):
+        self.menu_button = CdwIconButton(tr("data.edit_menu"), icon=IconName.MORE, **options)
+        for button in (self.undo_button, self.redo_button, self.menu_button):
             row.addWidget(button)
         row.addStretch(1)
         self.share_button = _OutputButton(tr("ui.pages.sql.text.share"), IconName.SHARE, theme=theme)

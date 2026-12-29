@@ -47,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     workspace.add_argument("action", choices=("start", "status", "stop"))
     collect = subcommands.add_parser("collect", help=tr('cli.main.collect'))
     collect.add_argument("preset_id")
+    collect.add_argument("--arg", action="append", default=[], metavar="NAME=VALUE")
+    collect.add_argument("--table", dest="table_name")
     query = subcommands.add_parser("query", help=tr('cli.main.query'))
     query.add_argument("preset_id")
     query.add_argument("--sql", required=True)
@@ -71,7 +73,10 @@ def main(argv: list[str] | None = None) -> int:
                 preset = preset_from_dict(json.loads(args.path.read_text(encoding=ENCODING)))
                 emit(preset_to_dict(service.save_preset(preset), include_environment=False))
             case "collect":
-                emit(asdict(service.collect(args.preset_id)))
+                values = dict(item.split("=", 1) for item in args.arg if "=" in item)
+                if len(values) != len(args.arg):
+                    parser.error(tr("args.invalid"))
+                emit(asdict(service.collect(args.preset_id, parameters=values, table_name=args.table_name)))
             case "query":
                 emit(query_to_dict(service.query(args.preset_id, args.sql)))
             case "history":

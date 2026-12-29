@@ -2,6 +2,7 @@
 
 from collections import deque
 
+from cdw.domain.contracts import CdwError
 from cdw.domain.sheets import Grid
 
 from qtpy.QtCore import QEvent, Qt, Signal
@@ -21,6 +22,9 @@ class TextCellEditor(QStyledItemDelegate):
         editor = CdwLineEdit(parent)
         editor.setMaxLength(2_147_483_647)
         editor.setMinimumHeight(0)
+        alignment = index.data(Qt.TextAlignmentRole)
+        if alignment:
+            editor.setAlignment(Qt.Alignment(alignment))
         editor.textEdited.connect(lambda _: self.modified.emit())
         self.editor = editor
         return editor
@@ -53,10 +57,11 @@ class CellEditor(TextCellEditor):
 
 class EditableResultModel(ResultTableModel):
     pendingChanged = Signal()
+    invalid = Signal(str)
 
     def __init__(self, parent, *, theme):
         super().__init__(parent, theme=theme)
-        self.editable = bool(parent.snapshot.editable_table or parent.snapshot.sheet)
+        self.editable = True
         self._undo = deque(maxlen=100)
         self._redo = []
 
@@ -107,7 +112,11 @@ class EditableResultModel(ResultTableModel):
         if role != Qt.EditRole or not index.isValid() or not self.flags(index) & Qt.ItemIsEditable:
             return False
         row, col = index.row(), index.column()
-        self.apply(self.grid.fill([row], [col], None if value is None else str(value)))
+        try:
+            self.apply(self.grid.fill([row], [col], value))
+        except CdwError as exc:
+            self.invalid.emit(exc.details)
+            return False
         return True
 
     def apply(self, grid):
@@ -140,12 +149,7 @@ class EditableResultModel(ResultTableModel):
             self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, self.columnCount() - 1))
         self.pendingChanged.emit()
 
-    def finish(self, result=None):
+    def finish(self):
         self._undo.clear()
         self._redo.clear()
-        if result is not None:
-            self.original = result
-            self.baseline = Grid.start(result)
-            if len(result.rows) == len(self.grid):
-                self.grid = self.baseline
         self._show(self.baseline)

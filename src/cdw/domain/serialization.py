@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from cdw.i18n import tr
 
+from dataclasses import asdict
 from typing import Any, Mapping
+from cdw.domain.parameters import ArgumentToken, Parameter
 
 from cdw.domain.contracts import (
     CdwError, CommandMode, ErrorCode, ExecutionPolicy, OutputFormat, Preset, QueryResult,
@@ -29,7 +31,10 @@ def preset_to_dict(preset: Preset, *, include_environment: bool = True) -> dict[
     return {
         "version": PRESET_FORMAT_VERSION,
         "id": preset.id, "name": preset.name, "executable": preset.executable,
-        "arguments": list(preset.arguments), "working_directory": preset.working_directory,
+        "arguments": list(preset.arguments),
+        **({"parameters": [asdict(p) for p in preset.parameters]} if preset.parameters else {}),
+        **({"tokens": [asdict(t) for t in preset.tokens]} if preset.tokens else {}),
+        "working_directory": preset.working_directory,
         "environment": dict(preset.environment) if include_environment else {},
         "output_format": preset.output_format.value, "encoding": preset.encoding,
         "csv_delimiter": preset.csv_delimiter,
@@ -58,6 +63,8 @@ def preset_from_dict(data: dict[str, Any]) -> Preset:
             execution=ExecutionPolicy(**data["execution"]) if "execution" in data else None,
             command_mode=CommandMode(data["command_mode"]), shell_script=data["shell_script"],
             parsing=ParseSpec.from_dict(data["parsing"]),
+            parameters=tuple(Parameter(**p) for p in data.get("parameters", ())),
+            tokens=tuple(ArgumentToken(**t) for t in data.get("tokens", ())),
         )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc

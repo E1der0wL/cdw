@@ -27,7 +27,6 @@ class Operation(StrEnum):
     QUERY_COLUMNS = "query_columns"
     COPY = "copy"
     EXPORT = "export"
-    SAVE_EDITS = "save_edits"
     SHEET = "sheet"
     SAVE_DATABASE = "save_database"
     SCHEMA_LOAD = "schema_load"
@@ -141,9 +140,9 @@ class Controller(QObject):
         self._set_state(replace(self.state, stage=progress.state))
         self.progress.emit(progress)
 
-    def collect(self, preset_id):
+    def collect(self, preset_id, **options):
         def work():
-            result = self.service.collect(preset_id, self._cancel, self._progress_received.emit)
+            result = self.service.collect(preset_id, self._cancel, self._progress_received.emit, **options)
             return result, self.service.workspace_tables()
         return self.submit(Operation.COLLECT, work)
 
@@ -169,16 +168,27 @@ class Controller(QObject):
     def pivot(self, snapshot_id, indices, step):
         return self.submit(Operation.QUERY, lambda: self.service.pivot_result(snapshot_id, indices, step, self._cancel))
 
-    def copy_result(self, snapshot_id, format, row_indices):
+    def _submit_result(self, operation, snapshot_id, row_indices, grid, action):
         def work():
-            if format == CopyFormat.HTML:
-                return self.service.clipboard(snapshot_id, row_indices)
-            return self.service.copy_result(snapshot_id, CopyFormat.TEXT, row_indices=row_indices), None
-        return self.submit(Operation.COPY, work)
+            if grid is None:
+                return action(snapshot_id, row_indices)
+            temporary = self.service.stage_grid(grid, row_indices)
+            try:
+                return action(temporary, None)
+            finally:
+                self.service.release_result(temporary)
+        return self.submit(operation, work)
 
-    def export_result(self, snapshot_id, path, format, delimiter, row_indices):
-        return self.submit(Operation.EXPORT, lambda: self.service.export_result(
-            snapshot_id, path, format, delimiter=delimiter, row_indices=row_indices))
+    def copy_result(self, snapshot_id, format, row_indices, *, grid=None):
+        def copy(identifier, indices):
+            if format == CopyFormat.HTML:
+                return self.service.clipboard(identifier, indices)
+            return self.service.copy_result(identifier, CopyFormat.TEXT, row_indices=indices), None
+        return self._submit_result(Operation.COPY, snapshot_id, row_indices, grid, copy)
+
+    def export_result(self, snapshot_id, path, format, delimiter, row_indices, *, grid=None):
+        return self._submit_result(Operation.EXPORT, snapshot_id, row_indices, grid, lambda identifier, indices: self.service.export_result(
+            identifier, path, format, delimiter=delimiter, row_indices=indices))
 
     def upload_result(self, snapshot_id, target, row_indices, revision):
         return self.submit(Operation.SAVE_DATABASE, lambda: self.service.upload_result(
@@ -186,10 +196,6 @@ class Controller(QObject):
 
     def run_source_task(self, task_id, **source):
         return self.submit(Operation.TASK, lambda: self.service.run_source_task(task_id, cancel=self._cancel, **source))
-
-    def save_edits(self, snapshot_id, edits):
-        return self.submit(Operation.SAVE_EDITS, lambda: (
-            snapshot_id, self.service.save_edits(snapshot_id, edits)))
 
     def execute_change(self, preset_id, sql):
         return self.submit(Operation.CHANGE, lambda: self.service.execute_change(preset_id, sql))
@@ -202,9 +208,9 @@ class Controller(QObject):
         result = self.service.result_snapshot(snapshot_id, row_indices)
         return self.task_service.run_task(task_id, result, cancel)
 
-    def run_result_task(self, task_id, snapshot_id, row_indices):
-        return self.submit(Operation.TASK, lambda: self._run_result_task(
-            task_id, snapshot_id, row_indices, self._cancel))
+    def run_result_task(self, task_id, snapshot_id, row_indices, *, grid=None):
+        return self._submit_result(Operation.TASK, snapshot_id, row_indices, grid, lambda identifier, indices: self._run_result_task(
+            task_id, identifier, indices, self._cancel))
 
     def release_result(self, snapshot_id):
         def release():

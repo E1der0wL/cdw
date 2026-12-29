@@ -87,7 +87,7 @@ class PlanEngine:
             if key in frames:
                 continue
             if source.preset_id:
-                preset = self.get_preset(source.preset_id)
+                preset = self.get_preset(source.preset_id).bind(source.parameters)
                 rules = self.parser.load_rules(preset)
                 output = self.runner.run(preset.command, cancel)
                 check(cancel)

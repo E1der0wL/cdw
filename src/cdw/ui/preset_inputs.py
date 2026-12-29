@@ -6,6 +6,7 @@ import shlex
 
 from cdw.config import DEFAULT_CSV_DELIMITER
 from cdw.domain.contracts import CommandMode, OutputFormat, Preset, StorageMode, StorageTarget
+from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.domain.value_mappings import ValueMapping
 from cdw.i18n import tr
@@ -50,6 +51,69 @@ def split_command_line(text: str) -> tuple[str, ...]:
     if not argv or not argv[0].strip():
         raise InvalidCommandLine(tr("collection.preset.missing_command"))
     return argv
+
+
+@dataclass(frozen=True)
+class Chip:
+    parameters: tuple[Parameter, ...]
+    option: str = ""
+    legacy_group: tuple[str, ...] = ()
+
+    @property
+    def name(self):
+        return self.parameters[0].name
+
+    @property
+    def label(self):
+        if self.legacy_group:
+            return " ".join(self.legacy_group)
+        return (self.option + " " if self.option else "") + self.name
+
+
+def _separator(text):
+    # Only used across the quoting pass. No character is reserved in user input.
+    return next(chr(i) for i in range(0xe000, 0x110000) if chr(i) not in text)
+
+
+@dataclass(frozen=True)
+class TokenCommand:
+    """Alternating literal strings and inline fields, independent of the Qt document."""
+    parts: tuple[str | Chip, ...]
+
+    def parse(self):
+        marker = _separator("".join(p for p in self.parts if isinstance(p, str)))
+        chips = [p for p in self.parts if isinstance(p, Chip)]
+        line = "".join(p if isinstance(p, str) else marker for p in self.parts)
+        executable, *args = split_command_line(line)
+        if marker in executable:
+            raise InvalidCommandLine(tr("args.executable"))
+        parameters, slots = {}, []
+        for i, arg in enumerate(args):
+            prefix, *pieces = arg.split(marker)
+            for piece in pieces:
+                chip = chips[len(slots)]
+                for spec in chip.parameters:
+                    if parameters.setdefault(spec.name, spec) != spec:
+                        raise InvalidCommandLine(tr("args.duplicate"))
+                slots.append(ArgumentToken(i, len(prefix), chip.name, chip.option, chip.legacy_group))
+                prefix += piece
+            args[i] = prefix
+        return (executable, *args), tuple(parameters.values()), tuple(slots)
+
+    @classmethod
+    def load(cls, preset):
+        executable, *args = preset.command.argv
+        slots = preset.tokens
+        marker = _separator(executable + "".join(args))
+        for slot in reversed(slots):
+            arg = args[slot.index]
+            args[slot.index] = arg[:slot.offset] + marker + arg[slot.offset:]
+        pieces = format_command_line((executable, *args)).split(marker)
+        specs = {p.name: p for p in preset.parameters}
+        parts = [pieces[0]]
+        for slot, literal in zip(slots, pieces[1:], strict=True):
+            parts.extend((Chip(tuple(specs[k] for k in slot.keys), slot.option, slot.legacy_group), literal))
+        return cls(tuple(parts))
 
 
 @dataclass
@@ -120,7 +184,7 @@ class ParsingInputs:
 @dataclass(frozen=True, kw_only=True)
 class PresetInputs:
     name: str
-    command: str
+    command: str | TokenCommand
     directory: str
     environment: dict[str, str]
     encoding: str
@@ -128,7 +192,8 @@ class PresetInputs:
     table: str
 
     def build(self, preset_id: str, *, preview: bool = False) -> Preset:
-        argv = split_command_line(self.command)
+        command = self.command if isinstance(self.command, TokenCommand) else TokenCommand((self.command,))
+        argv, parameters, tokens = command.parse()
         parsing, delimiter = self.parsing.resolve()
         return Preset(
             id=preset_id, name=self.name.strip() or (tr("collection.preset.preview") if preview else ""),
@@ -136,5 +201,5 @@ class PresetInputs:
             environment=self.environment, output_format=self.parsing.output_format,
             encoding=self.encoding.strip(), csv_delimiter=delimiter,
             storage=StorageTarget(StorageMode.MEMORY, None), table_name=self.table.strip(),
-            command_mode=CommandMode.DIRECT, parsing=parsing,
+            command_mode=CommandMode.DIRECT, parsing=parsing, parameters=parameters, tokens=tokens,
         )

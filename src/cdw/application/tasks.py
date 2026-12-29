@@ -58,6 +58,9 @@ class TaskService:
         self._active = set()
         self._lock = threading.Lock()
 
+    def get_preset(self, preset_id):
+        return self.metadata.get_preset(preset_id)
+
     def preset_choices(self):
         return self.metadata.preset_choices()
 

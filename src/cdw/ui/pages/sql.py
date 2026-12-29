@@ -12,6 +12,7 @@ from cdw.domain.contracts import CdwError, StorageMode
 from cdw.ui.controller import Operation
 from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.sql_editor import SqlEditorPanel, unique_name
+from cdw.ui.parameters import ParameterDialog
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
@@ -125,7 +126,6 @@ class SqlPage(BasePage):
         self.result_tabs = self.results.result_tabs
         self.share_button = self.results.share_button
         self.task_button = self.results.task_button
-        self.save_table_button = self.results.save_table_button
         self.undo_button = self.results.undo_button
         self.redo_button = self.results.redo_button
         self.database_button = self.results.database_button
@@ -189,8 +189,28 @@ class SqlPage(BasePage):
         dialog.deleteLater()
 
     def collect(self) -> None:
-        if self.selected_preset_id and self.controller.collect(self.selected_preset_id):
-            self._collecting = self.selected_preset_id
+        identifier = self.selected_preset_id
+        if not identifier or self.controller.busy:
+            return
+        try:
+            preset = self.service.get_preset(identifier)
+        except CdwError as exc:
+            self.error_requested.emit(exc)
+            return
+        options = {}
+        if preset.parameters:
+            selected = self.schema_tree.currentItem().data(0, Qt.UserRole)
+            table = next((t.display_name for t in self.schema_tree.tables if t.name == selected), preset.table_name)
+            dialog = ParameterDialog(preset, self, table=table)
+            try:
+                if not dialog.exec():
+                    return
+                preset = dialog.bound
+                options = dict(parameters=dialog.parameters, table_name=preset.table_name)
+            finally:
+                dialog.deleteLater()
+        if self.controller.collect(identifier, **options):
+            self._collecting = preset.qualified_table
             self.log(SqlPage.TEXT["working"])
             self._set_busy()
 
@@ -274,9 +294,6 @@ class SqlPage(BasePage):
     def detach_database(self):
         path = self.schema_tree.selected_file()
         if not path or self.controller.busy:
-            return
-        if any(pane.dirty for pane in self.result_tabs.file_panes(path)):
-            CdwMessageBox.warning(self, tr("dbfile.detach"), tr("dbfile.pending"))
             return
         self.controller.detach_database(path)
 
@@ -375,13 +392,14 @@ class SqlPage(BasePage):
             result, tables = value
             self._show_tables(tables)
             self.log(SqlPage.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
-            item = self.schema_tree.preset_items.get(self._collecting)
+            item = self.schema_tree.collected.get(self._collecting)
             self._collecting = None
             if item:
+                self.schema_tree.setCurrentItem(item)
                 self._open_table(item)
             if result.stderr:
                 self.log_details_requested.emit(result.stderr)
-        elif operation in (Operation.CHANGE, Operation.SAVE_EDITS, Operation.TASK,
+        elif operation in (Operation.CHANGE, Operation.TASK,
                            Operation.SCHEMA_SAVE, Operation.SAVE_DATABASE):
             if operation == Operation.CHANGE:
                 self.log(tr("data.dropped") if value is None else tr("data.changed").format(count=value))

@@ -20,11 +20,12 @@ from cdw.ui.workspace_toolbar import AttachedToolbar
 class CommandFields:
     """The same single direct command and working directory on both editors."""
 
-    def __init__(self, form, theme):
-        self.command_edit = CdwLineEdit(theme=theme)
+    def __init__(self, form, theme, *, editor=None):
+        self.command_edit = editor if editor is not None else CdwLineEdit(theme=theme)
         self.command_edit.setObjectName("command_line")
         self.command_edit.setPlaceholderText(tr("collection.preset.command_placeholder"))
-        self.command_edit.setAccessibleDescription(tr("collection.preset.command_help"))
+        if editor is None:
+            self.command_edit.setAccessibleDescription(tr("collection.preset.command_help"))
         self.cwd_edit = CdwLineEdit(str(Path.cwd()), theme=theme)
         self.cwd_edit.setObjectName("command_directory")
         self.cwd_edit.setPlaceholderText(tr("collection.editor.cwd_placeholder"))

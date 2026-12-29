@@ -147,8 +147,11 @@ class DuckDBStore:
         return self._files.collect(target, selection.sql, selection.parameters, protected, revision)
 
     def upload_grid(self, grid, target, indices, protected, revision):
-        with self._snapshots.staged_grid(grid, indices) as sql:
-            return self._files.collect(target, sql, (), protected, revision)
+        identifier = self.stage_grid(grid, indices)
+        try:
+            return self.upload_result(identifier, target, None, protected, revision)
+        finally:
+            self.release_result(identifier)
 
     def attach_database(self, path, protected):
         return self._session.attach_database(path, protected)
@@ -177,6 +180,9 @@ class DuckDBStore:
 
     def execute_change(self, target, sql, sources):
         return execute_change(self._session, target, sql, sources)
+
+    def stage_grid(self, grid, indices=None):
+        return self._snapshots.stage_grid(grid, indices)
 
     def save_grid(self, snapshot, grid):
         return self._snapshots.save_grid(snapshot, grid)
