@@ -39,6 +39,8 @@
   "args.default": "기본값",
   "args.required": "필수",
   "args.options": "선택 항목",
+  "args.omit": "전달 안 함",
+  "args.choose": "선택하세요",
   "args.value": "전달값",
   "args.checked": "선택할 때",
   "args.unchecked": "해제할 때",

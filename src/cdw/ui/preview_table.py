@@ -32,7 +32,7 @@ class ListOptionsDialog(ResultActionDialog):
         row.addWidget(self.trim)
         row.addWidget(self.drop_empty)
         row.addStretch()
-        self.form.addRow(options)
+        self.form.addRow(None, options)
         self.finish(tr("plan.apply"), self._submit)
         self.adjustSize()
         self.separator.setFocus()

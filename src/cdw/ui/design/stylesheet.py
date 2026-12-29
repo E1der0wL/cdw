@@ -15,6 +15,7 @@ QFrame[cdwSurface="card"] {{ background: {secondary_surface}; border: {border_wi
 QWidget[cdwSurface="section"] {{ background: transparent; border: none; }}
 QLabel {{ background: transparent; border: none; }}
 QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled_text}; }}
+QCheckBox[cdwManaged="true"] {{ padding: 0 {field_text_inset}px; }}
 QCheckBox[cdwManaged="true"]::indicator, QAbstractItemView[cdwChecks="true"]::indicator {{
     width: {check_size}px; height: {check_size}px; background: transparent; border: none; }}
 QPushButton {{ border: {border_width}px solid {border}; border-radius: {radius}px;
@@ -34,6 +35,7 @@ QLineEdit:focus, QTextEdit[cdwCommand="true"]:focus, QComboBox:focus, QSpinBox:f
 /* Use a drop-down list for both editable and selection-only controls. */
 QComboBox {{ combobox-popup: 0; padding-right: {field_button_width}px; }}
 QComboBox:editable {{ padding-right: 0; }}
+QComboBox[cdwChoiceHint="true"]:enabled {{ color: {muted}; }}
 QComboBox:enabled:hover, QComboBox:enabled:on {{ border-color: {accent}; }}
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
 QPlainTextEdit:disabled, QTextEdit:disabled {{
@@ -122,6 +124,8 @@ def build_stylesheet(style: ResolvedStyle) -> str:
     # "border" is a semantic color; geometry has its own explicit name.
     tokens["border"] = style.colors["border"]
     tokens["border_width"] = style.metric("border")
+    # QLineEdit adds a fixed two-pixel text margin inside its stylesheet padding.
+    tokens["field_text_inset"] = style.metric("padding_x") + 2
     sections = [BASE_QSS.format(**tokens)]
     for role in TextRole:
         color = style.colors[style.spec.fonts[role].color]

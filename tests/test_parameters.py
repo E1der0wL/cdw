@@ -168,6 +168,70 @@ def test_literal_and_token_in_same_argument_across_process_and_metadata(window):
         replace(preset, tokens=(ArgumentToken(2, 0, token.parameter.id, "-u"),))
 
 
+@pytest.mark.parametrize("task", [False, True])
+def test_choice_omission_is_not_a_literal_argument(application, window, task):
+    base = template(window.service)
+    user, queue, flag = base.parameters
+    user = replace(user, kind="choice", options=(("모두", "all"),))
+    queue = replace(queue, kind="choice", default="normal",
+                    options=(("일반", "normal"), ("전달 안 함", "literal")))
+    preset = window.service.save_preset(replace(base, parameters=(user, queue, flag)))
+    dialog = (SourcePicker(window.service.tasks, None, window) if task
+              else ParameterDialog(preset, window, table="jobs"))
+    dialog.show()
+    application.processEvents()
+    try:
+        inputs = dialog.inputs
+        required, optional = inputs.fields["user"], inputs.fields["queue"]
+        assert required.currentIndex() == -1 and required.placeholderText() == "선택하세요"
+        assert required.count() == 1 and required.findData("") == -1
+        with pytest.raises(CdwError):
+            inputs.bind()
+        required.setCurrentIndex(0)
+        assert inputs.bind()[2].arguments[2:] == ("all", "-q", "normal")
+        assert optional.itemText(0) == "전달 안 함" and not optional.itemIcon(0).isNull()
+        optional.setCurrentIndex(0)
+        values, _, bound = inputs.bind()
+        assert values[queue.id] == "" and bound.arguments[2:] == ("all",)
+        assert "전달 안 함" not in inputs.preview.toPlainText()
+        assert optional.property("cdwChoiceHint")
+        optional.setCurrentIndex(optional.findData("literal"))
+        assert not optional.property("cdwChoiceHint") and optional.itemIcon(optional.currentIndex()).isNull()
+        assert inputs.bind()[2].arguments[2:] == ("all", "-q", "literal")
+    finally:
+        dialog.reject()
+
+
+def assert_checkbox_alignment(box, edit):
+    option = QStyleOptionButton()
+    box.initStyleOption(option)
+    mark = box.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, box)
+    # The center of an empty line edit's cursor rectangle is the placeholder origin.
+    cursor = edit.cursorRect()
+    text_x = edit.mapToGlobal(cursor.topLeft()).x() + cursor.width() // 2
+    assert box.mapToGlobal(mark.topLeft()).x() == text_x
+    return mark
+
+
+def test_parameter_editor_checks_align_with_field_text(application, window):
+    dialog = ParameterEdit(None, window)
+    dialog.show()
+    try:
+        for kind, box, title in (("text", dialog.required, "필수"), ("checkbox", dialog.initial, "기본값")):
+            dialog.kind.setCurrentIndex(dialog.kind.findData(kind))
+            application.processEvents()
+            label = dialog.form.labelForField(box)
+            assert label.isVisible() and label.text() == box.accessibleName() == title
+            assert label.geometry().right() < box.x() and not box.text()
+            assert box.isVisible() and box.height() == label.height()
+            mark = assert_checkbox_alignment(box, dialog.name)
+            checked = box.isChecked()
+            QTest.mouseClick(box, Qt.LeftButton, pos=mark.center())
+            assert box.isChecked() != checked
+    finally:
+        dialog.reject()
+
+
 def test_argument_checkbox_centers_on_label_at_each_scale(application, window):
     dialog = ParameterDialog(template(window.service), window, table="jobs")
     dialog.show()
@@ -178,9 +242,7 @@ def test_argument_checkbox_centers_on_label_at_each_scale(application, window):
             window.theme.set_preferences(AppearanceSettings(ui_scale=scale, font_size=size))
             application.processEvents()
             dialog.inputs.scroll.ensureWidgetVisible(box)
-            option = QStyleOptionButton()
-            box.initStyleOption(option)
-            mark = box.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, box)
+            mark = assert_checkbox_alignment(box, dialog.inputs.fields["queue"])
             assert mark.width() == mark.height() == round(16 * scale)
             assert box.height() == label.height() >= window.theme.current.metric("control_height")
             # Odd row heights allow half a pixel of rounding.

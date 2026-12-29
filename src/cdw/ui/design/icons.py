@@ -26,6 +26,7 @@ class IconName(StrEnum):
     TABLE = "table-cells"
     PLAY = "play"
     STOP = "stop"
+    OMIT = "omit"
     ADD = "plus"
     EDIT = "pencil-square"
     DELETE = "trash"
@@ -64,6 +65,7 @@ class IconVariant(StrEnum):
 
 # Original CDW paths use the same 24-unit grid as the bundled icons.
 WORKSPACE_PATHS = {
+    IconName.OMIT: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M5.65 5.65l12.7 12.7",
     IconName.MERGE: "M3 4h3c4 0 4 8 8 8h7M3 20h3c4 0 4-8 8-8M17 8l4 4-4 4",
     IconName.JOIN: ("M15.5 12a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0"
                     "M21.5 12a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0"),

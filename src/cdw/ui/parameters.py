@@ -2,11 +2,13 @@
 from dataclasses import replace
 
 from qtpy.QtCore import QPoint, Qt, QTimer
-from qtpy.QtWidgets import QLayout
+from qtpy.QtGui import QColor
+from qtpy.QtWidgets import QLayout, QStyledItemDelegate
 
 from cdw.domain.contracts import CdwError
 from cdw.domain.parameters import Parameter, render_arguments
 from cdw.i18n import tr
+from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.plan_step import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
@@ -42,10 +44,10 @@ class ParameterEdit(ResultActionDialog):
         for key, title in LABELS.items():
             self.kind.addItem(title, key)
         self.kind.setCurrentIndex(self.kind.findData(parameter.kind))
-        self.required = CdwCheckBox(tr("args.required"), theme=self.theme)
+        self.required = CdwCheckBox(theme=self.theme)
         self.required.setChecked(parameter.required)
         self.default = CdwPathEdit(parameter.default, kind=None, caption=tr("args.default"), theme=self.theme)
-        self.initial = CdwCheckBox(tr("args.default"), theme=self.theme)
+        self.initial = CdwCheckBox(theme=self.theme)
         self.initial.setChecked(parameter.default == "true")
         self.options = FieldRows(self.theme, [tr("args.label"), tr("args.value")], parameter.options)
         self.checked = CdwLineEdit(parameter.checked, theme=self.theme)
@@ -54,8 +56,9 @@ class ParameterEdit(ResultActionDialog):
                             (tr("args.options"), self.options), (tr("args.checked"), self.checked),
                             (tr("args.unchecked"), self.unchecked), (tr("args.default"), self.default)):
             self.form.addRow(key, widget)
-        self.form.addRow(self.initial)
-        self.form.addRow(self.required)
+        for title, box in ((tr("args.default"), self.initial), (tr("args.required"), self.required)):
+            box.setAccessibleName(title)
+            self.form.addRow(title, box)
         self.kind.currentIndexChanged.connect(self._toggle)
         self._toggle()
         self.finish(tr("plan.apply"), self._submit)
@@ -146,6 +149,52 @@ class _CommandPreview(CdwPlainTextEdit):
             self.setViewportMargins(0, 0, 0, trim)
 
 
+class _ChoiceRows(QStyledItemDelegate):
+    """Separate the omit action without adding an extra keyboard stop."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if index.data(Qt.UserRole) == "":
+            painter.save()
+            painter.setPen(QColor(self.parent().theme.current.colors["border"]))
+            painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
+            painter.restore()
+
+
+class _ChoiceInput(CdwComboBox):
+    def __init__(self, parameter, value, *, theme):
+        super().__init__(theme=theme)
+        if parameter.required:
+            self.setPlaceholderText(tr("args.choose"))
+        else:
+            self.setItemDelegate(_ChoiceRows(self))
+            self.addItem(tr("args.omit"), "")
+            self._style_omit(theme.current)
+        for title, arg in parameter.options:
+            self.addItem(title, arg)
+        self.setCurrentIndex(self.findData(value))
+        self.setProperty("cdwChoiceHint", not self.currentData())
+        self.currentIndexChanged.connect(self._update_hint)
+
+    def _update_hint(self):
+        hint = not self.currentData()
+        if hint != self.property("cdwChoiceHint"):
+            self.setProperty("cdwChoiceHint", hint)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
+
+    def _style_omit(self, style):
+        color = style.colors["muted"]
+        self.setItemIcon(0, self.theme.icons.icon(IconName.OMIT, color))
+        self.setItemData(0, QColor(color), Qt.ForegroundRole)
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        if self.itemData(0) == "":
+            self._style_omit(style)
+
+
 class ParameterFields(CdwWidget):
     def __init__(self, preset, values, *, extra_arguments=(), theme):
         super().__init__(theme=theme)
@@ -185,11 +234,7 @@ class ParameterFields(CdwWidget):
         for p in preset.parameters:
             value = values.get(p.id, p.default)
             if p.kind == "choice":
-                widget = CdwComboBox(theme=theme)
-                widget.addItem("", "")
-                for title, arg in p.options:
-                    widget.addItem(title, arg)
-                widget.setCurrentIndex(max(0, widget.findData(value)))
+                widget = _ChoiceInput(p, value, theme=theme)
             elif p.kind == "checkbox":
                 widget = CdwCheckBox(theme=theme)
                 widget.setChecked(value == "true")
@@ -210,7 +255,7 @@ class ParameterFields(CdwWidget):
             if isinstance(widget, CdwCheckBox):
                 data[key] = "true" if widget.isChecked() else "false"
             elif isinstance(widget, CdwComboBox):
-                data[key] = widget.currentData()
+                data[key] = widget.currentData() or ""
             else:
                 data[key] = widget.text()
         return data
