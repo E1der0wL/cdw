@@ -265,7 +265,8 @@ def test_mapping_delete_fills_cell_after_resize_scale_and_removal(application, w
 
 @pytest.mark.parametrize("kind", ["join", "group", "filter", "sort", "pivot"])
 def test_repeated_form_actions_follow_the_last_row(window, kind):
-    schemas = {"jobs": ("id", "name", "cpu"), "users": ("id", "user")}
+    schemas = {"jobs": {"id": "INTEGER", "name": "VARCHAR", "cpu": "INTEGER"},
+               "users": {"id": "INTEGER", "user": "VARCHAR"}}
     dialog = StepDialog(kind, schemas, {"name": "result", "input": "jobs"}, window)
     dialog.show()
     try:

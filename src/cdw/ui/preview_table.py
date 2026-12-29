@@ -1,16 +1,55 @@
 """Present a command preview and emit column choices without running commands."""
 
 from qtpy.QtCore import QPoint, Qt, Signal
-from qtpy.QtWidgets import QTableWidgetItem
+from qtpy.QtWidgets import QCheckBox, QTableWidgetItem
 
+from cdw.domain.parsing import ListSpec
 from cdw.i18n import tr
 from cdw.ui.models import ResultTableModel
-from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS
-from cdw.ui.widgets import CdwMenu, CdwTableWidget
+from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS, TAB_LITERAL
+from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.design.spec import LayoutRole
+from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwMenu, CdwTableWidget, CdwWidget
+
+
+class ListOptionsDialog(ResultActionDialog):
+    def __init__(self, parent, spec):
+        super().__init__(tr("list.title"), parent, theme=parent.theme)
+        self.spec = spec
+        self.separator = CdwLineEdit(TAB_LITERAL if spec.separator == "\t" else spec.separator, theme=self.theme)
+        self.form.addRow(tr("list.separator"), self.separator)
+        self.element = CdwComboBox(theme=self.theme)
+        for key, label in COLUMN_TYPE_LABELS.items():
+            self.element.addItem(label, key)
+        self.element.setCurrentIndex(self.element.findData(spec.element_type))
+        self.form.addRow(tr("list.element_type"), self.element)
+        options = CdwWidget(theme=self.theme)
+        row = CdwHBoxLayout(options, role=LayoutRole.ROW, theme=self.theme)
+        self.trim = QCheckBox(tr("list.trim"))
+        self.trim.setChecked(spec.trim)
+        self.drop_empty = QCheckBox(tr("list.drop_empty"))
+        self.drop_empty.setChecked(spec.drop_empty)
+        row.addWidget(self.trim)
+        row.addWidget(self.drop_empty)
+        row.addStretch()
+        self.form.addRow(options)
+        self.finish(tr("plan.apply"), self._submit)
+        self.adjustSize()
+        self.separator.setFocus()
+
+    def _submit(self):
+        separator = self.separator.text()
+        try:
+            self.spec = ListSpec("\t" if separator == TAB_LITERAL else separator, self.element.currentData(),
+                                 self.trim.isChecked(), self.drop_empty.isChecked())
+        except ValueError as exc:
+            self.feedback.setText(str(exc))
+            return
+        self.accept()
 
 
 class PreviewTable(CdwTableWidget):
-    column_type_selected = Signal(str, str)
+    column_type_selected = Signal(str, object)
     TYPE_LABELS = COLUMN_TYPE_LABELS
     PREVIEW_TYPES = {"String": "string", "Int64": "integer", "Float64": "float",
                      "Date": "date", "Datetime": "datetime", "Time": "time"}
@@ -54,20 +93,24 @@ class PreviewTable(CdwTableWidget):
                 self._set_heading(result, index, name, units.get(name))
         for row, values in enumerate(result.rows):
             for column, value in enumerate(values):
-                text = ResultTableModel.NULL_TEXT if value is None else str(value)
+                text = ResultTableModel.display_text(value)
                 self.setItem(row, column, QTableWidgetItem(text))
 
     def _set_heading(self, result, index, name, info):
         item = self.horizontalHeaderItem(index)
         dtype = result.types[index].split("(")[0]
         label = self.TYPE_LABELS.get(self.PREVIEW_TYPES.get(dtype), dtype)
+        choice = self._column_types.get(name)
+        if dtype == "List" and isinstance(choice, ListSpec):
+            label = COLUMN_TYPE_LABELS[choice.element_type] + "[]"
         if info and info.converted and info.unit:
             label = info.unit
         item.setText(tr("units.type_header").format(column=name, type=label))
         details = []
-        if name in self._column_types:
-            choice = self._column_types[name]
-            details.append(tr("units.manual").format(type=self.TYPE_LABELS.get(choice, choice.removeprefix("unit:"))))
+        if choice is not None:
+            display = (tr("list.title") if isinstance(choice, ListSpec)
+                       else self.TYPE_LABELS.get(choice, choice.removeprefix("unit:")))
+            details.append(tr("units.manual").format(type=display))
         if info and info.unit:
             details.append(tr("units.details").format(category=info.category, unit=info.unit))
             if info.eligible:
@@ -88,11 +131,12 @@ class PreviewTable(CdwTableWidget):
             action = parent.addAction(label)
             action.setData(key)
             action.setCheckable(True)
-            action.setChecked(key == current)
+            action.setChecked(key == current or (key == "list" and isinstance(current, ListSpec)))
 
         option(menu, "auto", tr("units.auto"))
         for key, label in self.TYPE_LABELS.items():
             option(menu, key, label)
+        option(menu, "list", tr("list.title"))
         categories = CdwMenu(tr("units.category"), menu, theme=self.theme)
         menu.addMenu(categories)
         for category, unit in result.categories:
@@ -102,6 +146,15 @@ class PreviewTable(CdwTableWidget):
             menu.addAction(tr("units.reset")).setData("reset")
         header = self.horizontalHeader()
         action = menu.exec(header.mapToGlobal(QPoint(header.sectionViewportPosition(index), header.height())))
+        key = action.data() if action else None
         menu.deleteLater()
-        if action and action.data() != current:
-            self.column_type_selected.emit(name, action.data())
+        if key == "list":
+            dialog = ListOptionsDialog(self, current if isinstance(current, ListSpec) else ListSpec())
+            try:
+                if not dialog.exec():
+                    return
+                key = dialog.spec
+            finally:
+                dialog.deleteLater()
+        if key is not None and key != current:
+            self.column_type_selected.emit(name, key)

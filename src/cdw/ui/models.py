@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from qtpy.QtCore import QAbstractTableModel, QModelIndex, Qt
 from qtpy.QtGui import QColor
 
@@ -36,6 +38,14 @@ class ResultTableModel(QAbstractTableModel):
     def columnCount(self, parent=QModelIndex()) -> int:
         return 0 if parent.isValid() or self.result is None else len(self.result.columns)
 
+    @staticmethod
+    def display_text(value):
+        if value is None:
+            return ResultTableModel.NULL_TEXT
+        if isinstance(value, list):
+            return json.dumps(value, ensure_ascii=False, default=str)
+        return str(value)
+
     def cell(self, row, column):
         return self.result.cell(row, column)
 
@@ -46,7 +56,7 @@ class ResultTableModel(QAbstractTableModel):
         if role == ResultTableModel.RAW_VALUE_ROLE:
             return value
         if role == Qt.DisplayRole:
-            text = ResultTableModel.NULL_TEXT if value is None else str(value)
+            text = self.display_text(value)
             return text if len(text) <= ResultTableModel.MAX_CELL_CHARACTERS else text[:ResultTableModel.MAX_CELL_CHARACTERS] + ResultTableModel.ELLIPSIS
         if role == Qt.ForegroundRole and value is None:
             return QColor(self.theme.current.colors["muted"])

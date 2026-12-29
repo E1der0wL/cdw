@@ -384,7 +384,7 @@ class CdwResultTableView(CdwTableView):
             value = self.model().cell(i, column)
             if isinstance(value, bytes):
                 value = value[:self.SAMPLE_CHARACTERS]
-            text = ResultTableModel.NULL_TEXT if value is None else str(value)
+            text = ResultTableModel.display_text(value)
             width = max(width, metrics.horizontalAdvance(text[:self.SAMPLE_CHARACTERS]))
         return width + 2 * self.theme.current.metric("padding_x")
 

@@ -89,7 +89,7 @@ def test_merge_and_branching(tmp_path, sources, mode, expected):
     assert len(result.rows) == expected
     if mode != "append":
         assert {r[0]: r[2] for r in result.rows} == ({1: 18, 2: 30, 3: 15} if mode == "update" else {1: 10, 2: 22, 3: 15})
-    assert schemas["joined"] == ("id", "status", "cpu", "username")
+    assert schemas["joined"] == {"id": "INTEGER", "status": "VARCHAR", "cpu": "INTEGER", "username": "VARCHAR"}
     assert sorted(service.preview_plan(sql_plan(sources, generated))[0].rows) == sorted(result.rows)
     if mode != "append":
         merge = dict(merge, keys=["id", "cpu"], match="any")
@@ -965,7 +965,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         ed.source()
         wait_for(lambda: ed.worker is None)
         assert ed.preview is preview and ed.actions.isEnabled(), ed.status.text()
-        assert ed.preview.model().result.columns == ed.schemas[source.alias]
+        assert ed.preview.model().result.columns == tuple(ed.schemas[source.alias])
         assert sources[0].alias in ed.sql.toPlainText()
     assert ed.sources == list(sources[:2])
     for spec in (JOIN, PIVOT):
@@ -990,7 +990,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         assert spec["name"] not in [step["name"] for step in ed.steps]
         register_step(ed, spec["name"])
         assert ed.steps[-1]["name"] == spec["name"] and ed.steps[-1]["kind"] == "sql"
-        assert ed.schemas[spec["name"]] == ed.preview.model().result.columns
+        assert tuple(ed.schemas[spec["name"]]) == ed.preview.model().result.columns
     assert sorted(ed.preview.model().result.rows) == [("kim", 18, 10), ("lee", 22, None)]
     if output := os.getenv("CDW_CAPTURE_DIR"):
         dialog.resize(1100, 720)

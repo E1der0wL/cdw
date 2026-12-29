@@ -12,7 +12,12 @@ KINDS = {"merge": tr("plan.merge"), "join": tr("plan.join"), "group": tr("plan.g
          "select": tr("plan.select"), "rename": tr("plan.rename"), "cast": tr("plan.cast"),
          "dedup": tr("plan.dedup"), "replace": tr("plan.replace"), "fill": tr("plan.fill"),
          "calculate": tr("plan.calculate"), "limit": tr("plan.limit"), "tail": tr("plan.tail"),
-         "split": tr("plan.split"), "date": tr("plan.date"), "unpivot": tr("plan.unpivot")}
+         "list": tr("list.title"), "split": tr("plan.split"), "date": tr("plan.date"), "unpivot": tr("plan.unpivot")}
+LIST_OPERATIONS = {
+    "expand": tr("list.expand"), "length": tr("list.length"), "contains": tr("list.contains"),
+    "extract": tr("list.extract"), "join": tr("list.join"),
+}
+LIST_SUFFIX = {"length": "count", "extract": "item", "join": "text"}
 AGGREGATES = {"sum": tr("plan.sum"), "avg": tr("plan.avg"), "rows": tr("plan.row_count"),
               "count": tr("plan.count"), "distinct": tr("plan.distinct"), "min": tr("plan.min"),
               "max": tr("plan.max"), "median": tr("plan.median"), "stddev": tr("plan.stddev"),
@@ -90,7 +95,8 @@ class FieldRows(RowEditor):
 class StepDialog(ResultActionDialog):
     def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False, labels=None, register=False):
         super().__init__(KINDS[kind], parent, theme=parent.theme, scrollable=True)
-        self.resize(max(self.width(), parent.width() * 3 // 4), self.height())
+        if kind != "list":
+            self.resize(max(self.width(), parent.width() * 3 // 4), self.height())
         self.kind, self.schemas, self.initial = kind, schemas, initial
         self.fields = {}
         self.step = None
@@ -117,11 +123,19 @@ class StepDialog(ResultActionDialog):
         if register:
             self.sql_button = buttons.add_action(tr("plan.prepare"), buttons.ButtonRole.ActionRole, icon=IconName.ADD)
             self.sql_button.clicked.connect(self._prepare_sql)
+        if kind == "list":
+            self.base.currentIndexChanged.connect(self._list_availability)
+            self._list_availability()
         # Allow space for one additional condition on first open.
         style = self.theme.current
         height = self.sizeHint().height() + style.metric("control_height") + style.metric("gap_small")
         maximum = min(style.metric("dialog_height"), self.screen().availableGeometry().height())
-        self.resize(self.width(), min(maximum, max(self.height(), height)))
+        if kind == "list":
+            width = max(self.minimumSizeHint().width(), style.metric("dialog_width") * 2 // 3)
+            height = style.metric("result_dialog_height") + 3 * style.metric("control_height")
+            self.resize(width, min(maximum, height))
+        else:
+            self.resize(self.width(), min(maximum, max(self.height(), height)))
 
     def _field(self, key, label, options=None, *, multi=False, rows=False):
         saved = self.initial.get(key)
@@ -147,8 +161,9 @@ class StepDialog(ResultActionDialog):
             self.form.removeRow(self._fixed_rows)
         self.fields = {}
         kind, add = self.kind, self._field
-        cols = self.schemas.get(self.base.currentData(), ())
-        other = self.schemas.get(self.right.currentData(), ()) if self.right else ()
+        schema = self.schemas.get(self.base.currentData(), {})
+        cols = tuple(schema)
+        other = tuple(self.schemas.get(self.right.currentData(), ())) if self.right else ()
         if kind == "join":
             mode = add("mode", tr("plan.join"), JOINS)
             pairs = add("pairs", tr("plan.on"), [cols, other], rows=True)
@@ -207,6 +222,22 @@ class StepDialog(ResultActionDialog):
             add("columns", tr("plan.axes"), cols, multi=True)
             add("key", tr("plan.label")).setPlaceholderText("key")
             add("value", tr("plan.value")).setPlaceholderText("value")
+        elif kind == "list":
+            lists = tuple(name for name, dtype in schema.items() if dtype.endswith("[]"))
+            column = add("column", tr("plan.axes"), lists)
+            if not lists:
+                column.setPlaceholderText(tr("list.no_column"))
+                column.setEnabled(False)
+            operation = add("operation", tr("list.method"), LIST_OPERATIONS)
+            add("value", tr("plan.value"))
+            add("piece", tr("plan.piece")).setPlaceholderText("1")
+            separator = add("separator", tr("list.separator"))
+            if "separator" not in self.initial:
+                separator.setText(":")
+            add("label", tr("plan.output"))
+            operation.currentIndexChanged.connect(self._list_options)
+            column.currentIndexChanged.connect(self._list_options)
+            self._list_options()
         elif kind in ("split", "date"):
             add("column", tr("plan.axes"), cols)
             if kind == "split":
@@ -228,6 +259,23 @@ class StepDialog(ResultActionDialog):
             add("operand", tr("plan.axes"), cols)
             add("label", tr("plan.output"))
 
+    def _list_availability(self):
+        available = self.fields["column"].count() > 0
+        self.submit_button.setEnabled(available)
+        if self.register:
+            self.sql_button.setEnabled(available)
+        self.feedback.clear()
+
+    def _list_options(self):
+        operation = self.fields["operation"].currentData()
+        for key, target in (("piece", "extract"), ("separator", "join"), ("value", "contains")):
+            self.form.setRowVisible(self.fields[key], operation == target)
+        label = self.fields["label"]
+        self.form.setRowVisible(label, operation in LIST_SUFFIX)
+        if operation in LIST_SUFFIX:
+            column = self.fields["column"].currentText()
+            label.setPlaceholderText(f"{column}_{LIST_SUFFIX[operation]}")
+
     def _prepare_sql(self):
         self._submit()
         if self.step is not None:
@@ -242,13 +290,27 @@ class StepDialog(ResultActionDialog):
             for key, field in self.fields.items():
                 if self.form.isRowVisible(field):
                     step[key] = list(field.values()) if hasattr(field, "values") else field_value(field)
+            if self.kind == "list":
+                if "label" in step:
+                    step["label"] = step["label"].strip() or self.fields["label"].placeholderText()
+                    names = self.schemas[step["input"]]
+                    if step["label"].casefold() in {name.casefold() for name in names}:
+                        raise ValueError(tr("plan.duplicate"))
+                if step["operation"] == "extract":
+                    position = step["piece"].strip() or "1"
+                    if not position.isdecimal() or not 1 <= int(position) <= 2**63 - 1:
+                        raise ValueError(tr("list.position_error"))
+                    step["piece"] = int(position)
+                if step["operation"] == "join" and step["separator"] == r"\t":
+                    step["separator"] = "\t"
             if self.kind == "unpivot":
                 step["key"] = step["key"] or "key"
                 step["value"] = step["value"] or "value"
             if self.kind == "split":
                 step["piece"] = int(step["piece"] or 1)
             if not step["name"] or any(not value for key, value in step.items() if key not in
-                                      ("any", "value", "old", "columns", "groups")):
+                                      ("any", "value", "old", "columns", "groups")
+                                      and not (self.kind == "list" and key == "separator")):
                 raise ValueError(tr("plan.invalid"))
             if self.kind == "pivot" and set(step["groups"]).intersection(step["axes"]):
                 raise ValueError(tr("plan.axis_conflict"))

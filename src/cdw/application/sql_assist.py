@@ -5,13 +5,17 @@ from cdw.domain.sql_names import display_qualified, quote_identifier
 from cdw.infrastructure.sql_diagnostics import diagnose_sql
 
 
+FUNCTIONS = (
+    "CAST", "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE",
+    "UNNEST", "LIST_CONTAINS", "ARRAY_LENGTH", "LIST_EXTRACT", "ARRAY_TO_STRING",
+)
 KEYWORDS = (
     "SELECT", "FROM", "WHERE", "AS", "JOIN", "LEFT JOIN", "INNER JOIN", "RIGHT JOIN",
     "FULL JOIN", "ON", "USING", "GROUP BY", "HAVING", "ORDER BY", "ASC", "DESC",
     "DISTINCT", "LIMIT", "OFFSET", "WITH", "UNION ALL", "UNION", "BY NAME", "AND", "OR",
     "NOT", "NULL", "IS NULL", "IS NOT NULL", "IN", "BETWEEN", "LIKE", "ILIKE",
-    "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "COUNT", "SUM", "AVG", "MIN", "MAX",
-    "COALESCE", "OVER", "PARTITION BY", "UPDATE", "SET", "INSERT INTO", "DELETE FROM",
+    "CASE", "WHEN", "THEN", "ELSE", "END", *FUNCTIONS,
+    "OVER", "PARTITION BY", "UPDATE", "SET", "INSERT INTO", "DELETE FROM",
 )
 RESERVED = {word for clause in KEYWORDS for word in clause.split()} | {
     "TABLE", "PRIMARY", "KEY", "DEFAULT", "CHECK", "COLUMN", "CREATE", "DROP", "VALUES",

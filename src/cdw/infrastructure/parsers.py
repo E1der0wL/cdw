@@ -42,7 +42,7 @@ class OutputParser:
         try:
             rules = UnitRules.from_json(path.read_text(encoding="utf-8-sig"))
             for kind in policy.column_types.values():
-                if kind.startswith("unit:") and kind[5:] not in rules.typical:
+                if isinstance(kind, str) and kind.startswith("unit:") and kind[5:] not in rules.typical:
                     raise ValueError(tr("units.unknown_category").format(category=kind[5:]))
             return rules
         except (OSError, ValueError, RecursionError) as error:

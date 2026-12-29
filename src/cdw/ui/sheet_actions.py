@@ -6,7 +6,7 @@ from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import QApplication
 
 from cdw.domain.contracts import CdwError
-from cdw.domain.schema import COLUMN_TYPES
+from cdw.domain.schema import SCALAR_TYPES
 from cdw.domain.sheets import Grid, column_label, copy_cells, invalid, parse_clipboard
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
@@ -346,7 +346,7 @@ class SheetActions(QObject):
             fields.append(("expression", "", None))
         if command != "rename":
             default = f.dtype if command == "type" else ("DOUBLE" if command == "calc" else "VARCHAR")
-            fields.append(("dtype", default, tuple(dict.fromkeys((*COLUMN_TYPES, default)))))
+            fields.append(("dtype", default, tuple(dict.fromkeys((*SCALAR_TYPES, default)))))
         result = self.ask(command, fields)
         if not result:
             return

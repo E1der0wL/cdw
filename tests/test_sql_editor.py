@@ -154,4 +154,4 @@ def test_merge_same_named_tables_and_block_writes(application, window, monkeypat
         window.service.workspace_columns(None, f"DELETE FROM {target}")
     page.sql_editor.setPlainText("SELECT 'DELETE FROM x;' AS text")
     assert page.sql_panel.actions.isEnabled() and page.result_tabs.count() == 1
-    assert window.service.workspace_columns(None, "SELECT error('must not run') AS x") == ("x",)
+    assert window.service.workspace_columns(None, "SELECT error('must not run')::VARCHAR AS x") == {"x": "VARCHAR"}

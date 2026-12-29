@@ -233,6 +233,28 @@ def _render_query(steps, name, relation):
     return prefix + f"SELECT * FROM {col(name)}"
 
 
+def _list_sql(source, step):
+    key = col(step["column"])
+    operation = step["operation"]
+    if operation == "expand":
+        return f"SELECT * REPLACE (unnest({key}) AS {key}) FROM {source}"
+    if operation == "contains":
+        return f"SELECT * FROM {source} WHERE list_contains({key}, {literal(step['value'])})"
+    if operation == "length":
+        expression = f"array_length({key})"
+    elif operation == "extract":
+        index = step["piece"]
+        if type(index) is not int or not 1 <= index <= 2**63 - 1:
+            raise ValueError(tr("list.position_error"))
+        expression = f"CASE WHEN array_length({key}) >= {index} THEN list_extract({key}, {index}) END"
+    elif operation == "join":
+        expression = (f"CASE WHEN array_length({key}) = 0 THEN '' "
+                      f"ELSE array_to_string({key}, {literal(step['separator'])}) END")
+    else:
+        raise ValueError(tr("plan.invalid"))
+    return f"SELECT *, {expression} AS {col(step['label'])} FROM {source}"
+
+
 def step_sql(step, relation=col):
     kind = step["kind"]
     if kind == "sql":
@@ -272,6 +294,8 @@ def step_sql(step, relation=col):
     if kind == "unpivot":
         return (f"UNPIVOT {source} ON {fields(step['columns'])} INTO "
                 f"NAME {col(step['key'])} VALUE {col(step['value'])}")
+    if kind == "list":
+        return _list_sql(source, step)
     if kind == "split":
         return (f"SELECT *, split_part(CAST({col(step['column'])} AS VARCHAR), "
                 f"{literal(step['separator'])}, {int(step['piece'])}) AS {col(step['label'])} FROM {source}")

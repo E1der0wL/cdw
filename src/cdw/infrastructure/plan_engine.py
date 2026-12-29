@@ -9,7 +9,7 @@ import duckdb
 from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, KeyPolicy
 from cdw.i18n import tr
 from cdw.infrastructure.database_files import DatabaseFiles
-from cdw.infrastructure.duckdb_queries import fetch_result, preview_source
+from cdw.infrastructure.duckdb_queries import fetch_result, preview_source, relation_schema
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.parsers import OutputParser
@@ -126,7 +126,8 @@ class PlanEngine:
             else:
                 storage = "TABLE" if step["kind"] == "pivot" or dynamic_pivot else "VIEW"
                 db.execute(f"CREATE TEMP {storage} {name} AS {sql}\n")
-            schemas[last] = tuple(c[0] for c in db.execute(f"SELECT * FROM {name} LIMIT 0").description)
+            if schemas is not None:
+                schemas[last] = relation_schema(db.sql(f"SELECT * FROM {name}"))
             statements.append(f"{name} AS (\n  {sql}\n)")
         query = f"SELECT * FROM {col(last)}"
         prefix = "WITH " + ",\n".join(statements) + "\n" if statements else ""
@@ -136,11 +137,12 @@ class PlanEngine:
                  schema_only=False):
         started = time.monotonic()
         with computing(cancel, database) as db:
-            schemas = {}
+            schemas = {} if preview else None
             warnings = []
             for alias, table in inputs.items():
                 db.register(alias, table)
-                schemas[alias] = tuple(table.column_names)
+                if preview:
+                    schemas[alias] = relation_schema(db.sql(f"SELECT * FROM {col(alias)}"))
             query, generated = self._steps(db, plan, schemas, cancel, source_index,
                                            warnings if preview and not schema_only else None)
             check(cancel)

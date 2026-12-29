@@ -321,7 +321,7 @@ class PlanEditor(CdwWidget):
         stop = self._editing.index if self._editing else None
         names = [s.alias for s in self.sources]
         names.extend(s["name"] for s in self.steps[:stop] if s.get("enabled", True))
-        self.sql.set_catalog({(name,): self.schemas.get(name, ()) for name in names})
+        self.sql.set_catalog({(name,): tuple(self.schemas.get(name, ())) for name in names})
 
     def _refresh(self):
         self._update_catalog()

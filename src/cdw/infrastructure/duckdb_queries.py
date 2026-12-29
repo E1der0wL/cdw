@@ -52,6 +52,11 @@ def fetch_result(cursor, started, cancel, limit=None, *, paged=False) -> QueryRe
     return _result(tuple(item[0] for item in description), types, rows, started, truncated)
 
 
+def relation_schema(relation):
+    """Bind helper columns and their types without fetching result rows."""
+    return dict(zip(relation.columns, map(str, relation.types), strict=True))
+
+
 def preview_source(db, query, table, started, cancel):
     # A raw source is already an immutable Arrow table in the preview cache.
     # Bind just its metadata instead of scanning and copying the data again.
@@ -325,7 +330,7 @@ class QueryExecutor:
     def workspace_columns(self, target, sql, sources, cancel=None):
         with self._query(target, sql, cancel, sources) as (connection, _):
             # Bind the relation without fetching rows or creating a result snapshot.
-            return tuple(connection.sql(sql).columns)
+            return relation_schema(connection.sql(sql))
 
     def query_workspace(self, target: StorageTarget | None, sql: str, presets: list[WorkspaceSource | Preset],
                         cancel: threading.Event | None = None) -> QuerySnapshot:

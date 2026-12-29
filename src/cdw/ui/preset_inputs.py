@@ -7,7 +7,7 @@ import shlex
 from cdw.config import DEFAULT_CSV_DELIMITER
 from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget
 from cdw.domain.parameters import ArgumentToken, Parameter
-from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
+from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ListSpec, ParseSpec
 from cdw.domain.value_mappings import ValueMapping
 from cdw.i18n import tr
 
@@ -114,7 +114,7 @@ class RuleSettings:
     path: str | None = None
     min_match_ratio: float | None = .9
     null_on_mismatch: bool = False
-    column_types: dict[str, str] = field(default_factory=dict)
+    column_types: dict[str, str | ListSpec] = field(default_factory=dict)
     value_mappings: tuple[ValueMapping, ...] = ()
 
     @classmethod
@@ -128,10 +128,10 @@ class RuleSettings:
         self.null_on_mismatch = null_on_mismatch
         self.column_types = {
             name: kind for name, kind in self.column_types.items()
-            if not kind.startswith("unit:") or kind.removeprefix("unit:") in categories
+            if isinstance(kind, ListSpec) or not kind.startswith("unit:") or kind.removeprefix("unit:") in categories
         }
 
-    def set_column_type(self, name: str, kind: str) -> None:
+    def set_column_type(self, name: str, kind: str | ListSpec) -> None:
         if kind == "reset":
             self.column_types.clear()
         elif kind == "auto":

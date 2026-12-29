@@ -1,7 +1,7 @@
 """Output-shape policy independent of Polars and any particular command."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -47,6 +47,21 @@ class ColumnUnit:
 
 
 @dataclass(frozen=True)
+class ListSpec:
+    separator: str = ":"
+    element_type: str = "string"
+    trim: bool = True
+    drop_empty: bool = True
+
+    def __post_init__(self):
+        if not isinstance(self.separator, str) or not self.separator or "\0" in self.separator:
+            raise ValueError(tr("list.separator_error"))
+        if (not isinstance(self.element_type, str) or self.element_type not in VALUE_TYPES
+                or type(self.trim) is not bool or type(self.drop_empty) is not bool):
+            raise ValueError(tr("units.invalid_override"))
+
+
+@dataclass(frozen=True)
 class ParseSpec:
     GENERATED_COLUMN: ClassVar[str] = "column_{index}"
     COLUMN_TYPES: ClassVar = VALUE_TYPES
@@ -60,7 +75,7 @@ class ParseSpec:
     null_on_mismatch: bool = False
     default_rules: bool = False
     min_match_ratio: float | None = None
-    column_types: Mapping[str, str] = field(default_factory=dict)
+    column_types: Mapping[str, str | ListSpec] = field(default_factory=dict)
     value_mappings: tuple[ValueMapping, ...] = ()
 
     def __post_init__(self):
@@ -77,11 +92,20 @@ class ParseSpec:
             raise ValueError(tr("units.ratio_error"))
         if not isinstance(self.column_types, Mapping):
             raise ValueError(tr("units.invalid_override"))
+        overrides = {}
         for name, kind in self.column_types.items():
-            if (not isinstance(name, str) or not name.strip() or not isinstance(kind, str)
-                    or (kind not in self.COLUMN_TYPES and not (kind.startswith("unit:") and kind[5:]))):
+            if isinstance(kind, dict) and kind.get("type") == "list":
+                try:
+                    kind = ListSpec(**{k: v for k, v in kind.items() if k != "type"})
+                except TypeError as exc:
+                    raise ValueError(tr("units.invalid_override")) from exc
+            if not isinstance(name, str) or not name.strip():
                 raise ValueError(tr("units.invalid_override"))
-        object.__setattr__(self, "column_types", MappingProxyType(dict(self.column_types)))
+            if not isinstance(kind, ListSpec) and (not isinstance(kind, str) or
+                    (kind not in self.COLUMN_TYPES and not (kind.startswith("unit:") and kind[5:]))):
+                raise ValueError(tr("units.invalid_override"))
+            overrides[name] = kind
+        object.__setattr__(self, "column_types", MappingProxyType(overrides))
         object.__setattr__(self, "value_mappings", normalize_mappings(self.value_mappings))
         if self.unit_rules_path is None and (self.column_types or self.value_mappings or self.min_match_ratio is not None):
             object.__setattr__(self, "default_rules", True)
@@ -120,7 +144,8 @@ class ParseSpec:
                 "delimiter_mode": self.delimiter_mode.value,
                 "unit_rules_path": self.unit_rules_path, "null_on_mismatch": self.null_on_mismatch,
                 "default_rules": self.default_rules, "min_match_ratio": self.min_match_ratio,
-                "column_types": dict(self.column_types),
+                "column_types": {name: {"type": "list", **asdict(kind)} if isinstance(kind, ListSpec) else kind
+                                 for name, kind in self.column_types.items()},
                 "value_mappings": [rule.to_dict() for rule in self.value_mappings]}
 
     @classmethod

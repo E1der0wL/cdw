@@ -236,7 +236,7 @@ class SqlPage(BasePage):
         if self.sql_editor.toPlainText() != sql:
             return
         tables = self.schema_tree.tables
-        schemas = {t.name: tuple(name for name, _ in t.columns) for t in tables}
+        schemas = {t.name: dict(t.columns) for t in tables}
         counts = Counter(t.display_name for t in tables)
         labels = {}
         used = set()

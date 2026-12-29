@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 
 # Avoid Arrow conversions that would change DuckDB values (UUID, HUGEINT,
-# TIMESTAMP_NS, nested types, etc.). Those keep the native row adapter.
+# TIMESTAMP_NS, complex nested types, etc.). Those keep the native row adapter.
 _SCALARS = frozenset({
     "BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "UTINYINT", "USMALLINT",
     "UINTEGER", "UBIGINT", "FLOAT", "DOUBLE", "VARCHAR", "BLOB", "DATE", "TIMESTAMP",
@@ -11,7 +11,8 @@ _SCALARS = frozenset({
 
 
 def supports_pages(types):
-    return all(t in _SCALARS or (t.startswith("DECIMAL(") and t.endswith(")")) for t in types)
+    return all(t in _SCALARS or (t.endswith("[]") and t[:-2] in _SCALARS)
+               or (t.startswith("DECIMAL(") and t.endswith(")")) for t in types)
 
 
 def _values(array):

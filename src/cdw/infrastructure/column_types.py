@@ -4,7 +4,7 @@ from datetime import date, datetime, time
 
 import polars as pl
 
-from cdw.domain.parsing import ColumnUnit, ParseSpec
+from cdw.domain.parsing import ColumnUnit, ListSpec, ParseSpec
 from cdw.domain.temporal import MAX_TEMPORAL_LENGTH, TEMPORAL, parse_temporal
 from cdw.domain.unit_rules import UnitRules
 from cdw.domain.value_mappings import index_mappings
@@ -96,8 +96,48 @@ def _map_cells(column, rules, mappings):
     return column, text, nulls, zeros, mapped, target_type
 
 
+def _list_column(column, spec, rules, policy, mappings):
+    # Whole-cell mappings run once, before the literal split. A missing cell
+    # stays NULL and a row containing only separators can produce an empty list.
+    column, _, nulls, zeros, _, _ = _map_cells(column, rules, mappings)
+    source = column.set(nulls.fill_null(True), None)
+    if spec.element_type in ("integer", "float"):
+        source = source.set(zeros, "0")
+    lists = source.str.split(spec.separator)
+    item = pl.element().str.strip_chars() if spec.trim else pl.element()
+    if spec.drop_empty:
+        item = item.filter(item != "")
+    if spec.trim or spec.drop_empty:
+        lists = lists.list.eval(item)
+    if spec.element_type == "string":
+        return lists, None
+
+    # Convert one contiguous child array, retaining the offsets of empty and
+    # null lists without grouping by row or creating per-row Python objects.
+    import pyarrow as pa
+
+    array = lists.to_arrow()
+    elements = pl.from_arrow(array.values).rename(column.name)
+    text = elements.set(elements == "", None)
+    if spec.element_type in TEMPORAL:
+        values = _temporal(text, spec.element_type)
+    else:
+        values = _numbers(text, spec.element_type)
+    if values is None:
+        return column, ColumnUnit(column.name, "list", "", len(text), False, len(text))
+    failures = values.null_count() - text.null_count()
+    convert = not failures or policy.null_on_mismatch
+    report = ColumnUnit(column.name, "list", "", failures, convert, len(text) - text.null_count())
+    if not convert:
+        return column, report
+    result = pa.LargeListArray.from_arrays(array.offsets, values.to_arrow(), mask=array.is_null())
+    return pl.from_arrow(result).rename(column.name), report
+
+
 def _convert_column(column, rules, policy, mappings):
     kind = policy.column_types.get(column.name)
+    if isinstance(kind, ListSpec):
+        return _list_column(column, kind, rules, policy, mappings)
     if kind == "string" and not mappings:
         return column, None
     column, text, nulls, zeros, mapped, target_type = _map_cells(column, rules, mappings)

@@ -5,7 +5,7 @@ from qtpy.QtCore import QRect, QSize, QStringListModel, QThreadPool, QTimer, Qt,
 from qtpy.QtGui import QColor, QFontMetrics, QTextCharFormat, QTextCursor
 from qtpy.QtWidgets import QCompleter, QStyle, QStyledItemDelegate, QTextEdit
 
-from cdw.application.sql_assist import KEYWORDS, SqlCatalog
+from cdw.application.sql_assist import FUNCTIONS, KEYWORDS, SqlCatalog
 from cdw.i18n import tr
 from cdw.ui.design.spec import TextRole
 from cdw.ui.background import ServerAction
@@ -21,7 +21,6 @@ class CompletionRows(QStyledItemDelegate):
     """Compact completions. Only the SQL text is exposed to QCompleter for insertion."""
 
     MAX_ROWS = 14
-    FUNCTIONS = frozenset(("COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "CAST"))
 
     def __init__(self, popup, theme):
         super().__init__(popup)
@@ -58,7 +57,7 @@ class CompletionRows(QStyledItemDelegate):
     def kind(self, text):
         if text in self.tables:
             return "table", "T"
-        if text in self.FUNCTIONS:
+        if text in FUNCTIONS:
             return "function", "ƒ"
         return ("keyword", "K") if text in KEYWORDS else ("column", "C")
 
