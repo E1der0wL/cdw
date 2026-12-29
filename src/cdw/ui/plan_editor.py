@@ -10,6 +10,7 @@ from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.i18n import tr
 from cdw.ui.database_dialogs import TaskSourceDialog
+from cdw.ui.parameters import add_parameter_row
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.plan_step import StepDialog
@@ -29,7 +30,7 @@ class SourcePicker(TaskSourceDialog):
         self.submit_button.setText(tr("plan.apply"))
         self.alias_edit = CdwLineEdit(old.alias if old else "", theme=self.theme)
         self.alias_edit.setPlaceholderText(tr("plan.alias_placeholder"))
-        self.form.addRow(tr("plan.alias"), self.alias_edit)
+        add_parameter_row(self.form, tr("plan.alias"), self.alias_edit)
         if old and old.preset_id:
             self.source_combo.setCurrentIndex(0)
             self.preset_combo.setCurrentIndex(self.preset_combo.findData(old.preset_id))
@@ -86,18 +87,18 @@ class PlanEditor(CdwWidget):
         content = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         layout.addLayout(content, 1)
         self.sidebar = CdwWidget(theme=self.theme)
-        left = CdwVBoxLayout(self.sidebar, role=LayoutRole.ROW, theme=self.theme)
+        left = CdwVBoxLayout(self.sidebar, role=LayoutRole.SECTIONS, theme=self.theme)
         content.addWidget(self.sidebar, 2)
-        sources = self._bar(left, tr("plan.sources"))
-        self.source_table = self._table(left, tr("plan.alias"), tr("dbfile.source"))
+        sources, self.source_table = self._group(left, tr("plan.sources"), tr("plan.alias"), tr("dbfile.source"))
         self.load_button = self._icon(sources, IconName.REFRESH, tr("plan.load"),
                                       lambda: self.run_preview(refresh=True))
         self._icon(sources, IconName.ADD, tr("common.add"), lambda: self.source())
         self._icon(sources, IconName.EDIT, tr("common.edit"), lambda: self.source(True))
         self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
         self.source_table.cellDoubleClicked.connect(lambda *_: self.source(True))
-        steps = self._bar(left, tr("plan.steps"))
-        self.step_table = self._table(left, tr("plan.apply"), tr("plan.one_step"), tr("common.name"))
+        steps, self.step_table = self._group(
+            left, tr("plan.steps"), tr("plan.apply"), tr("plan.one_step"), tr("common.name")
+        )
         for column in (0, 1):
             self.step_table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         self.add_step_button = self._icon(steps, IconName.ADD, tr("plan.add_step"), self.add_step)
@@ -154,23 +155,22 @@ class PlanEditor(CdwWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
-    def _bar(self, layout, title):
+    def _group(self, sidebar, title, *labels):
+        layout = CdwVBoxLayout(role=LayoutRole.ROW, theme=self.theme)
+        sidebar.addLayout(layout, 1)
         bar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         bar.addWidget(CdwLabel(title, theme=self.theme))
         bar.addStretch()
         layout.addLayout(bar)
-        return bar
+        table = CdwListTable(labels, theme=self.theme)
+        layout.addWidget(table, 1)
+        return bar, table
 
     def _icon(self, layout, icon, label, callback, *, rotation=0):
         button = CdwIconButton(label, icon=icon, icon_rotation=rotation, theme=self.theme)
         button.clicked.connect(callback)
         layout.addWidget(button)
         return button
-
-    def _table(self, layout, *labels):
-        table = CdwListTable(labels, theme=self.theme)
-        layout.addWidget(table, 1)
-        return table
 
     def _base_name(self):
         return next((s["name"] for s in reversed(self.steps) if s.get("enabled", True)),

@@ -82,6 +82,16 @@ def test_workspace_helpers_chain_until_explicit_run(application, window, monkeyp
     assert model.rowCount() == 1 and model.index(0, 1).data() == "16"
 
 
+def test_manual_query_keeps_editor_focus(application, window):
+    page = window.page(PageId.SQL)
+    page.sql_editor.setPlainText("SELECT 42")
+    page.sql_editor.setFocus()
+    page.run_query()
+    idle(application, window)
+    assert page.result_tabs.count() == 1
+    assert window.focusWidget() is page.sql_editor
+
+
 def test_workspace_joins_preset_and_attached_file(application, window, monkeypatch, tmp_path):
     page = window.page(PageId.SQL)
     service = window.service
@@ -104,6 +114,7 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     page.schema_tree.itemDoubleClicked.emit(page.schema_tree.preset_items[preset.id], 1)
     idle(application, window)
     assert page.sql_editor.toPlainText() == "SELECT 42"
+    assert window.focusWidget() is page.result_tabs.current_pane().view
     path = tmp_path / "names.duckdb"
     with duckdb.connect(str(path)) as db:
         db.execute("""CREATE TABLE "user names" AS SELECT 1 id, 'kim' username""")

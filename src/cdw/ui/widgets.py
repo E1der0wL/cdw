@@ -22,7 +22,7 @@ from cdw.ui.design.motion import ContentTransition, QtMotion
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, MotionRole, TextRole, VisualState
 
 from cdw.ui.primitives import (
-    CONTENT_ALIGNMENT, CONTENT_HORIZONTAL_ALIGNMENT, ICON_EVENTS, CdwButton, CdwFormLayout,
+    CONTENT_ALIGNMENT, CONTENT_HORIZONTAL_ALIGNMENT, ICON_EVENTS, CdwButton, CdwCheckBox, CdwFormLayout,
     CdwHBoxLayout, CdwIconButton, CdwLabel, CdwVBoxLayout, CdwWidget, StyledLayoutMixin, StyledWidgetMixin,
 )
 from cdw.ui.table_widgets import (
@@ -238,6 +238,7 @@ class CdwColorEdit(CdwActionLineEdit):
 class CdwComboBox(StyledWidgetMixin, QComboBox):
 
     COMBO_MINIMUM_CHARACTERS = 12
+    POPUP_ROWS = 10
     COMBO_ICON_ROLE = Qt.UserRole + 1
 
     CONTROL = True
@@ -246,6 +247,8 @@ class CdwComboBox(StyledWidgetMixin, QComboBox):
         super().__init__(*args, **kwargs)
         self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.setMinimumContentsLength(CdwComboBox.COMBO_MINIMUM_CHARACTERS)
+        self.setMaxVisibleItems(self.POPUP_ROWS)
+        self.view().setTextElideMode(Qt.ElideMiddle)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setItemDelegate(QStyledItemDelegate(self))
         self._bind_theme(theme)

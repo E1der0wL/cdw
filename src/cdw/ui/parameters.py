@@ -1,8 +1,8 @@
 """Parameter definitions and shared runtime fields for presets and task sources."""
 from dataclasses import replace
 
-from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QCheckBox
+from qtpy.QtCore import QPoint, Qt, QTimer
+from qtpy.QtWidgets import QLayout
 
 from cdw.domain.contracts import CdwError
 from cdw.domain.parameters import Parameter, render_arguments
@@ -12,7 +12,7 @@ from cdw.ui.plan_step import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (
-    CdwComboBox, CdwFormLayout, CdwLabel, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
+    CdwCheckBox, CdwComboBox, CdwFormLayout, CdwLabel, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
     CdwScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
@@ -42,10 +42,10 @@ class ParameterEdit(ResultActionDialog):
         for key, title in LABELS.items():
             self.kind.addItem(title, key)
         self.kind.setCurrentIndex(self.kind.findData(parameter.kind))
-        self.required = QCheckBox(tr("args.required"))
+        self.required = CdwCheckBox(tr("args.required"), theme=self.theme)
         self.required.setChecked(parameter.required)
         self.default = CdwPathEdit(parameter.default, kind=None, caption=tr("args.default"), theme=self.theme)
-        self.initial = QCheckBox(tr("args.default"))
+        self.initial = CdwCheckBox(tr("args.default"), theme=self.theme)
         self.initial.setChecked(parameter.default == "true")
         self.options = FieldRows(self.theme, [tr("args.label"), tr("args.value")], parameter.options)
         self.checked = CdwLineEdit(parameter.checked, theme=self.theme)
@@ -93,12 +93,66 @@ class ParameterEdit(ResultActionDialog):
         self.accept()
 
 
+class _ParameterLabel(CdwLabel):
+    """Reserve the same name column across separate forms, including the required marker."""
+    CONTROL = True
+    MAX_CHARS = 10
+
+    def __init__(self, title, required, *, theme):
+        self.title = title
+        self.suffix = " *" if required else ""
+        super().__init__(theme=theme)
+        self.setAccessibleName(title + self.suffix)
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        metrics = self.fontMetrics()
+        width = metrics.horizontalAdvance("\N{IDEOGRAPHIC SPACE}" * self.MAX_CHARS)
+        self.setFixedWidth(width + metrics.horizontalAdvance(" *"))
+        title = self.title
+        if len(title) > self.MAX_CHARS:
+            title = title[:self.MAX_CHARS - 1] + "…"
+        self.setText(metrics.elidedText(title, Qt.ElideRight, width) + self.suffix)
+
+
+def add_parameter_row(form, title, widget, *, required=False):
+    form.setRowWrapPolicy(CdwFormLayout.DontWrapRows)
+    form.addRow(_ParameterLabel(title, required, theme=form.theme), widget)
+
+
+class _CommandPreview(CdwPlainTextEdit):
+    def __init__(self, *, theme):
+        super().__init__(theme=theme, code=True, compact=True)
+        self.setAccessibleName(tr("args.command"))
+        self.setReadOnly(True)
+        self.setTabChangesFocus(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._fit = QTimer(self, singleShot=True)
+        self._fit.timeout.connect(self._fit_lines)
+        self.textChanged.connect(self._fit.start)
+        self.verticalScrollBar().valueChanged.connect(lambda _: self._fit.start())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit.start()
+
+    def _fit_lines(self):
+        # The last wrapped line can be taller than the code font when Qt uses a fallback font.
+        margin = self.viewportMargins().bottom()
+        height = self.viewport().height() + margin
+        line = self.cursorRect(self.cursorForPosition(QPoint(0, height - 1)))
+        trim = height - line.top() if 0 < line.top() < height <= line.bottom() else 0
+        if margin != trim:
+            self.setViewportMargins(0, 0, 0, trim)
+
+
 class ParameterFields(CdwWidget):
     def __init__(self, preset, values, *, extra_arguments=(), theme):
         super().__init__(theme=theme)
         self.preset = preset
         self.fields = {}
-        layout = CdwVBoxLayout(self, theme=theme)
+        layout = CdwVBoxLayout(self, role=LayoutRole.SUBSECTION, theme=theme)
+        layout.setSizeConstraint(QLayout.SetMinimumSize)
         self.scroll = None
         if preset.parameters:
             layout.addWidget(CdwLabel(tr("args.fields"), role=TextRole.SECTION_HEADING, theme=theme))
@@ -106,21 +160,19 @@ class ParameterFields(CdwWidget):
             self.scroll.setAccessibleName(tr("args.fields"))
             self.scroll.setWidget(self._parameter_rows(values))
             layout.addWidget(self.scroll, 1)
-        extra = CdwFormLayout(role=LayoutRole.FORM, theme=theme)
+        extra = CdwFormLayout(role=LayoutRole.SUBSECTION if self.scroll else LayoutRole.FORM, theme=theme)
         self.extra_edit = CdwLineEdit(format_command_line(extra_arguments), theme=theme)
         self.extra_edit.setAccessibleName(tr("args.extra"))
-        extra.addRow(tr("args.extra"), self.extra_edit)
+        add_parameter_row(extra, tr("args.extra"), self.extra_edit)
         layout.addLayout(extra)
-        layout.addWidget(CdwLabel(tr("args.command"), role=TextRole.SECTION_HEADING, theme=theme))
-        self.preview = CdwPlainTextEdit(theme=theme, code=True, compact=True)
-        self.preview.setAccessibleName(tr("args.command"))
-        self.preview.setReadOnly(True)
-        self.preview.setTabChangesFocus(True)
-        self.preview.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        layout.addWidget(self.preview)
+        command = CdwVBoxLayout(role=LayoutRole.SUBSECTION, theme=theme)
+        command.addWidget(CdwLabel(tr("args.command"), role=TextRole.SECTION_HEADING, theme=theme))
+        self.preview = _CommandPreview(theme=theme)
+        command.addWidget(self.preview)
+        layout.addLayout(command)
         self.extra_edit.textChanged.connect(self._show_command)
         for w in self.fields.values():
-            signal = w.toggled if isinstance(w, QCheckBox) else (
+            signal = w.toggled if isinstance(w, CdwCheckBox) else (
                 w.currentIndexChanged if isinstance(w, CdwComboBox) else w.textChanged)
             signal.connect(self._show_command)
         self._show_command()
@@ -139,7 +191,7 @@ class ParameterFields(CdwWidget):
                     widget.addItem(title, arg)
                 widget.setCurrentIndex(max(0, widget.findData(value)))
             elif p.kind == "checkbox":
-                widget = QCheckBox()
+                widget = CdwCheckBox(theme=theme)
                 widget.setChecked(value == "true")
             elif p.kind in ("file", "directory"):
                 widget = CdwPathEdit(value, kind=p.kind, caption=p.title, theme=theme)
@@ -147,7 +199,7 @@ class ParameterFields(CdwWidget):
                 widget = CdwLineEdit(value, theme=theme)
                 widget.setPlaceholderText(HINTS.get(p.kind, LABELS[p.kind] if p.kind != "text" else ""))
             widget.setAccessibleName(p.title)
-            form.addRow(p.title + (" *" if p.required else ""), widget)
+            add_parameter_row(form, p.title, widget, required=p.required)
             self.fields[p.name] = widget
         return body
 
@@ -155,7 +207,7 @@ class ParameterFields(CdwWidget):
         data = {}
         for parameter in self.preset.parameters:
             key, widget = parameter.id, self.fields[parameter.name]
-            if isinstance(widget, QCheckBox):
+            if isinstance(widget, CdwCheckBox):
                 data[key] = "true" if widget.isChecked() else "false"
             elif isinstance(widget, CdwComboBox):
                 data[key] = widget.currentData()
@@ -193,7 +245,7 @@ class ParameterDialog(ResultActionDialog):
         self.table = None
         if table is not None:
             self.table = CdwLineEdit(table or preset.table_name, theme=self.theme)
-            self.form.addRow(tr("ui.preset_dialog.labels.table"), self.table)
+            add_parameter_row(self.form, tr("ui.preset_dialog.labels.table"), self.table)
         self.inputs = ParameterFields(preset, values or {}, extra_arguments=extra_arguments, theme=self.theme)
         self.content.addWidget(self.inputs, 1)
         self.feedback.hide()

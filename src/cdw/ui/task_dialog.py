@@ -73,7 +73,7 @@ class TaskDialog(CdwDialog):
         action_layout.addWidget(self.file_page)
         self.program_page = CdwWidget(theme=self.theme)
         action_layout.addWidget(self.program_page)
-        program = CdwVBoxLayout(self.program_page, role=LayoutRole.FLUSH, theme=self.theme)
+        program = CdwVBoxLayout(self.program_page, role=LayoutRole.ROW, theme=self.theme)
         self._add_tab(action, tr("plan.action"))
 
         self.environment_editor = EnvironmentEditor(theme=self.theme, reserve_cdw=True)

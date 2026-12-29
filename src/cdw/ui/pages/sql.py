@@ -223,6 +223,8 @@ class SqlPage(BasePage):
                                table_name=preset.table_name)
             finally:
                 dialog.deleteLater()
+        # Move focus before disabling both collect buttons, so Qt cannot tab to SQL fold.
+        self.results.setFocus()
         if self.controller.collect(identifier, **options):
             self._collecting = preset.qualified_table
             self.log(SqlPage.TEXT["working"])
@@ -371,6 +373,7 @@ class SqlPage(BasePage):
     def _open_table(self, item, column=0):
         table = item.data(0, Qt.UserRole)
         if table and not self.controller.busy:
+            self.results.setFocus()
             self.controller.query(item.data(0, self.schema_tree.PRESET_ROLE), self.PREVIEW_SQL.format(table=table))
 
     def _open_sql(self, item):

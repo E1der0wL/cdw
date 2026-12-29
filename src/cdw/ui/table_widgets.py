@@ -8,16 +8,20 @@ from qtpy.QtWidgets import (
 )
 
 from cdw.ui.design.spec import LayoutRole, TextRole
-from cdw.ui.primitives import CONTENT_ALIGNMENT, CdwHBoxLayout, CdwWidget, StyledWidgetMixin
+from cdw.ui.primitives import CONTENT_ALIGNMENT, CdwHBoxLayout, CdwWidget, StyledWidgetMixin, paint_check
 
 TABLE_MINIMUM_ROWS = 4
 
 
 class IndicatorDelegate(QStyledItemDelegate):
-    """Move a standalone check mark and its native mouse target together."""
+    """Share check marks with forms and center standalone mouse targets."""
+
+    def __init__(self, view):
+        super().__init__(view)
+        view.setProperty("cdwChecks", True)
 
     def _indicator(self, option, index):
-        if index.data(Qt.CheckStateRole) is None or index.data(Qt.DisplayRole):
+        if index.data(Qt.CheckStateRole) is None:
             return None
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
@@ -30,19 +34,18 @@ class IndicatorDelegate(QStyledItemDelegate):
         if not indicator:
             return super().paint(painter, option, index)
         opt, style, rect = indicator
-        opt.features &= ~QStyleOptionViewItem.HasCheckIndicator
+        if not opt.text:
+            opt.features &= ~QStyleOptionViewItem.HasCheckIndicator
+            rect.moveCenter(opt.rect.center())
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
-        rect.moveCenter(opt.rect.center())
-        opt.rect = rect
-        opt.state &= ~QStyle.State_HasFocus
-        opt.state |= {Qt.Checked: QStyle.State_On, Qt.Unchecked: QStyle.State_Off,
-                      Qt.PartiallyChecked: QStyle.State_NoChange}[opt.checkState]
-        style.drawPrimitive(QStyle.PE_IndicatorItemViewItemCheck, opt, painter, opt.widget)
+        paint_check(painter, rect, opt.checkState, opt.widget.theme.current,
+                    enabled=bool(opt.state & QStyle.State_Enabled),
+                    hover=bool(opt.state & QStyle.State_MouseOver))
 
     def editorEvent(self, event, model, option, index):
         if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
             indicator = self._indicator(option, index)
-            if indicator:
+            if indicator and not indicator[0].text:
                 option, _, rect = indicator
                 option.rect = option.rect.translated(option.rect.center() - rect.center())
         return super().editorEvent(event, model, option, index)

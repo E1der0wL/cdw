@@ -1,9 +1,10 @@
 """Themed building blocks shared by window frames and application widgets."""
 
-from qtpy.QtCore import QEvent, QSize, Qt
-from qtpy.QtGui import QFontMetrics
+from qtpy.QtCore import QEvent, QRectF, QSize, Qt
+from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
-    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QRadioButton, QSizePolicy, QVBoxLayout, QWidget,
+    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QRadioButton, QSizePolicy, QStyle,
+    QStyleOptionButton, QVBoxLayout, QWidget,
 )
 
 from cdw.ui.design.icons import IconName, IconVariant
@@ -59,6 +60,64 @@ class CdwLabel(StyledWidgetMixin, QLabel):
         if self._padding_role is not None:
             margins, _ = style.layout(self._padding_role)
             self.setContentsMargins(*margins)
+
+
+def paint_check(painter, rect, check, style, *, enabled, hover=False, focus=False):
+    """Paint the same mark on native checkbox and item-view hit targets."""
+    colors = style.colors
+    size = min(rect.width(), rect.height(), style.metric("check_size"))
+    if size <= 0:
+        return
+    box = QRectF(0, 0, size, size)
+    box.moveCenter(QRectF(rect).center())
+    active = check != Qt.Unchecked
+    edge = "accent" if focus or hover else "control_outline"
+    fill = "accent_hover" if hover else "accent"
+    if not enabled:
+        edge, fill = "disabled_border", "disabled_bg"
+    elif active:
+        edge = fill
+    else:
+        fill = "surface"
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing)
+    stroke = max(1.0, size * 0.08)
+    inset = stroke / 2
+    radius = style.metric("check_radius")
+    painter.setBrush(QColor(colors[fill]))
+    painter.setPen(QPen(QColor(colors[edge]), stroke))
+    painter.drawRoundedRect(box.adjusted(inset, inset, -inset, -inset), radius, radius)
+    if active:
+        mark = QPainterPath()
+        if check == Qt.PartiallyChecked:
+            mark.moveTo(4, 8)
+            mark.lineTo(12, 8)
+        else:
+            mark.moveTo(4, 8)
+            mark.lineTo(7, 11)
+            mark.lineTo(12, 5)
+        painter.translate(box.topLeft())
+        painter.scale(size / 16, size / 16)
+        color = colors["on_accent" if enabled else "disabled_text"]
+        painter.setPen(QPen(QColor(color), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(mark)
+    painter.restore()
+
+
+class CdwCheckBox(StyledWidgetMixin, QCheckBox):
+    def __init__(self, text="", *, theme=None):
+        super().__init__(text)
+        self._bind_theme(theme)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        area = self.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, self)
+        painter = QPainter(self)
+        paint_check(painter, area, self.checkState(), self.theme.current,
+                    enabled=self.isEnabled(), hover=self.underMouse(), focus=self.hasFocus())
+        painter.end()
 
 
 class CdwButton(StyledWidgetMixin, QPushButton):
@@ -185,13 +244,12 @@ class CdwFormLayout(StyledLayoutMixin, QFormLayout):
         self._bind_layout(role, theme)
 
     def addRow(self, *args):
+        field = args[1] if len(args) == 2 else None
+        indicator = isinstance(field, (QCheckBox, QRadioButton)) and not field.text()
+        if indicator:
+            # A textless native button otherwise keeps its tiny fixed height at the row's top.
+            field.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         if args and isinstance(args[0], str):
-            field = args[1] if len(args) == 2 else None
-            if isinstance(field, (QCheckBox, QRadioButton)) and not field.text():
-                # A textless native button otherwise keeps its tiny fixed height at the row's top.
-                field.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-                label = _IndicatorLabel(args[0], theme=self.theme)
-            else:
-                label = CdwLabel(args[0], theme=self.theme)
-            args = (label, *args[1:])
+            label = _IndicatorLabel if indicator else CdwLabel
+            args = (label(args[0], theme=self.theme), *args[1:])
         return super().addRow(*args)

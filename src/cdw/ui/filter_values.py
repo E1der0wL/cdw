@@ -6,12 +6,13 @@ from qtpy.QtCore import QAbstractListModel, QModelIndex, Qt
 from qtpy.QtWidgets import QTreeWidgetItem
 
 from cdw.domain.filtering import ColumnKind
-from cdw.ui.table_widgets import CdwTableView, CdwTreeWidget
+from cdw.ui.table_widgets import CdwTableView, CdwTreeWidget, IndicatorDelegate
 
 
 class GroupedValues(CdwTreeWidget):
     def __init__(self, values, kind, selected, labels, theme):
         super().__init__(theme=theme)
+        self.setItemDelegate(IndicatorDelegate(self))
         self.setHeaderHidden(True)
         self.setUniformRowHeights(True)
         self.setSelectionMode(self.SelectionMode.NoSelection)
@@ -162,6 +163,7 @@ class ValueListModel(QAbstractListModel):
 class VirtualValues(CdwTableView):
     def __init__(self, values, selected, labels, theme):
         super().__init__(theme=theme)
+        self.setItemDelegate(IndicatorDelegate(self))
         self.setModel(ValueListModel(values, selected, labels["all"], self))
         self.setSelectionMode(self.SelectionMode.NoSelection)
         self.setShowGrid(False)

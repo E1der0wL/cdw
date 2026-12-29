@@ -306,7 +306,8 @@ def test_task_editor_csv_input_and_invalid_settings(app, tmp_path):
                    environment.undo_button, environment.redo_button)
         assert [button.toolTip() for button in buttons] == ["새로고침", "추가", "삭제", "되돌리기", "다시 실행"]
         assert all(not button.text() and not button.icon().isNull() for button in buttons)
-        assert environment.layout().contentsMargins().top() == environment.theme.current.metric("gap_small")
+        gap = dialog.program_page.layout().spacing() + environment.layout().contentsMargins().top()
+        assert gap == environment.theme.current.metric("section_gap")
         assert not dialog.delimiter_edit.isEnabled()
         dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(TaskInputFormat.CSV))
         assert dialog.delimiter_edit.isEnabled()

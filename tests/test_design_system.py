@@ -412,6 +412,40 @@ def test_reset_and_hidden_internal_rules(application, window):
     capture(application, window, "settings-light-teal")
 
 
+def assert_popup_outline(combo):
+    image = combo.view().window().grab().toImage()
+    colors = combo.theme.current.colors
+    assert contrast(colors["surface"], colors["control_outline"]) >= 3
+    right, bottom = image.width() - 1, image.height() - 1
+    for x, y in ((0, bottom // 2), (right, bottom // 2), (right // 2, 0), (right // 2, bottom)):
+        assert image.pixelColor(x, y) == QColor(colors["control_outline"])
+
+
+@pytest.mark.parametrize("editable", [False, True])
+def test_dropdown_keeps_field_width_and_scrolls_after_ten_rows(application, window, editable):
+    combo = CdwComboBox(theme=window.theme)
+    combo.setEditable(editable)
+    combo.resize(200, combo.sizeHint().height())
+    combo.move(40, 40)
+    combo.addItems(["short", "long column name " * 10])
+    combo.show()
+    try:
+        for count in (2, 25):
+            combo.addItems([str(i) for i in range(combo.count(), count)])
+            combo.showPopup()
+            application.processEvents()
+            view = combo.view()
+            assert view.window().width() == combo.width() == 200
+            assert view.textElideMode() == Qt.ElideMiddle
+            assert view.viewport().height() == min(count, 10) * view.sizeHintForRow(0)
+            assert view.verticalScrollBar().isVisible() == (count > 10)
+            assert not view.horizontalScrollBar().isVisible()
+            assert_popup_outline(combo)
+            combo.hidePopup()
+    finally:
+        combo.close()
+
+
 def test_dropdown_arrow_opens_selectable_options(application, window):
     window.show_page(PageId.SETTINGS)
     combo = window.page(PageId.SETTINGS).mode_combo
@@ -422,6 +456,7 @@ def test_dropdown_arrow_opens_selectable_options(application, window):
     assert combo.view().window().mask().isEmpty()
     assert not combo.view().window().testAttribute(Qt.WA_TranslucentBackground)
     assert combo.view().window().windowFlags() & Qt.NoDropShadowWindowHint
+    assert_popup_outline(combo)
     capture(application, combo.view().window(), "dropdown-options")
     # Qt suppresses release events briefly while opening its popup.
     QTest.qWait(application.doubleClickInterval())
@@ -439,6 +474,7 @@ def test_dropdown_arrow_opens_selectable_options(application, window):
     QTest.mouseClick(combo, Qt.LeftButton, pos=QPoint(combo.width() - 12, combo.height() // 2))
     application.processEvents()
     assert combo.view().isVisible()
+    assert_popup_outline(combo)
     capture(application, combo.view().window(), "dropdown-options-dark")
     QTest.keyClick(combo.view(), Qt.Key_Escape)
     assert not combo.view().isVisible()

@@ -154,12 +154,14 @@ METRICS = MappingProxyType({
     "tool_padding": MetricRule(4, MetricMode.SCALED),
     "page_margin": MetricRule(24, MetricMode.CLAMPED, 16, 32),
     "section_padding": MetricRule(20, MetricMode.CLAMPED, 16, 28),
-    "section_gap": MetricRule(16, MetricMode.CLAMPED, 12, 24),
+    "section_gap": MetricRule(20, MetricMode.CLAMPED, 16, 28),
     "card_margin": MetricRule(18, MetricMode.CLAMPED, 14, 24),
     "sidebar_width": MetricRule(210, MetricMode.SCALED),
     "sidebar_min_width": MetricRule(170, MetricMode.SCALED),
     "sidebar_max_width": MetricRule(420, MetricMode.SCALED),
     "sidebar_resize_handle": MetricRule(8),
+    "check_size": MetricRule(16, MetricMode.SCALED),
+    "check_radius": MetricRule(4, MetricMode.SCALED),
     "icon": MetricRule(18, MetricMode.SCALED),
     "nav_icon": MetricRule(20, MetricMode.SCALED),
     "spin_icon": MetricRule(12, MetricMode.SCALED),
@@ -199,13 +201,13 @@ LAYOUTS = MappingProxyType({
     LayoutRole.CONTENT: LayoutRecipe(("zero",) * 4, "gap"),
     LayoutRole.PAGE: LayoutRecipe(("page_margin",) * 4, "section_gap"),
     LayoutRole.TITLE: LayoutRecipe(("section_padding",) * 4, "gap_small"),
-    LayoutRole.SECTION: LayoutRecipe(("section_padding",) * 4, "gap"),
-    LayoutRole.SUBSECTION: LayoutRecipe(("zero", "gap_small", "zero", "zero"), "gap"),
+    LayoutRole.SECTION: LayoutRecipe(("section_padding",) * 4, "gap_small"),
+    LayoutRole.SUBSECTION: LayoutRecipe(("zero", "gap", "zero", "zero"), "gap_small"),
     LayoutRole.SECTIONS: LayoutRecipe(("zero",) * 4, "section_gap"),
     LayoutRole.CARD: LayoutRecipe(("card_margin",) * 4, "gap"),
-    LayoutRole.FORM: LayoutRecipe(("zero",) * 4, "gap"),
+    LayoutRole.FORM: LayoutRecipe(("zero",) * 4, "gap_small"),
     LayoutRole.SIDEBAR: LayoutRecipe(("section_padding",) * 4, "gap_small"),
-    LayoutRole.DIALOG: LayoutRecipe(("card_margin",) * 4, "gap"),
+    LayoutRole.DIALOG: LayoutRecipe(("card_margin",) * 4, "gap_small"),
     LayoutRole.WINDOW_TITLEBAR: LayoutRecipe(("window_titlebar_padding", "zero", "window_titlebar_padding", "zero"), "window_titlebar_padding"),
 })
 
@@ -247,7 +249,7 @@ DEFAULT_ACCENTS = MappingProxyType({
     ThemeMode.DARK: "#6bd3bc",
 })
 COLOR_BLEND_WEIGHTS = MappingProxyType({
-    "muted": 0.7, "border": 0.23, "hover": 0.08,
+    "muted": 0.7, "border": 0.23, "control_outline": 0.53, "hover": 0.08,
     "disabled_bg": 0.15, "disabled_border": 0.27, "disabled_text": 0.65,
     "sidebar_hover": 0.08, "selection": 0.22, "accent_hover": 0.12,
 })
@@ -336,7 +338,7 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC)
     secondary = custom.secondary_background or colors["secondary_surface"]
     colors.update(secondary_surface=secondary, subtle=secondary)
     colors.update(text=foreground, tooltip_bg=secondary, tooltip_text=legible_text(foreground, secondary), accent=accent)
-    for role in ("muted", "border", "hover"):
+    for role in ("muted", "border", "control_outline", "hover"):
         colors[role] = blend(background, foreground, COLOR_BLEND_WEIGHTS[role])
     # Keep disabled surfaces distinct even when the user chooses a low-contrast foreground.
     neutral = contrasting_text(background)

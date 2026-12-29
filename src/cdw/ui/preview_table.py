@@ -1,7 +1,7 @@
 """Present a command preview and emit column choices without running commands."""
 
 from qtpy.QtCore import QPoint, Qt, Signal
-from qtpy.QtWidgets import QCheckBox, QTableWidgetItem
+from qtpy.QtWidgets import QTableWidgetItem
 
 from cdw.domain.parsing import ListSpec
 from cdw.i18n import tr
@@ -9,7 +9,7 @@ from cdw.ui.models import ResultTableModel
 from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS, TAB_LITERAL
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.design.spec import LayoutRole
-from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwMenu, CdwTableWidget, CdwWidget
+from cdw.ui.widgets import CdwCheckBox, CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwMenu, CdwTableWidget, CdwWidget
 
 
 class ListOptionsDialog(ResultActionDialog):
@@ -25,9 +25,9 @@ class ListOptionsDialog(ResultActionDialog):
         self.form.addRow(tr("list.element_type"), self.element)
         options = CdwWidget(theme=self.theme)
         row = CdwHBoxLayout(options, role=LayoutRole.ROW, theme=self.theme)
-        self.trim = QCheckBox(tr("list.trim"))
+        self.trim = CdwCheckBox(tr("list.trim"), theme=self.theme)
         self.trim.setChecked(spec.trim)
-        self.drop_empty = QCheckBox(tr("list.drop_empty"))
+        self.drop_empty = CdwCheckBox(tr("list.drop_empty"), theme=self.theme)
         self.drop_empty.setChecked(spec.drop_empty)
         row.addWidget(self.trim)
         row.addWidget(self.drop_empty)

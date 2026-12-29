@@ -181,6 +181,7 @@ def test_argument_checkbox_centers_on_label_at_each_scale(application, window):
             option = QStyleOptionButton()
             box.initStyleOption(option)
             mark = box.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, box)
+            assert mark.width() == mark.height() == round(16 * scale)
             assert box.height() == label.height() >= window.theme.current.metric("control_height")
             # Odd row heights allow half a pixel of rounding.
             center = box.y() + mark.y() + mark.height() / 2
@@ -188,6 +189,43 @@ def test_argument_checkbox_centers_on_label_at_each_scale(application, window):
             checked = box.isChecked()
             QTest.mouseClick(box, Qt.LeftButton, pos=mark.center())
             assert box.isChecked() != checked
+    finally:
+        dialog.reject()
+
+
+@pytest.mark.parametrize("task", [False, True])
+def test_argument_labels_and_command_fit_when_resized(application, window, task):
+    preset = template(window.service)
+    title = "조회할 사용자 이름 긴 항목입니다"
+    preset = window.service.save_preset(replace(
+        preset, parameters=(replace(preset.parameters[0], label=title), *preset.parameters[1:])))
+    dialog = (SourcePicker(window.service.tasks, None, window) if task
+              else ParameterDialog(preset, window, table="jobs"))
+    dialog.show()
+    try:
+        inputs = dialog.inputs
+        view = inputs.preview
+        name = dialog.alias_edit if task else dialog.table
+        user = inputs.fields["user"]
+        label = inputs.scroll.widget().layout().labelForField(user)
+        assert label.text().endswith("… *") and user.accessibleName() == title
+        inputs.extra_edit.setText("한글 sample Query10 " * 60)
+        for scale, size in ((1.0, 10), (1.25, 13), (0.8, 8)):
+            window.theme.set_preferences(AppearanceSettings(ui_scale=scale, font_size=size))
+            dialog.resize(round(700 * scale), 1)
+            QTest.qWait(60)
+            assert len({w.mapToGlobal(w.rect().topLeft()).x() for w in
+                        (name, user, inputs.fields["queue"], inputs.fields["flag"], inputs.extra_edit)}) == 1
+            assert view.visibleRegion().boundingRect() == view.rect()
+            assert view.verticalScrollBar().maximum() > 0
+            for pos in (0, view.verticalScrollBar().maximum()):
+                view.verticalScrollBar().setValue(pos)
+                QTest.qWait(25)
+                last = view.cursorForPosition(view.viewport().rect().bottomLeft())
+                assert view.cursorRect(last).bottom() < view.viewport().height()
+        inputs.extra_edit.clear()
+        QTest.qWait(25)
+        assert not view.viewportMargins().bottom()
     finally:
         dialog.reject()
 
@@ -244,10 +282,13 @@ def test_collect_split_button_runs_defaults_or_opens_settings(application, windo
     assert page.collect_button.geometry().right() + 1 == arrow.x()
     with monkeypatch.context() as patch:
         patch.setattr(ParameterDialog, "exec", lambda *_: pytest.fail("unexpected settings dialog"))
-        page.collect_button.click()
+        page.collect_button.setFocus()
+        QTest.mouseClick(page.collect_button, Qt.LeftButton)
         assert not arrow.isEnabled()
+        assert window.focusWidget() is not page.fold_button
         idle(application, window)
     assert page.result_tabs.current_pane().current_result().rows == (("default", 2),)
+    assert window.focusWidget() is page.result_tabs.current_pane().view
 
     def fill(dialog):
         dialog.inputs.fields["user"].setText("me")
@@ -255,8 +296,13 @@ def test_collect_split_button_runs_defaults_or_opens_settings(application, windo
         assert split_arguments(dialog.inputs.preview.toPlainText())[-3:] == ("me", "-o", "all delimiter='^'")
         dialog.table.setText("custom")
 
+    page.fold_button.click()
+    application.processEvents()
+    arrow.setFocus()
     modal(application, arrow.click, ParameterDialog, fill)
     idle(application, window)
+    assert page.sql_editor.height() == 0
+    assert window.focusWidget() is page.result_tabs.current_pane().view
     assert service.query(p.id, "select * from source.custom").rows == (("me", 4),)
     assert service.get_preset(p.id) == p
 

@@ -15,6 +15,8 @@ QFrame[cdwSurface="card"] {{ background: {secondary_surface}; border: {border_wi
 QWidget[cdwSurface="section"] {{ background: transparent; border: none; }}
 QLabel {{ background: transparent; border: none; }}
 QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled_text}; }}
+QCheckBox[cdwManaged="true"]::indicator, QAbstractItemView[cdwChecks="true"]::indicator {{
+    width: {check_size}px; height: {check_size}px; background: transparent; border: none; }}
 QPushButton {{ border: {border_width}px solid {border}; border-radius: {radius}px;
     padding: {padding_y}px {padding_x}px; }}
 QPushButton[cdwSplit="main"] {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
@@ -29,7 +31,8 @@ QLineEdit, QTextEdit[cdwCommand="true"], QComboBox, QSpinBox, QDoubleSpinBox {{ 
     border: none; border-bottom: {border_width}px solid {border}; border-radius: {underline_radius}px;
     padding: {padding_y}px {padding_x}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QLineEdit:focus, QTextEdit[cdwCommand="true"]:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {accent}; }}
-QComboBox {{ padding-right: {field_button_width}px; }}
+/* Use a drop-down list for both editable and selection-only controls. */
+QComboBox {{ combobox-popup: 0; padding-right: {field_button_width}px; }}
 QComboBox:editable {{ padding-right: 0; }}
 QComboBox:enabled:hover, QComboBox:enabled:on {{ border-color: {accent}; }}
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
@@ -55,7 +58,7 @@ QDoubleSpinBox::up-button:disabled, QDoubleSpinBox::down-button:disabled {{ back
 QSpinBox::up-arrow, QSpinBox::down-arrow, QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {{ image: none; width: 0; height: 0; }}
 QAbstractItemView[cdwCompletion="true"] {{ background: {surface}; color: {text}; border: {border_width}px solid {border}; padding: 0px; outline: none; }}
 QComboBox QAbstractItemView {{ background: {surface}; color: {text};
-    border: none; border-radius: {popup_radius}px; padding: {gap_small}px; outline: none;
+    border: {border_width}px solid {control_outline}; border-radius: {popup_radius}px; padding: {gap_small}px; outline: none;
     selection-background-color: {selection}; selection-color: {selection_text}; }}
 QComboBox QAbstractItemView::item {{ padding: {padding_y}px {padding_x}px; border-radius: {radius}px; }}
 QComboBox QAbstractItemView::item:selected {{ background: {selection}; color: {selection_text}; }}

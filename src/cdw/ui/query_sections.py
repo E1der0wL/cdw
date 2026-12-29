@@ -421,7 +421,10 @@ class QueryResultsSection(CdwWidget):
         if not self.controller.accepting:
             return
         if operation == Operation.QUERY:
-            self.result_tabs.add_snapshot(value)
+            pane = self.result_tabs.add_snapshot(value)
+            # Only table opens hand focus to this section. Keep SQL editor focus for manual queries.
+            if self.window().focusWidget() is self:
+                pane.view.setFocus()
             self.log.emit(self.TEXT["query_done"])
         elif operation == Operation.SHEET:
             identifier, outcome = value

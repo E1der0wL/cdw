@@ -8,7 +8,7 @@ from qtpy.QtCore import QSignalBlocker
 from cdw.domain.contracts import CdwError, DuplicatePolicy, WriteMode
 from cdw.domain.plans import Destination
 from cdw.i18n import tr
-from cdw.ui.parameters import ParameterFields
+from cdw.ui.parameters import ParameterFields, add_parameter_row
 from cdw.ui.preset_inputs import InvalidCommandLine
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.unique_columns import duplicate_policy_combo
@@ -148,11 +148,11 @@ class TaskSourceDialog(ResultActionDialog):
         self.path_edit = CdwPathEdit(caption=tr("dbfile.file"), file_filter=tr("ui.preset_dialog.file_filter"),
                                      theme=self.theme)
         self.table_combo = CdwComboBox(theme=self.theme)
-        self.form.addRow(tr("dbfile.source"), self.source_combo)
-        self.form.addRow(tr("common.preset"), self.preset_combo)
+        add_parameter_row(self.form, tr("dbfile.source"), self.source_combo)
+        add_parameter_row(self.form, tr("common.preset"), self.preset_combo)
         self.preset_combo.currentIndexChanged.connect(self._parameters)
-        self.form.addRow(tr("dbfile.file"), self.path_edit)
-        self.form.addRow(tr("ui.preset_dialog.labels.table"), self.table_combo)
+        add_parameter_row(self.form, tr("dbfile.file"), self.path_edit)
+        add_parameter_row(self.form, tr("ui.preset_dialog.labels.table"), self.table_combo)
         self.path_edit.path_selected.connect(self._tables)
         self.path_edit.textChanged.connect(self._reset_tables)
         self.path_edit.editingFinished.connect(self._tables)
