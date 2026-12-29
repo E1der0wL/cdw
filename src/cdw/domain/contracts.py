@@ -94,6 +94,7 @@ class ErrorCode(StrEnum):
     PARSE_FAILED = "parse_failed"
     EMPTY_OUTPUT = "empty_output"
     SCHEMA_MISMATCH = "schema_mismatch"
+    METADATA_FORMAT = "metadata_format"
     STORAGE_FAILED = "storage_failed"
     INVALID_QUERY = "invalid_query"
     QUERY_FAILED = "query_failed"
@@ -114,6 +115,7 @@ class CdwError(Exception):
         ErrorCode.PARSE_FAILED: tr('domain.contracts.error_messages_8'),
         ErrorCode.EMPTY_OUTPUT: tr('domain.contracts.error_messages_9'),
         ErrorCode.SCHEMA_MISMATCH: tr('domain.contracts.error_messages_10'),
+        ErrorCode.METADATA_FORMAT: tr('metadata.format_error'),
         ErrorCode.STORAGE_FAILED: tr('domain.contracts.error_messages_11'),
         ErrorCode.INVALID_QUERY: tr('domain.contracts.error_messages_12'),
         ErrorCode.QUERY_FAILED: tr('domain.contracts.error_messages_13'),

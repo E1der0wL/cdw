@@ -27,7 +27,9 @@ python -m cdw
 기본 폴더는 Linux `$XDG_DATA_HOME/cdw` 또는 `~/.local/share/cdw`, Windows `%LOCALAPPDATA%/cdw`입니다.
 `CDW_DATA_DIR` 환경변수로도 선택할 수 있습니다. 명령행 옵션이 우선합니다.
 설치 후에는 CLI는 `cdw <명령>`, GUI는 인자 없는 `cdw`, `cdw-gui` 또는 `python -m cdw`로 실행합니다. 스케줄러 서버의 전경 실행은 `cdw-server` 또는 `python -m cdw.server`입니다. 실제 구현과 실행 진입점은 모두 `src/cdw`에 있으며 제품명은 `branding.py`에서 한 번 정의합니다.
-**개발 버전은 현재 형식으로 만든 작업 폴더만 지원합니다.** 기존에 쓰던 폴더는 그대로 두고 새 폴더를 지정하세요. 예를 들어 Linux에서는 `python -m cdw --data-dir "$HOME/cdw-dev"`로 시작할 수 있습니다.
+**작업 폴더 형식이 맞지 않으면** GUI에 저장된 버전과 필요한 버전이 표시됩니다. **예**를 누르면 기존 폴더는 그대로 두고 같은 위치에 이름 끝이 `-v4`인 별도 폴더를 만들거나 엽니다. 새 폴더에서는 프리셋, 작업, 일정을 다시 등록해야 합니다. DuckDB 파일은 데이터 페이지에서 다시 연결할 수 있습니다.
+
+기존 경로로 실행하면 다시 확인합니다. 다음부터는 창에 표시된 새 경로를 `--data-dir`로 지정하세요. 예를 들어 Linux에서는 `python -m cdw --data-dir "$HOME/cdw-v4"`로 시작할 수 있습니다. CLI와 스케줄러에서도 같은 작업을 사용하려면 동일한 폴더를 지정하세요.
 
 ## 첫 수집
 

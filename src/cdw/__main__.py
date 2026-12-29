@@ -10,12 +10,32 @@ from pathlib import Path
 
 from cdw import __version__
 from cdw.branding import APP_FULL_NAME, APP_NAME
-from cdw.config import QT_BINDING, build_config
-from cdw.domain.contracts import CdwError
+from cdw.config import AppConfig, QT_BINDING, build_config
+from cdw.domain.contracts import CdwError, ErrorCode
 
 ORGANIZATION_NAME = APP_NAME
 STARTUP_ERROR_TITLE = tr('startup.startup_error_title').format(app_name=APP_NAME)
 GUI_DESCRIPTION = APP_FULL_NAME
+
+
+def _open_desktop(config: AppConfig):
+    from cdw.desktop import DesktopService
+    from cdw.ui.widgets import CdwMessageBox
+
+    try:
+        return DesktopService(config)
+    except CdwError as exc:
+        if exc.code != ErrorCode.METADATA_FORMAT:
+            raise
+        directory = config.data_directory
+        alternative = build_config(directory.parent / f"{directory.name}-v{config.METADATA_SCHEMA_VERSION}")
+        if alternative.data_directory == directory:
+            raise
+        prompt = tr("startup.open_folder") if alternative.metadata_database.exists() else tr("startup.new_folder")
+        text = f"{exc}\n{exc.details}\n\n{prompt.format(path=alternative.data_directory)}"
+        if CdwMessageBox.question(None, tr("startup.other_folder"), text) != CdwMessageBox.Yes:
+            return None
+    return DesktopService(alternative)
 
 
 def run_gui(data_directory: Path | None = None) -> int:
@@ -23,7 +43,6 @@ def run_gui(data_directory: Path | None = None) -> int:
     launch_environment = dict(os.environ)
     os.environ["QT_API"] = QT_BINDING
     from qtpy.QtWidgets import QApplication
-    from cdw.desktop import DesktopService
     from cdw.ui.command_editor import EnvironmentEditor
     from cdw.ui.main_window import MainWindow
     from cdw.ui.widgets import CdwMessageBox
@@ -35,7 +54,9 @@ def run_gui(data_directory: Path | None = None) -> int:
     application.setOrganizationName(ORGANIZATION_NAME)
     config = build_config(data_directory)
     try:
-        service = DesktopService(config)
+        service = _open_desktop(config)
+        if service is None:
+            return 1
         try:
             window = MainWindow(service)
             window.show()

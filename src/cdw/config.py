@@ -26,6 +26,7 @@ class AppConfig:
 
     DEFAULT_DATABASE_NAME = "data.duckdb"
     METADATA_DATABASE_NAME = "metadata.sqlite"
+    METADATA_SCHEMA_VERSION = 4
 
     data_directory: Path
     execution_policy: ExecutionPolicy

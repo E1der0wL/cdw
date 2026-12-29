@@ -4,6 +4,7 @@ from cdw.i18n import tr
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from cdw.config import AppConfig
 from cdw.domain.contracts import CdwError, ErrorCode
 
 
@@ -49,7 +50,7 @@ class MetadataDatabase:
     """
     RUN_INDEX_SQL = "CREATE INDEX IF NOT EXISTS runs_by_preset ON runs(preset_id, state, started_at DESC)"
     TIMEOUT_SECONDS = 10
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = AppConfig.METADATA_SCHEMA_VERSION
     VERSION_SQL = "PRAGMA user_version"
     HAS_SCHEMA_SQL = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%')"
 
@@ -63,7 +64,9 @@ class MetadataDatabase:
             if version == self.SCHEMA_VERSION:
                 return
             if version != 0 or connection.execute(self.HAS_SCHEMA_SQL).fetchone()[0]:
-                raise CdwError(ErrorCode.STORAGE_FAILED, tr('infrastructure.metadata_database.metadatadatabase.init'))
+                details = tr("metadata.format_details").format(
+                    path=path, found=version, required=self.SCHEMA_VERSION)
+                raise CdwError(ErrorCode.METADATA_FORMAT, details)
             # executescript would implicitly release the initialization lock.
             for script in (self.SCHEMA_SQL, self.CREATE_TABLE_SQL, self.SCHEDULE_SCHEMA_SQL):
                 for statement in script.split(";"):
