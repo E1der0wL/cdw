@@ -243,6 +243,18 @@ def test_resize_cursor_clears_over_scrollable_page(application, window):
         assert page.cursor().shape() == previous
 
 
+def test_column_heading_selects_whole_column_without_sorting(application, window):
+    pane = query(application, window, "SELECT * FROM (VALUES (3, 7), (1, 9), (2, 8)) t(a, b)")
+    header = pane.header
+    for col in (0, 1):
+        QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=header.text_rect(col).center())
+        assert pane.row_indices() == (0, 1, 2) and not pane.proxy.sort_levels
+        assert [(s.top(), s.bottom(), s.left(), s.right()) for s in pane.view.selectionModel().selection()] == [
+            (0, 2, col, col)]
+    QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.ShiftModifier, pos=header.text_rect(0).center())
+    assert not pane.proxy.sort_levels and len(pane.view.selectionModel().selectedColumns()) == 2
+
+
 def test_drag_results_over_sql_input_keeps_header_and_query(application, window):
     page = window.page(PageId.SQL)
     sql = "SELECT * FROM range(200)"
@@ -259,11 +271,23 @@ def test_drag_results_over_sql_input_keeps_header_and_query(application, window)
         application.processEvents()
 
     editor = page.sql_editor
+    button = page.fold_button
+    row = page.sql_panel.toolbar.row
+    assert row.indexOf(page.sql_panel.heading) == 0 and row.indexOf(button) == 1
+    assert row.indexOf(page.sql_panel.actions) == 3
+    original = split.sizes()
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert editor.height() == 0 and page.query_button.isVisible()
+    assert button.toolTip() == "SQL 편집기 펼치기"
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert split.sizes() == original and editor.toPlainText() == sql
+    assert button.toolTip() == "SQL 편집기 접기"
     editor.setFocus()
     before = page.results.height()
     height = editor.height()
     assert height > 0
     drag(-split.height())
+    assert button.toolTip() == "SQL 편집기 펼치기"
     assert editor.height() == 0 and not editor.isEnabled()
     assert page.results.height() >= before + height
     panel = split.widget(0)
@@ -276,6 +300,7 @@ def test_drag_results_over_sql_input_keeps_header_and_query(application, window)
     idle(application, window)
     assert page.result_tabs.count() == 2
     drag(height)
+    assert button.toolTip() == "SQL 편집기 접기"
     assert editor.isEnabled() and editor.height() > 0
     assert editor.toPlainText() == sql
 

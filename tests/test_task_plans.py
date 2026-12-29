@@ -261,14 +261,14 @@ def test_manual_sql_and_buttons_share_one_editable_query(application, window, so
     assert not ed.apply_button.isEnabled()
     task = service.save_task(save_task(ed.plan(target)))
     assert task.plan.steps[0]["sql"] == combined and '"filtered"' in task.plan.sql
-    base = ed.sql.toPlainText()
+    assert ed.sql.toPlainText() == ""
     previous = ed.preview.model().result
-    ed.sql.setPlainText(base + " LIMIT 0")
+    ed.sql.setPlainText('SELECT * FROM "filtered" LIMIT 0')
     assert ed.worker is None and ed.preview.model().result is previous
     assert service.preview_plan(ed.plan())[0].rows == ((2, 44, "한글;"),)
     dialog.reject()
     reopened = TaskDialog(service, service.get_task(task.id), parent=window.page(PageId.TASKS))
-    assert reopened.data_editor.sql.toPlainText() == base
+    assert not reopened.data_editor.sql.toPlainText()
     assert reopened.data_editor.steps == list(task.plan.steps)
     reopened.reject()
     service.run_task(task.id)
@@ -318,17 +318,17 @@ def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources,
         assert db.execute("SELECT * FROM saved").fetchall() == [(40,)]
     table.item(2, 0).setCheckState(Qt.Unchecked)
     wait_for(lambda: ed.worker is None)
-    assert ed.sql.toPlainText() == 'SELECT * FROM "high cpu"'
+    assert ed.sql.toPlainText() == ""
     assert ed.preview.model().rowCount() == 2 and not ed.has_draft
     table.item(0, 0).setCheckState(Qt.Unchecked)
     wait_for(lambda: ed.worker is None)
-    assert ed.sql.toPlainText() == 'SELECT * FROM "jobs"'
+    assert ed.sql.toPlainText() == ""
     assert ed.preview.model().rowCount() == 3 and not ed.has_draft
     for row in reversed(range(3)):
         table.item(row, 0).setCheckState(Qt.Checked)
     wait_for(lambda: ed.worker is None)
     assert ed.preview.model().result.rows == ((22,),)
-    assert ed.sql.toPlainText() == 'SELECT * FROM "total"'
+    assert ed.sql.toPlainText() == ""
     reopened.reject()
 
 
@@ -348,7 +348,7 @@ def test_multiple_helpers_register_the_exact_editor_text_as_one_step(application
     register_step(ed, "joined subset")
     assert ed.preview.model().rowCount() == 2
     assert ed.steps == [dict(kind="sql", name="joined subset", input="jobs", sql=text)]
-    assert ed.sql.toPlainText() == 'SELECT * FROM "joined subset"'
+    assert ed.sql.toPlainText() == ""
     ed.sql.setPlainText('SELECT count(*) FROM "joined subset"')
     register_step(ed, "total")
     assert ed.preview.model().result.rows == ((2,),)
@@ -367,12 +367,17 @@ def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sou
     assert len(ed.steps) == 1 and ed.preview.model().rowCount() == 2
     assert ed.step_table.item(0, 1).text() == "1"
     assert ed.step_table.item(0, 2).text() == "high CPU"
+    assert ed.step_table.currentRow() == -1 and not ed.step_table.selectedItems()
+    assert ed.sql.toPlainText() == ""
+    assert ed.step_name.placeholderText() == tr("plan.new_step_name")
+    assert ed.steps[0]["sql"] == "SELECT * FROM jobs WHERE cpu > 10"
     ed.sql.setPlainText("SELECT bad FROM")
     previous = ed.preview.model().result
     register_step(ed, "invalid")
     assert ed.preview.model().result is previous
     assert ed.step_name.text() == "invalid"
     assert len(ed.steps) == 1 and ed.sql.toPlainText() == "SELECT bad FROM"
+    ed.step_table.selectRow(0)
     assert ed.step_table.isEnabled() and ed.step_buttons[0].isEnabled()
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
     ed.step_buttons[0].click()
@@ -387,12 +392,13 @@ def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sou
     ed.apply_button.click()
     wait_for(lambda: ed.worker is None)
     assert ed.preview.model().rowCount() == 1 and ed.steps[0]["sql"].endswith("> 20")
-    assert ed.sql.toPlainText() == 'SELECT * FROM "high CPU"' and not ed.step_name.text()
+    assert ed.sql.toPlainText() == "" and not ed.step_name.text()
     assert len(ed.steps) == 1 and not ed.reload_step_button.isVisible()
     ed.sql.setPlainText("SELECT bad FROM")
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
     dialog.save_button.click()
     assert not dialog.saved_task and ed.sql.toPlainText() == "SELECT bad FROM"
+    ed.step_table.selectRow(0)
     ed.step_buttons[1].click()
     wait_for(lambda: ed.worker is None)
     assert not ed.steps and ed.sql.toPlainText() == "SELECT bad FROM"
@@ -416,6 +422,7 @@ def test_double_click_edits_step_in_place_and_preserves_following_steps(applicat
     pos = table.visualItemRect(table.item(0, 2)).center()
     QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
     QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=pos)
+    wait_for(lambda: not ed.preview_busy)
     application.processEvents()
     assert application.activeModalWidget() is None
     assert ed.sql.isEnabled() and ed.sql.height() > 0 and ed.sql.toPlainText() == first["sql"]
@@ -423,14 +430,15 @@ def test_double_click_edits_step_in_place_and_preserves_following_steps(applicat
     assert set(ed.sql.catalog.tables) == {("jobs",)}
     ed.sql.setPlainText("SELECT missing FROM jobs")
     wait_for(lambda: "missing" in ed.sql_panel.diagnostic.text())
-    assert ed.preview.model().result.rows == ((2,),)
+    filtered = ((2, "PEND", 22), (1, "PEND", 18))
+    assert ed.preview.model().result.rows == filtered
     register_step(ed, "total")
     assert ed.status.text() == tr("plan.duplicate")
     ed.step_name.setText("filtered")
     ed.apply_button.click()
     wait_for(lambda: not ed.preview_busy)
     assert ed.steps == [first, second] and ed.reload_step_button.isVisible()
-    assert ed.preview.model().result.rows == ((2,),)
+    assert ed.preview.model().result.rows == filtered
     table.selectRow(1)
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
     ed.edit()
@@ -442,7 +450,7 @@ def test_double_click_edits_step_in_place_and_preserves_following_steps(applicat
     wait_for(lambda: not ed.preview_busy)
     assert ed.preview.model().result.rows == ((1,),), ed.status.text()
     assert len(ed.steps) == 2 and ed.steps[1] == second and ed.steps[0]["input"] == "jobs"
-    assert ed.sql.toPlainText() == 'SELECT * FROM "total"' and not ed.has_unapplied_changes
+    assert ed.sql.toPlainText() == "" and not ed.has_unapplied_changes
     assert ("total",) in ed.sql.catalog.tables
     assert ed.apply_button.toolTip() == tr("plan.register")
     dialog.reject()
@@ -464,19 +472,24 @@ def test_switch_step_confirms_only_unsaved_input(window, sources, monkeypatch):
     monkeypatch.setattr(CdwMessageBox, "question", confirm)
     ed.step_name.setText("draft")
     ed.step_table.cellDoubleClicked.emit(0, 2)
+    wait_for(lambda: not ed.preview_busy)
     assert prompts == [tr("plan.discard_for_edit").format(name="first")]
     ed.step_table.cellDoubleClicked.emit(1, 1)
+    wait_for(lambda: not ed.preview_busy)
     assert ed.step_name.text() == "second" and len(prompts) == 1
     ed.sql.setPlainText("changed SQL")
     ed.step_table.cellDoubleClicked.emit(1, 2)
+    wait_for(lambda: not ed.preview_busy)
     assert ed.sql.toPlainText() == "changed SQL" and len(prompts) == 1
     ed.step_table.cellDoubleClicked.emit(0, 1)
+    wait_for(lambda: not ed.preview_busy)
     assert len(prompts) == 2 and ed.sql.toPlainText() == steps[0]["sql"]
     ed.step_name.setText("renamed")
     ed.step_table.cellDoubleClicked.emit(1, 2)
+    wait_for(lambda: not ed.preview_busy)
     assert len(prompts) == 3 and ed.step_name.text() == "second"
     ed.apply_button.click()
-    assert ed.steps == steps and ed.sql.toPlainText() == 'SELECT * FROM "second"'
+    assert ed.steps == steps and ed.sql.toPlainText() == ""
     assert not ed.has_unapplied_changes
     dialog.reject()
 
@@ -504,9 +517,13 @@ def test_add_step_starts_a_draft_without_changing_preview(application, window, s
     QTest.mouseClick(button, Qt.LeftButton)
     application.processEvents()
     assert prompts == [tr("plan.discard_for_new")]
-    assert ed.sql.height() > 0 and ed.sql.toPlainText() == 'SELECT * FROM "jobs"'
+    assert ed.sql.height() > 0 and ed.sql.toPlainText() == ""
     assert not ed.step_name.text() and not ed.steps and not ed.apply_button.isEnabled()
     assert ed.preview.model().result is previous and not ed.preview_busy
+    ed.step_name.setText("first")
+    assert not ed.apply_button.isEnabled()
+    ed.sql.setPlainText('SELECT * FROM "jobs"')
+    assert ed.has_draft
     register_step(ed, "first")
     assert ed.steps[0]["input"] == "jobs"
     dialog.reject()
@@ -528,17 +545,27 @@ def test_add_step_switches_from_saved_edit_to_last_checked_step(window, sources,
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: next(answers))
     ed.edit_sql(0)
     ed.add_step_button.click()
-    assert ed.sql.toPlainText() == 'SELECT * FROM "filtered"' and not ed.step_name.text()
+    assert ed.sql.toPlainText() == "" and not ed.step_name.text()
     ed.edit_sql(0)
     ed.sql.setPlainText("SELECT id FROM jobs")
     ed.add_step_button.click()
     assert ed.step_name.text() == "filtered" and ed.sql.toPlainText() == "SELECT id FROM jobs"
     assert ed.step_table.currentRow() == 0 and ed.reload_step_button.isVisible()
     ed.add_step_button.click()
-    assert ed.sql.toPlainText() == 'SELECT * FROM "filtered"' and not ed.step_name.text()
+    assert ed.sql.toPlainText() == "" and not ed.step_name.text()
     assert ed.step_table.currentRow() == -1 and not ed.step_table.selectedItems()
     assert not ed.reload_step_button.isVisible() and ed.apply_button.toolTip() == tr("plan.register")
     assert ed.steps == [first, skipped] and ed.preview.model().result is previous and not ed.preview_busy
+    def prepare(dlg):
+        assert dlg.base.currentData() == "filtered"
+        dlg.fields["count"].setText("1")
+        dlg.sql_button.click()
+        return dlg.result()
+
+    monkeypatch.setattr(StepDialog, "exec", prepare)
+    ed.configure("limit")
+    assert 'FROM "filtered"' in ed.sql.toPlainText()
+    assert ed.steps == [first, skipped] and ed.preview.model().result is previous
     ed.sql.setPlainText("SELECT count(*) FROM filtered")
     register_step(ed, "total")
     assert ed.steps[:2] == [first, skipped] and ed.steps[2]["input"] == "filtered"
@@ -554,6 +581,7 @@ def test_inline_edit_reload_and_unchecked_sql_step(window, sources):
     ed._commit([sources[0]], [step], source_index=0)
     wait_for(lambda: not ed.preview_busy)
     ed.step_table.cellDoubleClicked.emit(0, 1)
+    wait_for(lambda: not ed.preview_busy)
     assert ed.sql.toPlainText() == 'SELECT * FROM "jobs" LIMIT 2'
     assert ed.toolbar.heading.text() == "SQL"
     assert not ed.reload_step_button.text() and ed.reload_step_button.toolTip() == tr("plan.reload_step")
@@ -910,7 +938,7 @@ def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window
     assert ed.step_name.rect().contains(ed.apply_button.geometry())
     assert ed.apply_button.geometry().right() == ed.step_name.rect().right()
     assert ed.step_name.textMargins().right() >= ed.apply_button.width() >= ed.apply_button.sizeHint().width()
-    assert ed.step_name.placeholderText() == "단계 이름"
+    assert ed.step_name.placeholderText() == "새 단계 이름"
     assert ed.load_button.parentWidget() is ed.step_buttons[0].parentWidget() is ed.sidebar
     assert ed.load_button.y() < ed.source_table.y() < ed.step_buttons[0].y() < ed.step_table.y()
     headers = [ed.step_table.horizontalHeaderItem(i).text() for i in range(ed.step_table.columnCount())]
@@ -966,7 +994,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         wait_for(lambda: ed.worker is None)
         assert ed.preview is preview and ed.actions.isEnabled(), ed.status.text()
         assert ed.preview.model().result.columns == tuple(ed.schemas[source.alias])
-        assert sources[0].alias in ed.sql.toPlainText()
+        assert not ed.sql.toPlainText()
     assert ed.sources == list(sources[:2])
     for spec in (JOIN, PIVOT):
         def fill():
@@ -1074,6 +1102,7 @@ def test_offline_task_page_runs_without_starting_scheduler(application, window, 
     window.show_page(PageId.TASKS)
     page = window.page(PageId.TASKS)
     page.table.selectRow(0)
+    assert page.run_button.text() == "실행"
     page.run_button.click()
     idle(application, window)
     assert not service.schedules.server_status()["running"]
@@ -1199,6 +1228,27 @@ def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
     d.reject()
 
 
+def test_appending_source_keeps_draft_and_validates_registered_steps(window, sources):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    ed._commit([sources[0]], [], source_index=0)
+    wait_for(lambda: not ed.preview_busy)
+    ed.sql.setPlainText("SELECT id FROM jobs WHERE cpu > 20")
+    register_step(ed, "filtered")
+    ed.sql.setPlainText('SELECT * FROM "filtered"')
+    ed._commit(list(sources[:2]), ed.steps, source_index=1)
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.preview.model().result.rows == ((1, "kim"), (2, "lee"))
+    assert ed.validated and ("filtered",) in ed.sql.catalog.tables
+    assert ed.has_draft and ed.sql.toPlainText() == 'SELECT * FROM "filtered"'
+    ed.step_table.cellClicked.emit(0, 2)
+    wait_for(lambda: not ed.inspect_timer.isActive() and not ed.preview_busy)
+    assert ed.preview.model().result.rows == ((2,),)
+    assert ed.has_draft and ed.sql.toPlainText() == 'SELECT * FROM "filtered"'
+    dialog.reject()
+
+
 def test_auto_registration_and_step_preview(window, sources, monkeypatch):
     d = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
     d.show()
@@ -1211,12 +1261,14 @@ def test_auto_registration_and_step_preview(window, sources, monkeypatch):
     for size in ("2", "1"):
         configure_helper(ed, "limit", lambda dlg: dlg.fields["count"].setText(size), monkeypatch)
     assert [s["name"] for s in ed.steps] == [KINDS["limit"], KINDS["limit"] + " 2"]
+    assert ed.steps[1]["input"] == ed.steps[0]["name"] and not ed.sql.toPlainText()
     assert ed.preview.model().rowCount() == 1 and not ed.has_unapplied_changes
     ed.step_table.cellClicked.emit(0, 2)
     wait_for(lambda: not ed.inspect_timer.isActive() and not ed.preview_busy)
     assert ed.preview.model().rowCount() == 2 and ed.validated
     assert all(s.get("enabled", True) for s in ed.steps)
     ed.step_table.cellDoubleClicked.emit(0, 2)
+    wait_for(lambda: not ed.preview_busy)
     QTest.qWait(20)
     assert ed.sql.height() and ed.step_name.text() == KINDS["limit"]
     d.reject()

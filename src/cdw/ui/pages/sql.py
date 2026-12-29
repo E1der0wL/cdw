@@ -107,6 +107,7 @@ class SqlPage(BasePage):
         self.query_split = query_split = CdwSectionSplitter(Qt.Vertical)
         query_split.setObjectName("query_split")
         self.sql_panel = SqlEditorPanel(theme=self.theme, inset=True)
+        self.fold_button = self.sql_panel.fold_button
         self.sql_panel.requested.connect(self._configure_helper)
         self.sql_editor = self.sql_panel.editor
         self.sql_editor.setObjectName("sql_editor")
@@ -130,8 +131,7 @@ class SqlPage(BasePage):
         self.redo_button = self.results.redo_button
         self.database_button = self.results.database_button
         query_split.addWidget(self.results)
-        query_split.setStretchFactor(1, 1)
-        query_split.setSizes(SqlPage.QUERY_SPLIT_SIZES)
+        self.sql_panel.bind_splitter(query_split, self.QUERY_SPLIT_SIZES)
         split.addWidget(query_split)
         split.setStretchFactor(1, 1)
         split.setSizes(SqlPage.SCHEMA_SPLIT_SIZES)
@@ -269,9 +269,7 @@ class SqlPage(BasePage):
         except (CdwError, ValueError, KeyError) as error:
             self.log(str(error))
             return
-        if not self.sql_editor.height():
-            self.query_split.setSizes(self.QUERY_SPLIT_SIZES)
-        self.sql_editor.setFocus()
+        self.sql_panel.focus_editor()
 
     def run_query(self) -> None:
         if not self.query_button.isEnabled():
@@ -360,9 +358,7 @@ class SqlPage(BasePage):
         table = item.data(0, Qt.UserRole)
         if table and not self.controller.busy:
             self.sql_panel.replace_query(self.PREVIEW_SQL.format(table=table))
-            if not self.sql_editor.height():
-                self.query_split.setSizes(self.QUERY_SPLIT_SIZES)
-            self.sql_editor.setFocus()
+            self.sql_panel.focus_editor()
 
     def _completed(self, operation: str, value) -> None:
         if not self.controller.accepting:

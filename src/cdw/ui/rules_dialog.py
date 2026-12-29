@@ -13,7 +13,7 @@ from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.row_editor import RowEditor
 from cdw.ui.value_mappings import ValueMappingTable
 from cdw.ui.widgets import (
-    CdwActionLineEdit, CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwIconButton,
+    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwIconButton, CdwPathEdit,
     CdwDoubleSpinBox, CdwFileDialog, CdwFormLayout, CdwHBoxLayout, CdwLabel,
     CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
 )
@@ -39,10 +39,9 @@ class RulesDialog(CdwDialog):
         self.edit_button.clicked.connect(self._edit_json)
         row.addWidget(self.edit_button)
         self.form.addRow(tr("units.rules"), source)
-        self.rules_path_edit = CdwActionLineEdit(path or "", action_text=tr("ui.preset_dialog.labels.browse"),
-                                                 action_icon=IconName.FOLDER, theme=self.theme)
+        self.rules_path_edit = CdwPathEdit(path or "", caption=tr("units.rules"), file_filter=tr("units.filter"),
+                                           action_text=tr("ui.preset_dialog.labels.browse"), theme=self.theme)
         self.rules_path_edit.setObjectName("unit_rules_path")
-        self.rules_path_edit.action_button.clicked.connect(self._browse)
         self.form.addRow(tr("units.json"), self.rules_path_edit)
         self.threshold = CdwDoubleSpinBox(theme=self.theme)
         self.threshold.setObjectName("unit_min_match_ratio")
@@ -64,6 +63,7 @@ class RulesDialog(CdwDialog):
         self.add_mapping.clicked.connect(lambda: self.mapping_table.add_rule())
         layout.addWidget(mappings_editor, 1)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
+        self.rules_path_edit.path_selected.connect(self.feedback.hide)
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         buttons = CdwDialogButtonBox(theme=self.theme)
@@ -86,12 +86,6 @@ class RulesDialog(CdwDialog):
         self.form.setRowVisible(hidden, False)
         self.form.setRowVisible(shown, True)
         self.feedback.hide()
-
-    def _browse(self):
-        path, _ = CdwFileDialog.getOpenFileName(self, tr("units.rules"), self.rules_path_edit.text(), tr("units.filter"))
-        if path:
-            self.rules_path_edit.setText(path)
-            self.feedback.hide()
 
     @property
     def path(self):

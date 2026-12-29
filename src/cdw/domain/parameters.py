@@ -141,7 +141,12 @@ def validate_template(arguments, parameters, tokens):
 def expand(arguments, parameters, values, tokens):
     supplied = parameter_values(parameters, values)
     resolved = {p.id: p.resolve(supplied.get(p.id, p.default)) for p in parameters}
-    if not parameters:
+    return render_arguments(arguments, tokens, resolved)
+
+
+def render_arguments(arguments, tokens, resolved):
+    """Insert already resolved values into the literal argument list."""
+    if not tokens:
         return tuple(arguments)
     output = []
     remaining = iter(tokens)

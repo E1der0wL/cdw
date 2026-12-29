@@ -14,7 +14,7 @@ from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.serialization import preset_to_dict, preset_from_dict
 from cdw.infrastructure.server_wire import WireCodec
-from cdw.ui.preset_inputs import Chip, TokenCommand
+from cdw.ui.preset_inputs import Chip, TokenCommand, format_command_line
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.ui.pages.base import PageId
 from cdw.ui.parameters import ParameterDialog, ParameterEdit
@@ -166,6 +166,45 @@ def test_literal_and_token_in_same_argument_across_process_and_metadata(window):
         replace(preset, tokens=(ArgumentToken(2, 0, token.parameter.id, "-u"),))
 
 
+@pytest.mark.parametrize("table", [None, "jobs"])
+def test_only_argument_rows_scroll_and_command_stays_visible(application, window, table):
+    params = tuple(Parameter(f"arg{i}", kind="integer", required=i == 0) for i in range(24))
+    preset = replace(template(window.service), executable="example", arguments=("",) * len(params),
+                     parameters=params, tokens=tuple(ArgumentToken(i, 0, p.id, f"--arg{i}")
+                                                     for i, p in enumerate(params)))
+    dialog = ParameterDialog(preset, window, table=table)
+    dialog.show()
+    application.processEvents()
+    try:
+        inputs = dialog.inputs
+        bar = inputs.scroll.verticalScrollBar()
+        assert bar.maximum() > 0
+        assert inputs.preview.toPlainText() == "example --arg0 <arg0>"
+        inputs.fields["arg0"].setText("bad")
+        dialog.submit_button.click()
+        application.processEvents()
+        assert dialog.isVisible() and dialog.feedback.text()
+        assert inputs.preview.toPlainText() == "example --arg0 <arg0>"
+        inputs.fields["arg0"].setText("42")
+        command_position = inputs.preview.mapToGlobal(inputs.preview.rect().topLeft())
+        if table:
+            table_position = dialog.table.mapToGlobal(dialog.table.rect().topLeft())
+            assert table_position.y() < inputs.scroll.mapToGlobal(inputs.scroll.rect().topLeft()).y()
+        bar.setValue(bar.maximum())
+        inputs.fields["arg23"].setText("7")
+        application.processEvents()
+        assert inputs.preview.mapToGlobal(inputs.preview.rect().topLeft()) == command_position
+        assert inputs.preview.isVisible() and inputs.preview.toPlainText() == "example --arg0 42 --arg23 7"
+        assert not inputs.fields["arg23"].visibleRegion().isEmpty()
+        assert inputs.fields["arg0"].visibleRegion().isEmpty()
+        if table:
+            assert dialog.table.mapToGlobal(dialog.table.rect().topLeft()) == table_position
+        dialog.submit_button.click()
+        assert dialog.result() and inputs.preview.toPlainText() == format_command_line(dialog.bound.command.argv)
+    finally:
+        dialog.close()
+
+
 def test_collect_arguments_into_two_tables(application, window):
     s = window.service
     p = s.save_preset(template(s))
@@ -174,9 +213,10 @@ def test_collect_arguments_into_two_tables(application, window):
     idle(application, window)
     for i, name in enumerate(("jobs1", "jobs2"), start=1):
         def fill(dialog):
+            assert dialog.inputs.preview.isVisible() and dialog.inputs.preview.isReadOnly()
+            assert "<user>" in dialog.inputs.preview.toPlainText()
             dialog.inputs.fields["user"].setText("user " + str(i))
-            dialog.inputs.toggle.click()
-            assert "user " + str(i) in dialog.inputs.preview.text()
+            assert "user " + str(i) in dialog.inputs.preview.toPlainText()
             dialog.table.setText(name)
         modal(application, page.collect_button.click, ParameterDialog, fill)
         idle(application, window)

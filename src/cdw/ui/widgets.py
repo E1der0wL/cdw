@@ -168,9 +168,43 @@ class CdwActionLineEdit(CdwLineEdit):
 
     def _layout_action(self, *_):
         style = self.theme.current
-        width = style.metric("field_button_width")
+        width = 0 if self.action_button.isHidden() else style.metric("field_button_width")
         self.action_button.setGeometry(self.width() - width, 0, width, max(0, self.height() - style.metric("border")))
         self.setTextMargins(0, 0, width, 0)
+
+
+class CdwPathEdit(CdwActionLineEdit):
+    """An editable path with a trailing picker. None restores plain text entry."""
+
+    path_selected = Signal()
+
+    def __init__(self, text="", *, kind="file", caption="", file_filter="", directory="", action_text=None, theme=None):
+        super().__init__(text, action_text=action_text or tr("common.choose"), action_icon=IconName.FOLDER, theme=theme)
+        self.caption = caption
+        self.file_filter = file_filter
+        self.directory = str(directory)
+        self.set_path_kind(kind)
+        self.action_button.clicked.connect(self._browse)
+
+    def set_path_kind(self, kind):
+        self.kind = kind
+        self.action_button.setVisible(kind is not None)
+        self._layout_action()
+
+    def _browse(self):
+        start = self.text().strip() or self.directory
+        parent = self.window()
+        if self.kind == "directory":
+            path = CdwFileDialog.getExistingDirectory(parent, self.caption, start)
+        elif self.kind == "file":
+            path, _ = CdwFileDialog.getOpenFileName(parent, self.caption, start, self.file_filter)
+        elif self.kind == "save":
+            path, _ = CdwFileDialog.getSaveFileName(parent, self.caption, start, self.file_filter)
+        else:
+            return
+        if path:
+            self.setText(path)
+            self.path_selected.emit()
 
 
 class CdwColorEdit(CdwActionLineEdit):
@@ -310,6 +344,8 @@ class CdwSqlEditor(CdwPlainTextEdit):
 class CdwQueryEditor(CdwSqlEditor):
     """Let the results take the editor's full height while the section header stays visible."""
 
+    foldedChanged = Signal(bool)
+
     def __init__(self, *, theme=None):
         super().__init__(theme=theme)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
@@ -322,6 +358,9 @@ class CdwQueryEditor(CdwSqlEditor):
         super().resizeEvent(event)
         # A zero-height text field must not accept invisible edits or Tab focus.
         self.setEnabled(event.size().height() > 0)
+        folded = event.size().height() == 0
+        if folded != (event.oldSize().height() == 0):
+            self.foldedChanged.emit(folded)
 
 
 class CdwCard(StyledWidgetMixin, QFrame):
@@ -992,18 +1031,32 @@ class CdwFileDialog(StyledWidgetMixin, QFileDialog):
         self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
 
     @classmethod
+    def getExistingDirectory(cls, parent=None, caption="", directory=""):
+        dialog = cls(parent, caption, directory)
+        dialog.setFileMode(QFileDialog.Directory)
+        dialog.setOption(QFileDialog.ShowDirsOnly, True)
+        try:
+            return dialog.selectedFiles()[0] if dialog.exec() == QDialog.Accepted else ""
+        finally:
+            dialog.deleteLater()
+
+    @classmethod
     def getOpenFileName(cls, parent=None, caption="", directory="", filter=""):
         dialog = cls(parent, caption, directory, filter)
         dialog.setFileMode(QFileDialog.ExistingFile)
-        if dialog.exec() == QDialog.Accepted:
-            return dialog.selectedFiles()[0], dialog.selectedNameFilter()
-        return "", ""
+        return dialog._pick_file()
 
     @classmethod
     def getSaveFileName(cls, parent=None, caption="", directory="", filter="", *, confirm_overwrite=True):
         dialog = cls(parent, caption, directory, filter)
         dialog.setAcceptMode(QFileDialog.AcceptSave)
         dialog.setOption(QFileDialog.DontConfirmOverwrite, not confirm_overwrite)
-        if dialog.exec() == QDialog.Accepted:
-            return dialog.selectedFiles()[0], dialog.selectedNameFilter()
-        return "", ""
+        return dialog._pick_file()
+
+    def _pick_file(self):
+        try:
+            if self.exec() == QDialog.Accepted:
+                return self.selectedFiles()[0], self.selectedNameFilter()
+            return "", ""
+        finally:
+            self.deleteLater()

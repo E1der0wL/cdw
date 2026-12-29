@@ -73,6 +73,7 @@ class PlanEditor(CdwWidget):
         self._editing = None
         self._validated = None
         self._schema_plan = None
+        self._displayed_plan = None
         self._pending = None
         self._refresh_steps = False
         self.cancel = threading.Event()
@@ -123,16 +124,14 @@ class PlanEditor(CdwWidget):
         self.actions = self.sql_panel.actions
         self.menu = self.sql_panel.menu
         style = dict(variant=ButtonVariant.TOOL, theme=self.theme)
-        self.fold_button = CdwIconButton(tr("plan.fold"), icon=IconName.CHEVRON_DOWN, icon_rotation=180, **style)
-        self.fold_button.clicked.connect(self._toggle_sql)
-        self.toolbar.row.insertWidget(self.toolbar.row.indexOf(self.actions), self.fold_button)
+        self.fold_button = self.sql_panel.fold_button
         self.reload_step_button = CdwIconButton(tr("plan.reload_step"), icon=IconName.REFRESH, **style)
         self.reload_step_button.clicked.connect(self._reload_step)
         self.reload_step_button.hide()
         self.toolbar.row.addWidget(self.reload_step_button)
         self.step_name = CdwActionLineEdit(action_text=tr("plan.register"), action_icon=IconName.CHECK,
                                            theme=self.theme)
-        self.step_name.setPlaceholderText(tr("plan.step_name"))
+        self.step_name.setPlaceholderText(tr("plan.new_step_name"))
         self.step_name.setAccessibleName(tr("plan.step_name"))
         self.step_name.setObjectName("plan_step_name")
         self.step_name.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -142,8 +141,6 @@ class PlanEditor(CdwWidget):
         self.apply_button = self.step_name.action_button
         self.apply_button.clicked.connect(self.apply_draft)
         self.sql = self.sql_panel.editor
-        self.sql.setPlaceholderText(tr("plan.manual_help"))
-        self.sql.setPlainText(self._base_query())
         self.sql.textChanged.connect(self._sql_changed)
         self.preview = CdwResultTableView(theme=self.theme)
         self.preview.setModel(ResultTableModel(self.preview, theme=self.theme))
@@ -151,10 +148,7 @@ class PlanEditor(CdwWidget):
         self.split.setObjectName("plan_query_split")
         self.split.addWidget(self.sql_panel)
         self.split.addWidget(self.preview)
-        self.split.setStretchFactor(1, 1)
-        self._expanded_sizes = self.INITIAL_SPLIT
-        self.split.setSizes(self.INITIAL_SPLIT)
-        self.split.splitterMoved.connect(self._sync_fold)
+        self.sql_panel.bind_splitter(self.split, self.INITIAL_SPLIT)
         workspace.addWidget(self.split, 1)
         self.status = CdwLabel(tr("plan.hint") if self.sources else "", theme=self.theme)
         self.status.setWordWrap(True)
@@ -182,16 +176,12 @@ class PlanEditor(CdwWidget):
         return next((s["name"] for s in reversed(self.steps) if s.get("enabled", True)),
                     self.sources[0].alias if self.sources else None)
 
-    def _base_query(self):
-        return self.service.plan_sql(self.sources, (), base=self._base_name())
-
     @property
     def has_draft(self):
         if edit := self._editing:
             return (self.sql.toPlainText() != edit.original_sql or
                     self.step_name.text().strip() != self.steps[edit.index]["name"])
-        text = self.sql.toPlainText()
-        return bool(self.sources and text.strip() and text != self._base_query())
+        return bool(self.sql.toPlainText().strip())
 
     @property
     def has_unapplied_changes(self):
@@ -224,11 +214,8 @@ class PlanEditor(CdwWidget):
         enabled = item.checkState() == Qt.Checked
         if enabled == step.get("enabled", True):
             return
-        preserve = self._editing is not None or self.sql.toPlainText() != self._base_query()
         self.steps = self.steps.copy()
         self.steps[index] = dict(step, enabled=enabled)
-        if not preserve:
-            self._reset_draft()
         self.schemas = {s.alias: self.schemas[s.alias] for s in self.sources if s.alias in self.schemas}
         self._update_catalog()
         if self.worker:
@@ -241,13 +228,9 @@ class PlanEditor(CdwWidget):
         return dict(kind="sql", name=name, input=base, sql=self.sql.toPlainText())
 
     def _draft_steps(self):
-        if not self._editing and not self.has_draft:
+        if not self.sql.toPlainText().strip():
             return []
         return [self._sql_step(self._new_name(tr("plan.current_sql"), self.steps))]
-
-    def _reset_draft(self):
-        self.sql_panel.reset_chain()
-        self.sql.setPlainText(self._base_query())
 
     def apply_draft(self):
         if self.worker or not self.apply_button.isEnabled():
@@ -301,14 +284,11 @@ class PlanEditor(CdwWidget):
             return
 
         def accept():
-            preserve = not applying and self.sql.toPlainText() != self._base_query()
             self.steps = steps
             if applying:
                 self._finish_edit()
-            elif not preserve:
-                self._reset_draft()
             self._refresh()
-            if index >= 0:
+            if not applying and index >= 0:
                 self.step_table.selectRow(index)
             self._show_status(tr("plan.all_steps"))
 
@@ -354,17 +334,16 @@ class PlanEditor(CdwWidget):
             self.status.setText(str(exc))
             return
         sources_changed = sources != self.sources
-        preserve = self._editing is not None or bool(sources and self.sql.toPlainText().strip()
-                                                    and self.sql.toPlainText() != self._base_query())
+        appended = bool(self.sources and source_index == len(self.sources) and sources[:-1] == self.sources)
         self.sources, self.steps = sources, steps
-        if not preserve:
-            self._reset_draft()
         if sources_changed:
             self.schemas = {}
         self._refresh()
         if not sources:
             self._validated = None
             self._schema_plan = None
+            self._displayed_plan = None
+            self._finish_edit()
             self.preview.model().set_result(None)
             self.status.clear()
             self.service.clear_preview()
@@ -373,6 +352,9 @@ class PlanEditor(CdwWidget):
             self.source_table.selectRow(source_index)
         if sources_changed and source_index is None and not self._used:
             self.status.setText(tr("plan.hint"))
+        elif appended and steps:
+            # Validate the final query and refresh its catalog before showing the new cached input.
+            self.run_preview(steps=tuple(steps), then=lambda: self.run_preview(steps=(), source=source_index))
         elif sources_changed and not steps:
             self.run_preview(steps=(), source=source_index or 0)
         else:
@@ -431,7 +413,7 @@ class PlanEditor(CdwWidget):
             return True
         if self._editing:
             self.step_table.selectRow(self._editing.index)
-        self._focus_sql()
+        self.sql_panel.focus_editor()
         return False
 
     def add_step(self):
@@ -440,16 +422,16 @@ class PlanEditor(CdwWidget):
         self.inspect_timer.stop()
         if not self._confirm_switch(tr("plan.discard_for_new")):
             return
-        self.step_table.setCurrentCell(-1, -1)
         self._finish_edit()
-        self._focus_sql()
+        self.sql_panel.focus_editor()
 
     def edit_sql(self, index):
         self.inspect_timer.stop()
         if self.worker or not 0 <= index < len(self.steps):
             return
         if self._editing and self._editing.index == index:
-            self._focus_sql()
+            self.sql_panel.focus_editor()
+            self._preview_through(index)
             return
         step = self.steps[index]
         try:
@@ -462,26 +444,7 @@ class PlanEditor(CdwWidget):
         self._editing = _StepEdit(index, text)
         self._edit_controls()
         self._reload_step()
-
-    def _sync_fold(self):
-        expanded = bool(self.sql.height())
-        self.fold_button.set_icon_rotation(180 if expanded else 0)
-        label = tr("plan.fold") if expanded else tr("plan.expand")
-        self.fold_button.setToolTip(label)
-        self.fold_button.setAccessibleName(label)
-
-    def _toggle_sql(self):
-        if self.sql.height():
-            self._expanded_sizes = self.split.sizes()
-            self.split.setSizes([0, self.split.height()])
-        else:
-            self.split.setSizes(self._expanded_sizes)
-        self._sync_fold()
-
-    def _focus_sql(self):
-        if not self.sql.height():
-            self._toggle_sql()
-        self.sql.setFocus()
+        self._preview_through(index)
 
     def _reload_step(self):
         if not self._editing or self.worker:
@@ -492,7 +455,7 @@ class PlanEditor(CdwWidget):
         self.step_name.setText(self.steps[self._editing.index]["name"])
         self.sql.setPlainText(self._editing.original_sql)
         self._restore_status()
-        self._focus_sql()
+        self.sql_panel.focus_editor()
 
     def keyPressEvent(self, event):
         # Do not let Escape dismiss the whole task dialog while editing SQL.
@@ -504,6 +467,7 @@ class PlanEditor(CdwWidget):
     def _edit_controls(self):
         self._update_catalog()
         edit = self._editing
+        self.step_name.setPlaceholderText(tr("plan.step_name") if edit else tr("plan.new_step_name"))
         self.reload_step_button.setVisible(edit is not None)
         label = tr("plan.apply") if edit else tr("plan.register")
         self.apply_button.setAccessibleName(label)
@@ -512,8 +476,10 @@ class PlanEditor(CdwWidget):
 
     def _finish_edit(self):
         self._editing = None
+        self.step_table.setCurrentCell(-1, -1)
         self.step_name.clear()
-        self._reset_draft()
+        self.sql_panel.reset_chain()
+        self.sql.clear()
         self._edit_controls()
         self._restore_status()
 
@@ -545,7 +511,7 @@ class PlanEditor(CdwWidget):
                                           reserved=[s["name"] for s in self.steps], on_register=register)
             if step is not None:
                 self._insert_sql([*draft, step])
-                self._focus_sql()
+                self.sql_panel.focus_editor()
             return
         dialog = StepDialog(kind, schemas, self.steps[index], self)
         try:
@@ -616,11 +582,21 @@ class PlanEditor(CdwWidget):
 
     def _inspect(self):
         if self._inspect_step is not None:
-            row = self._inspect_step
-            steps = tuple(self.steps[:row + 1])
-            self.run_preview(steps=steps, label=tr("plan.until_step").format(name=steps[-1]["name"]))
+            self._preview_through(self._inspect_step)
         elif (row := self.source_table.currentRow()) >= 0:
             self.run_preview(steps=(), source=row)
+
+    def _preview_through(self, row):
+        steps = tuple(self.steps[:row + 1])
+        label = tr("plan.until_step").format(name=steps[-1]["name"])
+        # Inspecting a step twice, or editing it after a click, can reuse the visible rows.
+        shown = self._displayed_plan
+        if (shown and self.preview.model().result is not None and shown.sources == tuple(self.sources)
+                and shown.steps[:len(steps)] == steps
+                and not any(s.get("enabled", True) for s in shown.steps[len(steps):])):
+            self._show_status(label)
+            return
+        self.run_preview(steps=steps, label=label)
 
     def run_preview(self, *, refresh=False, steps=None, source=0, then=None, schema_only=False, label=None):
         self.inspect_timer.stop()
@@ -687,6 +663,7 @@ class PlanEditor(CdwWidget):
         self._update_catalog()
         self.actions.setEnabled(True)
         if result is not None:
+            self._displayed_plan = self._running_plan
             self._warnings = warnings
             self.preview.model().set_result(result)
             self.preview.fit_columns()

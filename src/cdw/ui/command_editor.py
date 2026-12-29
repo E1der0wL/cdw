@@ -13,7 +13,7 @@ from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.environment_table import EnvironmentTable
-from cdw.ui.widgets import CdwIconButton, CdwLineEdit, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwIconButton, CdwLineEdit, CdwPathEdit, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import AttachedToolbar
 
 
@@ -26,7 +26,8 @@ class CommandFields:
         self.command_edit.setPlaceholderText(tr("collection.preset.command_placeholder"))
         if editor is None:
             self.command_edit.setAccessibleDescription(tr("collection.preset.command_help"))
-        self.cwd_edit = CdwLineEdit(str(Path.cwd()), theme=theme)
+        self.cwd_edit = CdwPathEdit(str(Path.cwd()), kind="directory", caption=tr("collection.preset.workspace"),
+                                    theme=theme)
         self.cwd_edit.setObjectName("command_directory")
         self.cwd_edit.setPlaceholderText(tr("collection.editor.cwd_placeholder"))
         form.addRow(tr("collection.preset.command_tab"), self.command_edit)

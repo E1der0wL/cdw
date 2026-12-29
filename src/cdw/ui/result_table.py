@@ -7,7 +7,7 @@ from cdw.i18n import tr
 from dataclasses import replace
 
 from qtpy.QtCore import QIdentityProxyModel, QPoint, QRect, QAbstractTableModel, QModelIndex, Qt, Signal
-from qtpy.QtGui import QFontMetrics, QGuiApplication
+from qtpy.QtGui import QFontMetrics
 from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader
 
 from cdw.domain.contracts import QueryResult
@@ -610,7 +610,6 @@ class ResultTablePane(CdwWidget):
         self.header.setSectionResizeMode(QHeaderView.Interactive)
         self.header.filterRequested.connect(self.open_filter)
         self.view.filterRequested.connect(self.open_filter)
-        self.header.sectionClicked.connect(self._sort_header)
         self.filter_popup = None
         layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
         layout.addWidget(self.view)
@@ -624,12 +623,6 @@ class ResultTablePane(CdwWidget):
         indices = self.proxy.selection()
         result = self.source_model.result
         return result if indices is None else replace(result, rows=tuple(result.rows[index] for index in indices))
-
-    def _sort_header(self, column):
-        extend = bool(QGuiApplication.keyboardModifiers() & Qt.ShiftModifier)
-        previous = dict(self.proxy.sort_levels).get(column)
-        order = Qt.DescendingOrder if previous == Qt.AscendingOrder else Qt.AscendingOrder
-        self.proxy.sort(column, order, extend=extend)
 
     def open_filter(self, column: int):
         if not 0 <= column < self.source_model.columnCount():

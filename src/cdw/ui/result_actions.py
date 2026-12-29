@@ -10,7 +10,7 @@ from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, ExportFormat, validat
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.widgets import (
-    CdwActionLineEdit, CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwFileDialog,
+    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwPathEdit,
     CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
@@ -83,9 +83,10 @@ class ExportResultDialog(ResultActionDialog):
     def __init__(self, format, title, directory, parent=None, *, theme=None):
         super().__init__(TEXT["export_title"], parent, theme=theme)
         self.format = ExportFormat(format)
-        self.path_edit = CdwActionLineEdit(str(Path(directory) / (suggested_name(title) + ExportResultDialog.EXPORT_EXTENSIONS[self.format])),
-                                           action_text=TEXT["choose"], action_icon=IconName.FOLDER, theme=self.theme)
-        self.path_edit.action_button.clicked.connect(self._browse)
+        filename = suggested_name(title) + self.EXPORT_EXTENSIONS[self.format]
+        self.path_edit = CdwPathEdit(str(Path(directory) / filename), kind="save", caption=TEXT["export_title"],
+                                     file_filter=self.EXPORT_FILTERS[self.format], action_text=TEXT["choose"],
+                                     theme=self.theme)
         self.form.addRow(TEXT["file"], self.path_edit)
         self.delimiter_edit = CdwLineEdit(DEFAULT_EXPORT_DELIMITER, self, theme=self.theme)
         self.delimiter_edit.setAccessibleDescription(TEXT["delimiter_help"])
@@ -97,11 +98,6 @@ class ExportResultDialog(ResultActionDialog):
         self.path = None
         self.delimiter = DEFAULT_EXPORT_DELIMITER
         self.finish(TEXT["export"], self._accept)
-
-    def _browse(self):
-        path, _ = CdwFileDialog.getSaveFileName(self, TEXT["export_title"], self.path_edit.text(), ExportResultDialog.EXPORT_FILTERS[self.format])
-        if path:
-            self.path_edit.setText(path)
 
     def _accept(self):
         raw = self.path_edit.text().strip()

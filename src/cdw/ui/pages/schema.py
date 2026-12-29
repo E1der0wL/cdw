@@ -11,7 +11,8 @@ from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 from cdw.ui.schema_columns import SchemaColumns
 from cdw.ui.widgets import (
-    CdwButton, CdwComboBox, CdwFileDialog, CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwMenu, CdwMessageBox, CdwSection,
+    CdwActionLineEdit, CdwButton, CdwComboBox, CdwFileDialog, CdwHBoxLayout, CdwLabel, CdwLineEdit,
+    CdwMenu, CdwMessageBox, CdwSection,
 )
 
 
@@ -32,12 +33,12 @@ class SchemaPage(BasePage):
     def build_content(self):
         files = CdwSection(tr("dbfile.file"), theme=self.theme)
         self.content.addWidget(files)
-        self.open_button = CdwButton(tr("schema.open"), icon=IconName.FOLDER, theme=self.theme)
         self.create_button = CdwButton(tr("schema.create"), icon=IconName.ADD, theme=self.theme)
         self.refresh_button = CdwButton(tr("common.refresh"), icon=IconName.REFRESH, theme=self.theme)
-        for button in (self.open_button, self.create_button, self.refresh_button):
+        for button in (self.create_button, self.refresh_button):
             files.header.addWidget(button)
-        self.path_edit = CdwLineEdit(theme=self.theme)
+        self.path_edit = CdwActionLineEdit(action_text=tr("schema.open"), action_icon=IconName.FOLDER, theme=self.theme)
+        self.open_button = self.path_edit.action_button
         self.path_edit.setReadOnly(True)
         self.path_edit.setPlaceholderText(tr("schema.destination"))
         files.content.addWidget(self.path_edit)

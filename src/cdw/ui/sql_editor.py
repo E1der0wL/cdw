@@ -39,6 +39,9 @@ class SqlEditorPanel(CdwWidget):
         layout.addLayout(content, 1)
         self.toolbar = AttachedToolbar(tr("plan.sql_title"), theme=theme)
         self.heading = self.toolbar.heading
+        self.fold_button = CdwIconButton(tr("plan.fold"), icon=IconName.CHEVRON_DOWN, icon_rotation=180,
+                                         variant=ButtonVariant.TOOL, theme=theme)
+        self.toolbar.row.insertWidget(self.toolbar.row.indexOf(self.heading) + 1, self.fold_button)
         content.addWidget(self.toolbar)
         self.actions = CdwWidget(theme=theme)
         row = CdwHBoxLayout(self.actions, role=LayoutRole.FLUSH, theme=theme)
@@ -60,10 +63,36 @@ class SqlEditorPanel(CdwWidget):
         self.diagnostic.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.toolbar.row.addWidget(self.diagnostic, 1)
         self.editor = AssistedQueryEditor(theme=theme)
+        self.editor.foldedChanged.connect(self._sync_fold)
         self.editor.diagnosticChanged.connect(self.diagnostic.setText)
         self.editor.setProperty("cdwAttached", True)
         content.addWidget(self.editor, 1)
         self._chain = None
+
+    def bind_splitter(self, splitter, sizes):
+        self._splitter = splitter
+        self._expanded_sizes = sizes
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes(sizes)
+        self.fold_button.clicked.connect(self._toggle_sql)
+
+    def _sync_fold(self, folded):
+        self.fold_button.set_icon_rotation(0 if folded else 180)
+        label = tr("plan.expand") if folded else tr("plan.fold")
+        self.fold_button.setToolTip(label)
+        self.fold_button.setAccessibleName(label)
+
+    def _toggle_sql(self):
+        if self.editor.height():
+            self._expanded_sizes = self._splitter.sizes()
+            self._splitter.setSizes([0, self._splitter.height()])
+        else:
+            self._splitter.setSizes(self._expanded_sizes)
+
+    def focus_editor(self):
+        if not self.editor.height():
+            self._toggle_sql()
+        self.editor.setFocus()
 
     def reset_chain(self):
         self._chain = None

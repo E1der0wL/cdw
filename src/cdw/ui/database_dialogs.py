@@ -8,11 +8,10 @@ from qtpy.QtCore import QSignalBlocker
 from cdw.domain.contracts import CdwError, DuplicatePolicy, WriteMode
 from cdw.domain.plans import Destination
 from cdw.i18n import tr
-from cdw.ui.design.icons import IconName
 from cdw.ui.parameters import ParameterFields
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.unique_columns import duplicate_policy_combo
-from cdw.ui.widgets import CdwActionLineEdit, CdwComboBox, CdwFileDialog, CdwMessageBox
+from cdw.ui.widgets import CdwComboBox, CdwMessageBox, CdwPathEdit
 
 
 class CollectionDestination:
@@ -24,8 +23,8 @@ class CollectionDestination:
         self.service = service
         self.loaded = None
         self.schema = None
-        self.path_edit = CdwActionLineEdit(action_text=tr("common.choose"), action_icon=IconName.FOLDER,
-                                          theme=parent.theme)
+        self.path_edit = CdwPathEdit(caption=tr("dbfile.file"), file_filter=tr("ui.preset_dialog.file_filter"),
+                                     directory=service.config.data_directory, theme=parent.theme)
         self.table_combo = CdwComboBox(theme=parent.theme)
         self.table_combo.setEnabled(False)
         self.mode_combo = CdwComboBox(theme=parent.theme)
@@ -39,7 +38,7 @@ class CollectionDestination:
         form.addRow(tr("keys.conflict"), self.conflict_combo)
         form.setRowVisible(self.conflict_combo, False)
         self.table_combo.currentIndexChanged.connect(self._select_table)
-        self.path_edit.action_button.clicked.connect(self._browse)
+        self.path_edit.path_selected.connect(self.load)
         self.path_edit.textChanged.connect(self._clear)
         self.path_edit.editingFinished.connect(self.load)
         if target:
@@ -73,14 +72,6 @@ class CollectionDestination:
         self.table_combo.clear()
         self.table_combo.setEnabled(False)
         self._parent().feedback.clear()
-
-    def _browse(self):
-        folder = self.path_edit.text() or str(self.service.config.data_directory)
-        path, _ = CdwFileDialog.getOpenFileName(self._parent(), tr("dbfile.file"), folder,
-                                                tr("ui.preset_dialog.file_filter"))
-        if path:
-            self.path_edit.setText(path)
-            self.load()
 
     def load(self, selected=None):
         path = self.path_edit.text().strip()
@@ -143,7 +134,7 @@ class SaveDatabaseDialog(ResultActionDialog):
 
 class TaskSourceDialog(ResultActionDialog):
     def __init__(self, service, parent=None, *, theme=None):
-        super().__init__(tr("dbfile.input_title"), parent, theme=theme, scrollable=True)
+        super().__init__(tr("dbfile.input_title"), parent, theme=theme)
         self.inputs = None
         self.preset_error = ""
         self.service = service
@@ -153,14 +144,15 @@ class TaskSourceDialog(ResultActionDialog):
         self.preset_combo = CdwComboBox(theme=self.theme)
         for identifier, name, *_ in service.preset_choices():
             self.preset_combo.addItem(name, identifier)
-        self.path_edit = CdwActionLineEdit(action_text=tr("common.choose"), action_icon=IconName.FOLDER, theme=self.theme)
+        self.path_edit = CdwPathEdit(caption=tr("dbfile.file"), file_filter=tr("ui.preset_dialog.file_filter"),
+                                     theme=self.theme)
         self.table_combo = CdwComboBox(theme=self.theme)
         self.form.addRow(tr("dbfile.source"), self.source_combo)
         self.form.addRow(tr("common.preset"), self.preset_combo)
         self.preset_combo.currentIndexChanged.connect(self._parameters)
         self.form.addRow(tr("dbfile.file"), self.path_edit)
         self.form.addRow(tr("ui.preset_dialog.labels.table"), self.table_combo)
-        self.path_edit.action_button.clicked.connect(self._browse)
+        self.path_edit.path_selected.connect(self._tables)
         self.path_edit.textChanged.connect(self._reset_tables)
         self.path_edit.editingFinished.connect(self._tables)
         self.source_combo.currentIndexChanged.connect(self._toggle)
@@ -169,10 +161,14 @@ class TaskSourceDialog(ResultActionDialog):
         self.source_combo.setCurrentIndex(0 if self.preset_combo.count() else 1)
         self._parameters()
         self._toggle()
+        metric = "dialog_height" if self.inputs else "archive_dialog_height"
+        self.resize(self.width(), self.theme.current.metric(metric))
 
     def _parameters(self, *_args, values=None):
         if self.inputs is not None:
-            self.form.removeRow(self.inputs)
+            self.content.removeWidget(self.inputs)
+            self.inputs.hide()
+            self.inputs.deleteLater()
             self.inputs = None
         self.preset_error = ""
         if self.preset_combo.currentData():
@@ -180,7 +176,7 @@ class TaskSourceDialog(ResultActionDialog):
                 preset = self.service.get_preset(self.preset_combo.currentData())
                 if preset.parameters:
                     self.inputs = ParameterFields(preset, values or {}, theme=self.theme)
-                    self.form.insertRow(2, self.inputs)
+                    self.content.insertWidget(1, self.inputs, 1)
             except CdwError as exc:
                 self.preset_error = exc.details or str(exc)
         self._toggle()
@@ -189,17 +185,10 @@ class TaskSourceDialog(ResultActionDialog):
         file = self.source_combo.currentIndex() == 1
         self.form.setRowVisible(self.preset_combo, not file)
         if self.inputs is not None:
-            self.form.setRowVisible(self.inputs, not file)
+            self.inputs.setVisible(not file)
         self.form.setRowVisible(self.path_edit, file)
         self.form.setRowVisible(self.table_combo, file)
         self.feedback.setText("" if file else self.preset_error)
-
-    def _browse(self):
-        path, _ = CdwFileDialog.getOpenFileName(self, tr("dbfile.file"), self.path_edit.text(),
-                                                 tr("ui.preset_dialog.file_filter"))
-        if path:
-            self.path_edit.setText(path)
-            self._tables()
 
     def _reset_tables(self):
         self._loaded = None
