@@ -7,14 +7,16 @@ import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QTextCursor
 from qtpy.QtTest import QTest
+from qtpy.QtWidgets import QStyle, QStyleOptionButton
 
+from cdw.domain.appearance import AppearanceSettings
 from cdw.domain.contracts import CdwError, ExecutionPolicy
 from cdw.domain.schedules import WorkflowDefinition, WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.serialization import preset_to_dict, preset_from_dict
 from cdw.infrastructure.server_wire import WireCodec
-from cdw.ui.preset_inputs import Chip, TokenCommand, format_command_line
+from cdw.ui.preset_inputs import Chip, TokenCommand, format_command_line, split_arguments
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.ui.pages.base import PageId
 from cdw.ui.parameters import ParameterDialog, ParameterEdit
@@ -166,6 +168,30 @@ def test_literal_and_token_in_same_argument_across_process_and_metadata(window):
         replace(preset, tokens=(ArgumentToken(2, 0, token.parameter.id, "-u"),))
 
 
+def test_argument_checkbox_centers_on_label_at_each_scale(application, window):
+    dialog = ParameterDialog(template(window.service), window, table="jobs")
+    dialog.show()
+    box = dialog.inputs.fields["flag"]
+    label = dialog.inputs.scroll.widget().layout().labelForField(box)
+    try:
+        for scale, size in ((1.0, 10), (1.25, 13), (0.8, 8)):
+            window.theme.set_preferences(AppearanceSettings(ui_scale=scale, font_size=size))
+            application.processEvents()
+            dialog.inputs.scroll.ensureWidgetVisible(box)
+            option = QStyleOptionButton()
+            box.initStyleOption(option)
+            mark = box.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, box)
+            assert box.height() == label.height() >= window.theme.current.metric("control_height")
+            # Odd row heights allow half a pixel of rounding.
+            center = box.y() + mark.y() + mark.height() / 2
+            assert abs(center - (label.y() + label.height() / 2)) <= 0.5
+            checked = box.isChecked()
+            QTest.mouseClick(box, Qt.LeftButton, pos=mark.center())
+            assert box.isChecked() != checked
+    finally:
+        dialog.reject()
+
+
 @pytest.mark.parametrize("table", [None, "jobs"])
 def test_only_argument_rows_scroll_and_command_stays_visible(application, window, table):
     params = tuple(Parameter(f"arg{i}", kind="integer", required=i == 0) for i in range(24))
@@ -205,6 +231,83 @@ def test_only_argument_rows_scroll_and_command_stays_visible(application, window
         dialog.close()
 
 
+def test_collect_split_button_runs_defaults_or_opens_settings(application, window, monkeypatch):
+    service = window.service
+    base = template(service)
+    p = service.save_preset(replace(base, parameters=(replace(base.parameters[0], default="default"),
+                                                      *base.parameters[1:])))
+    page = window.page(PageId.SQL)
+    page.refresh_presets(p.id)
+    idle(application, window)
+    arrow = page.collect_options_button
+    assert arrow.isVisible() and arrow.isEnabled() and not arrow.text() and arrow.toolTip()
+    assert page.collect_button.geometry().right() + 1 == arrow.x()
+    with monkeypatch.context() as patch:
+        patch.setattr(ParameterDialog, "exec", lambda *_: pytest.fail("unexpected settings dialog"))
+        page.collect_button.click()
+        assert not arrow.isEnabled()
+        idle(application, window)
+    assert page.result_tabs.current_pane().current_result().rows == (("default", 2),)
+
+    def fill(dialog):
+        dialog.inputs.fields["user"].setText("me")
+        dialog.inputs.extra_edit.setText('-o "all delimiter=\'^\'"')
+        assert split_arguments(dialog.inputs.preview.toPlainText())[-3:] == ("me", "-o", "all delimiter='^'")
+        dialog.table.setText("custom")
+
+    modal(application, arrow.click, ParameterDialog, fill)
+    idle(application, window)
+    assert service.query(p.id, "select * from source.custom").rows == (("me", 4),)
+    assert service.get_preset(p.id) == p
+
+
+def test_extra_arguments_without_slots_and_task_source_edits(application, window):
+    service = window.service
+    code = "import json,sys; print(json.dumps([dict(value='|'.join(sys.argv[1:]))]))"
+    p = service.save_preset(replace(make_preset(service.config), arguments=("-c", code, "base")))
+    page = window.page(PageId.SQL)
+    page.refresh_presets(p.id)
+    idle(application, window)
+    extra = ("-o", "all delimiter='^'", "", "{x}", "$var", "a b", "한글", 'a"b')
+    text = format_command_line(extra)
+    assert split_arguments(text) == extra
+
+    def fill(dialog):
+        assert dialog.inputs.scroll is None and dialog.inputs.extra_edit.isVisible()
+        dialog.inputs.extra_edit.setText('"unfinished')
+        dialog.submit_button.click()
+        assert dialog.isVisible() and dialog.feedback.text()
+        dialog.inputs.extra_edit.setText(text)
+        dialog.table.setText("command_result")
+
+    modal(application, page.collect_options_button.click, ParameterDialog, fill)
+    idle(application, window)
+    expected = "|".join(("base", *extra))
+    assert service.query(p.id, "select * from source.command_result").rows == ((expected,),)
+
+    picker = SourcePicker(service.tasks, None, window)
+    picker.alias_edit.setText("a")
+    picker.inputs.extra_edit.setText(text)
+    picker.submit_button.click()
+    source = picker.selected()
+    assert source.extra_arguments == extra
+    again = SourcePicker(service.tasks, source, window)
+    assert split_arguments(again.inputs.extra_edit.text()) == extra
+    again.alias_edit.setText("b")
+    again.inputs.extra_edit.setText('"bad')
+    again.submit_button.click()
+    assert not again.result() and again.feedback.text()
+    again.inputs.extra_edit.setText('"two words"')
+    again.submit_button.click()
+    other = again.selected()
+    assert other.key != source.key and other.extra_arguments == ("two words",)
+    plan = TaskPlan((source, other), (dict(kind="sql", name="joined", input="a",
+                                         sql="select a.value, b.value from a cross join b"),))
+    assert TaskPlan.from_dict(json.loads(json.dumps(plan.to_dict()))) == plan
+    assert service.tasks.preview_plan(plan)[0].rows == ((expected, "base|two words"),)
+    assert service.get_preset(p.id) == p
+
+
 def test_collect_arguments_into_two_tables(application, window):
     s = window.service
     p = s.save_preset(template(s))
@@ -232,19 +335,21 @@ def test_task_inputs_distinct_and_restored(application, window, tmp_path):
     p = s.save_preset(template(s))
     picker = SourcePicker(s.tasks, None, window)
     picker.inputs.fields["user"].setText("Alice")
+    picker.inputs.extra_edit.setText('-q "long queue"')
     picker.alias_edit.setText("a")
     picker._run()
     source = picker.selected()
     assert source.preset_id == p.id
     again = SourcePicker(s.tasks, source, window)
     assert again.inputs.fields["user"].text() == "Alice"
+    assert again.inputs.extra_edit.text() == '-q "long queue"'
     again.reject()
     other = PlanSource("b", preset_id=p.id, parameters=((p.parameters[0].id, "Bob"),))
     assert source.key != other.key
     plan = TaskPlan((source, other), (dict(kind="sql", name="joined", input="a",
-                                           sql="select a.who, b.who from a cross join b"),))
+                                           sql="select a.who, b.who, a.argc from a cross join b"),))
     assert TaskPlan.from_dict(json.loads(json.dumps(plan.to_dict()))) == plan
-    assert s.tasks.preview_plan(plan)[0].rows == (("Alice", "Bob"),)
+    assert s.tasks.preview_plan(plan)[0].rows == (("Alice", "Bob", 4),)
     task = TaskDefinition("params", "Parameters", sys.executable,
         ("-c", "import sys; print(open(sys.argv[1], encoding='utf8').read())", "{input}"),
         str(tmp_path), dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(10, 65536), plan=plan)
@@ -267,14 +372,14 @@ def test_task_inputs_distinct_and_restored(application, window, tmp_path):
     again = SourcePicker(s.tasks, saved.plan.sources[0], window)
     assert again.inputs.fields["owner"].text() == "Alice"
     again.reject()
-    assert s.tasks.preview_plan(saved.plan, refresh=True)[0].rows == (("Alice", "Bob"),)
-    assert json.loads(s.tasks.run_task(task.id).stdout)["rows"] == [["Alice", "Bob"]]
+    assert s.tasks.preview_plan(saved.plan, refresh=True)[0].rows == (("Alice", "Bob", 4),)
+    assert json.loads(s.tasks.run_task(task.id).stdout)["rows"] == [["Alice", "Bob", 4]]
     s.schedules.start_server()
     run_id = s.schedules.run_workflow(workflow.id)
     wait_for(lambda: s.schedules.get_run(run_id).finished_at)
     record = s.schedules.get_run(run_id)
     assert record.state == WorkflowRunState.SUCCEEDED, record.details
-    assert json.loads(record.stdout)["rows"] == [["Alice", "Bob"]]
+    assert json.loads(record.stdout)["rows"] == [["Alice", "Bob", 4]]
 
 
 def test_id_conflicts_and_deleted_inputs(window):

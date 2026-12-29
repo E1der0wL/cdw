@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from cdw.branding import APP_NAME
 from cdw.domain.filtering import ColumnKind
-from cdw.domain.parameters import ArgumentToken, Parameter, expand, validate_template
+from cdw.domain.parameters import ArgumentToken, Parameter, expand, extra_argv, validate_template
 from cdw.domain.parsing import ColumnUnit, ParseSpec, validate_csv_delimiter
 from cdw.domain.sql_names import MEMORY_STORAGE_KEY, SOURCE_SCHEMA, source_table_name
 
@@ -314,11 +314,11 @@ class Preset:
         return CommandSpec(self.executable, self.arguments, self.working_directory,
                            self.environment, None, self.encoding)
 
-    def bind(self, values=None, table_name=None) -> Preset:
-        if not self.parameters and not values and not table_name:
+    def bind(self, values=None, table_name=None, *, extra_arguments=()) -> Preset:
+        if not self.parameters and not values and not table_name and extra_arguments == ():
             return self
         try:
-            arguments = expand(self.arguments, self.parameters, values, self.tokens)
+            arguments = expand(self.arguments, self.parameters, values, self.tokens) + extra_argv(extra_arguments)
         except (TypeError, ValueError) as exc:
             raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc
         return replace(self, arguments=arguments, parameters=(), tokens=(), table_name=table_name or self.table_name)

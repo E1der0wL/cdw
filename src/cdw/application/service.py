@@ -105,8 +105,10 @@ class ApplicationService:
         self._collection.recover()
 
     def collect(self, preset_id: str, cancel: threading.Event | None = None,
-                on_progress: Callable[[Progress], None] | None = None, *, parameters=None, table_name=None) -> CollectionResult:
-        return self.collect_definition(self.get_preset(preset_id).bind(parameters, table_name), cancel, on_progress)
+                on_progress: Callable[[Progress], None] | None = None, *, parameters=None,
+                table_name=None, extra_arguments=()) -> CollectionResult:
+        preset = self.get_preset(preset_id).bind(parameters, table_name, extra_arguments=extra_arguments)
+        return self.collect_definition(preset, cancel, on_progress)
 
     def _check_owner(self, preset):
         owner = self._collected_tables.get(preset.table_name.casefold())

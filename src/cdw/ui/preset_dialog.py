@@ -28,6 +28,7 @@ class PresetDialog(CdwDialog):
         self.service = service
         self.original = preset
         self.preview_values = {}
+        self.preview_extra = ()
         self.saved_preset = None
         self._preset_id = preset.id if preset else str(uuid4())
         self._preview_controller = PreviewController(service, self)
@@ -145,11 +146,13 @@ class PresetDialog(CdwDialog):
         try:
             candidate = self._candidate(preview=True)
             if candidate.parameters and previous is None:
-                dialog = ParameterDialog(candidate, self, values=self.preview_values)
+                dialog = ParameterDialog(candidate, self, values=self.preview_values,
+                                         extra_arguments=self.preview_extra)
                 try:
                     if not dialog.exec():
                         return
                     self.preview_values = dialog.parameters
+                    self.preview_extra = dialog.extra_arguments
                     candidate = dialog.bound
                 finally:
                     dialog.deleteLater()

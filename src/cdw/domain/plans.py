@@ -3,7 +3,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from cdw.domain.contracts import DuplicatePolicy, TABLE_NAME_PATTERN, WriteMode
-from cdw.domain.parameters import valid_parameter_id
+from cdw.domain.parameters import extra_argv, valid_parameter_id
 from cdw.i18n import tr
 
 
@@ -21,16 +21,20 @@ class PlanSource:
     schema: str = ""
     table: str = ""
     parameters: tuple[tuple[str, str], ...] = ()
+    extra_arguments: tuple[str, ...] = ()
 
     @property
     def key(self):
         """Aliases of the same physical input share a capture."""
-        return (self.preset_id, self.parameters) if self.preset_id else (self.path, self.schema, self.table)
+        if self.preset_id:
+            return self.preset_id, self.parameters, self.extra_arguments
+        return self.path, self.schema, self.table
 
     def __post_init__(self):
         _name(self.alias)
+        object.__setattr__(self, "extra_arguments", extra_argv(self.extra_arguments))
         pairs = self.parameters
-        if (not isinstance(pairs, (tuple, list)) or (pairs and not self.preset_id)
+        if (not isinstance(pairs, (tuple, list)) or ((pairs or self.extra_arguments) and not self.preset_id)
                 or any(not isinstance(p, (list, tuple)) or len(p) != 2 or
                        any(not isinstance(v, str) or "\0" in v for v in p) for p in pairs)
                 or any(not valid_parameter_id(key) for key, _ in pairs) or len(dict(pairs)) != len(pairs)):

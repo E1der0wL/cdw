@@ -39,8 +39,8 @@ class InteractiveTasks:
         self.tasks = tasks
         self.reservations = reservations
 
-    def collect(self, preset_id, cancel=None, progress=None, *, parameters=None, table_name=None):
-        preset = self.service.get_preset(preset_id).bind(parameters, table_name)
+    def collect(self, preset_id, cancel=None, progress=None, *, parameters=None, table_name=None, extra_arguments=()):
+        preset = self.service.get_preset(preset_id).bind(parameters, table_name, extra_arguments=extra_arguments)
         key = self.reservations.table(preset)
         if not self.reservations.acquire(key):
             raise CdwError(ErrorCode.INTERNAL, tr("server.table_busy"))
@@ -49,7 +49,8 @@ class InteractiveTasks:
         finally:
             self.reservations.release(key)
 
-    def run_source_task(self, task_id, preset_id=None, path=None, table=None, *, cancel=None, progress=None, parameters=None):
+    def run_source_task(self, task_id, preset_id=None, path=None, table=None, *, cancel=None, progress=None,
+                        parameters=None, extra_arguments=()):
         cancel = cancel or threading.Event()
         task = self.tasks.get_task(task_id)
         if task.plan or not task.requires_input or bool(preset_id) == bool(path):
@@ -63,7 +64,7 @@ class InteractiveTasks:
             data = self.service.read_database(path, *table, cancel)
             context = TaskInputContext(str(uuid4()), table[1], datetime.now(timezone.utc).isoformat())
             return self.tasks.run_definition(task, data, cancel, context=context)
-        preset = self.service.get_preset(preset_id).bind(parameters)
+        preset = self.service.get_preset(preset_id).bind(parameters, extra_arguments=extra_arguments)
         key = self.reservations.table(preset)
         if not self.reservations.acquire(key):
             raise CdwError(ErrorCode.INTERNAL, tr("server.table_busy"))

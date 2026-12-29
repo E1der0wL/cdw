@@ -138,6 +138,14 @@ def validate_template(arguments, parameters, tokens):
         raise ValueError(tr("args.invalid"))
 
 
+def extra_argv(arguments):
+    """Keep trailing arguments as literal argv entries, including empty strings."""
+    if (not isinstance(arguments, (list, tuple))
+            or any(not isinstance(arg, str) or "\0" in arg for arg in arguments)):
+        raise ValueError(tr("args.invalid"))
+    return tuple(arguments)
+
+
 def expand(arguments, parameters, values, tokens):
     supplied = parameter_values(parameters, values)
     resolved = {p.id: p.resolve(supplied.get(p.id, p.default)) for p in parameters}

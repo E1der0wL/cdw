@@ -316,8 +316,10 @@ class RemoteApplicationService:
     def database_tables(self, path):
         return self.client.run("database_tables", str(path))
 
-    def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None, parameters=None):
-        return self.client.run("run_source_task", task_id, preset_id, str(path) if path else None, table, cancel=cancel, parameters=parameters)
+    def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None,
+                        parameters=None, extra_arguments=()):
+        return self.client.run("run_source_task", task_id, preset_id, str(path) if path else None, table,
+                               cancel=cancel, parameters=parameters, extra_arguments=extra_arguments)
 
     def save_edits(self, snapshot_id, edits):
         return self.client.run("save_edits", snapshot_id, edits)

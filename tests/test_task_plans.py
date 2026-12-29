@@ -762,6 +762,7 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     assert not page.selected_preset_id
     assert not page.collect_button.isEnabled() and not page.edit_button.isEnabled()
     assert page.collect_button.text() == "DB 연결됨"
+    assert page.collect_options_button.isHidden() and not page.collect_options_button.isEnabled()
     assert page.result_tabs.count() == 0
     tree.itemDoubleClicked.emit(people, 1)
     idle(application, window)
@@ -780,6 +781,7 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     assert not tree.linked_items and page.selected_preset_id == preset.id
     assert page.collect_button.isEnabled() and page.edit_button.isEnabled()
     assert page.collect_button.text() == "수집"
+    assert not page.collect_options_button.isHidden() and page.collect_options_button.isEnabled()
     assert page.sql_editor.toPlainText() == "SELECT 42"
 
 

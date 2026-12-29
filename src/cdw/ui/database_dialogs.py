@@ -9,6 +9,7 @@ from cdw.domain.contracts import CdwError, DuplicatePolicy, WriteMode
 from cdw.domain.plans import Destination
 from cdw.i18n import tr
 from cdw.ui.parameters import ParameterFields
+from cdw.ui.preset_inputs import InvalidCommandLine
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.unique_columns import duplicate_policy_combo
 from cdw.ui.widgets import CdwComboBox, CdwMessageBox, CdwPathEdit
@@ -161,10 +162,10 @@ class TaskSourceDialog(ResultActionDialog):
         self.source_combo.setCurrentIndex(0 if self.preset_combo.count() else 1)
         self._parameters()
         self._toggle()
-        metric = "dialog_height" if self.inputs else "archive_dialog_height"
+        metric = "dialog_height" if self.inputs and self.inputs.scroll else "archive_dialog_height"
         self.resize(self.width(), self.theme.current.metric(metric))
 
-    def _parameters(self, *_args, values=None):
+    def _parameters(self, *_args, values=None, extra_arguments=()):
         if self.inputs is not None:
             self.content.removeWidget(self.inputs)
             self.inputs.hide()
@@ -174,9 +175,8 @@ class TaskSourceDialog(ResultActionDialog):
         if self.preset_combo.currentData():
             try:
                 preset = self.service.get_preset(self.preset_combo.currentData())
-                if preset.parameters:
-                    self.inputs = ParameterFields(preset, values or {}, theme=self.theme)
-                    self.content.insertWidget(1, self.inputs, 1)
+                self.inputs = ParameterFields(preset, values or {}, extra_arguments=extra_arguments, theme=self.theme)
+                self.content.insertWidget(1, self.inputs, 1)
             except CdwError as exc:
                 self.preset_error = exc.details or str(exc)
         self._toggle()
@@ -217,9 +217,10 @@ class TaskSourceDialog(ResultActionDialog):
                 self.source = {"preset_id": self.preset_combo.currentData()}
                 if self.inputs is not None:
                     try:
-                        self.source["parameters"] = self.inputs.values()
-                    except CdwError as exc:
-                        self.feedback.setText(exc.details or str(exc))
+                        values, extra, _ = self.inputs.bind()
+                        self.source.update(parameters=values, extra_arguments=extra)
+                    except (CdwError, InvalidCommandLine) as exc:
+                        self.feedback.setText(getattr(exc, "details", "") or str(exc))
                         return
                 self.accept()
                 return

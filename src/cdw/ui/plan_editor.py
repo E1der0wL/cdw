@@ -33,7 +33,7 @@ class SourcePicker(TaskSourceDialog):
         if old and old.preset_id:
             self.source_combo.setCurrentIndex(0)
             self.preset_combo.setCurrentIndex(self.preset_combo.findData(old.preset_id))
-            self._parameters(values=dict(old.parameters))
+            self._parameters(values=dict(old.parameters), extra_arguments=old.extra_arguments)
         elif old:
             self.source_combo.setCurrentIndex(1)
             self.path_edit.setText(old.path)
@@ -48,7 +48,7 @@ class SourcePicker(TaskSourceDialog):
         alias = self.alias_edit.text().strip()
         if "preset_id" in self.source:
             return PlanSource(alias or self.preset_combo.currentText(), preset_id=self.source["preset_id"],
-                              parameters=tuple(self.source.get("parameters", {}).items()))
+                              parameters=tuple(self.source["parameters"].items()), extra_arguments=self.source["extra_arguments"])
         schema, table = self.source["table"]
         return PlanSource(alias or table, path=self.source["path"], schema=schema, table=table)
 

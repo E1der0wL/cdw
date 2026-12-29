@@ -16,7 +16,7 @@ from cdw.ui.parameters import ParameterDialog
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
-from cdw.ui.widgets import (CdwButton, CdwFileDialog, CdwIconButton, CdwMessageBox,
+from cdw.ui.widgets import (CdwButton, CdwFileDialog, CdwHBoxLayout, CdwIconButton, CdwMessageBox,
                             CdwSection, CdwSectionSplitter, CdwVBoxLayout)
 
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
@@ -82,7 +82,12 @@ class SqlPage(BasePage):
         self.edit_button.clicked.connect(self.edit_preset)
         self.collect_button = CdwButton(SqlPage.TEXT["collect"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY)
         self.collect_button.setObjectName("collect")
+        self.collect_button.setProperty("cdwSplit", "main")
         self.collect_button.clicked.connect(self.collect)
+        self.collect_options_button = CdwIconButton(tr("args.configure"), variant=ButtonVariant.PRIMARY,
+                                                    icon=IconName.CHEVRON_DOWN)
+        self.collect_options_button.setProperty("cdwSplit", "options")
+        self.collect_options_button.clicked.connect(lambda: self.collect(configure=True))
         for button in (self.new_button, self.edit_button, self.attach_button):
             catalog.header.addWidget(button)
         self.detach_button = CdwIconButton(tr("dbfile.detach"), icon=IconName.CLOSE)
@@ -102,7 +107,10 @@ class SqlPage(BasePage):
         self.schema_tree.sql_requested.connect(self._open_sql)
         self.schema_tree.itemSelectionChanged.connect(self._set_busy)
         catalog.content.addWidget(self.schema_tree, 1)
-        catalog.content.addWidget(self.collect_button)
+        collect_row = CdwHBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
+        collect_row.addWidget(self.collect_button, 1)
+        collect_row.addWidget(self.collect_options_button)
+        catalog.content.addLayout(collect_row)
         split.addWidget(catalog)
         self.query_split = query_split = CdwSectionSplitter(Qt.Vertical)
         query_split.setObjectName("query_split")
@@ -188,7 +196,7 @@ class SqlPage(BasePage):
             self.refresh_presets(dialog.saved_preset.id)
         dialog.deleteLater()
 
-    def collect(self) -> None:
+    def collect(self, *, configure=False) -> None:
         identifier = self.selected_preset_id
         if not identifier or self.controller.busy:
             return
@@ -198,15 +206,21 @@ class SqlPage(BasePage):
             self.error_requested.emit(exc)
             return
         options = {}
-        if preset.parameters:
-            selected = self.schema_tree.currentItem().data(0, Qt.UserRole)
+        if not configure and preset.parameters:
+            try:
+                preset.bind()
+            except CdwError:
+                configure = True
+        if configure:
+            selected = self.schema_tree.selectedItems()[0].data(0, Qt.UserRole)
             table = next((t.display_name for t in self.schema_tree.tables if t.name == selected), preset.table_name)
             dialog = ParameterDialog(preset, self, table=table)
             try:
                 if not dialog.exec():
                     return
                 preset = dialog.bound
-                options = dict(parameters=dialog.parameters, table_name=preset.table_name)
+                options = dict(parameters=dialog.parameters, extra_arguments=dialog.extra_arguments,
+                               table_name=preset.table_name)
             finally:
                 dialog.deleteLater()
         if self.controller.collect(identifier, **options):
@@ -341,7 +355,12 @@ class SqlPage(BasePage):
             self.collect_button.setText(self.TEXT["connected" if linked else "collect"])
             self.collect_button.icon_name = icon
             self.collect_button._refresh_icon()
+            self.collect_options_button.setVisible(not linked)
+            self.collect_button.setProperty("cdwSplit", "" if linked else "main")
+            self.collect_button.style().unpolish(self.collect_button)
+            self.collect_button.style().polish(self.collect_button)
         self.collect_button.setEnabled(selected and not busy)
+        self.collect_options_button.setEnabled(selected and not busy)
         self.sql_editor.setReadOnly(busy)
         self._update_helpers()
         self.schema_tree.setEnabled(not busy)

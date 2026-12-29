@@ -43,6 +43,8 @@
   "args.checked": "선택할 때",
   "args.unchecked": "해제할 때",
   "args.fields": "인자",
+  "args.extra": "추가 인자",
+  "args.configure": "수집 설정",
   "args.command": "실행 명령어",
   "args.text": "문자열",
   "args.integer": "정수",

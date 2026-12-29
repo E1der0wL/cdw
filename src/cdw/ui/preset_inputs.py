@@ -36,7 +36,7 @@ def format_command_line(argv: tuple[str, ...]) -> str:
     return " ".join(quote(value) for value in argv)
 
 
-def split_command_line(text: str) -> tuple[str, ...]:
+def split_arguments(text: str) -> tuple[str, ...]:
     """Tokenize arguments only. Never expand variables, globs or shell operators."""
     lexer = shlex.shlex(text, posix=True)
     lexer.whitespace_split = True
@@ -45,9 +45,13 @@ def split_command_line(text: str) -> tuple[str, ...]:
         # Paths such as C:\tools\app.exe must keep their backslashes.
         lexer.escape = ""
     try:
-        argv = tuple(lexer)
+        return tuple(lexer)
     except ValueError as error:
         raise InvalidCommandLine(tr("collection.preset.invalid_quotes")) from error
+
+
+def split_command_line(text: str) -> tuple[str, ...]:
+    argv = split_arguments(text)
     if not argv or not argv[0].strip():
         raise InvalidCommandLine(tr("collection.preset.missing_command"))
     return argv

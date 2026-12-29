@@ -17,6 +17,9 @@ QLabel {{ background: transparent; border: none; }}
 QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled_text}; }}
 QPushButton {{ border: {border_width}px solid {border}; border-radius: {radius}px;
     padding: {padding_y}px {padding_x}px; }}
+QPushButton[cdwSplit="main"] {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
+QPushButton[cdwSplit="options"] {{ border-top-left-radius: 0; border-bottom-left-radius: 0; }}
+QPushButton[cdwVariant="primary"][cdwSplit="options"]:enabled {{ border-left-color: {on_accent}; }}
 QPushButton[cdwVariant="navigation"] {{ text-align: left; }}
 QPushButton[cdwCompact="true"] {{ text-align: center; padding-left: 0; padding-right: 0; }}
 QPushButton[cdwCell="true"] {{ border: none; border-bottom: {border_width}px solid {border}; border-radius: 0; padding: 0; }}

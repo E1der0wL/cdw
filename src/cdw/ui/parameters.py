@@ -9,7 +9,7 @@ from cdw.domain.parameters import Parameter, render_arguments
 from cdw.i18n import tr
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.plan_step import FieldRows
-from cdw.ui.preset_inputs import format_command_line
+from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (
     CdwComboBox, CdwFormLayout, CdwLabel, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
@@ -94,14 +94,40 @@ class ParameterEdit(ResultActionDialog):
 
 
 class ParameterFields(CdwWidget):
-    def __init__(self, preset, values, *, theme):
+    def __init__(self, preset, values, *, extra_arguments=(), theme):
         super().__init__(theme=theme)
         self.preset = preset
         self.fields = {}
         layout = CdwVBoxLayout(self, theme=theme)
-        layout.addWidget(CdwLabel(tr("args.fields"), role=TextRole.SECTION_HEADING, theme=theme))
-        self.scroll = CdwScrollArea(theme=theme)
-        self.scroll.setAccessibleName(tr("args.fields"))
+        self.scroll = None
+        if preset.parameters:
+            layout.addWidget(CdwLabel(tr("args.fields"), role=TextRole.SECTION_HEADING, theme=theme))
+            self.scroll = CdwScrollArea(theme=theme)
+            self.scroll.setAccessibleName(tr("args.fields"))
+            self.scroll.setWidget(self._parameter_rows(values))
+            layout.addWidget(self.scroll, 1)
+        extra = CdwFormLayout(role=LayoutRole.FORM, theme=theme)
+        self.extra_edit = CdwLineEdit(format_command_line(extra_arguments), theme=theme)
+        self.extra_edit.setAccessibleName(tr("args.extra"))
+        extra.addRow(tr("args.extra"), self.extra_edit)
+        layout.addLayout(extra)
+        layout.addWidget(CdwLabel(tr("args.command"), role=TextRole.SECTION_HEADING, theme=theme))
+        self.preview = CdwPlainTextEdit(theme=theme, code=True, compact=True)
+        self.preview.setAccessibleName(tr("args.command"))
+        self.preview.setReadOnly(True)
+        self.preview.setTabChangesFocus(True)
+        self.preview.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        layout.addWidget(self.preview)
+        self.extra_edit.textChanged.connect(self._show_command)
+        for w in self.fields.values():
+            signal = w.toggled if isinstance(w, QCheckBox) else (
+                w.currentIndexChanged if isinstance(w, CdwComboBox) else w.textChanged)
+            signal.connect(self._show_command)
+        self._show_command()
+
+    def _parameter_rows(self, values):
+        theme = self.theme
+        preset = self.preset
         body = CdwWidget(theme=theme)
         form = CdwFormLayout(body, role=LayoutRole.FORM, theme=theme)
         for p in preset.parameters:
@@ -123,20 +149,7 @@ class ParameterFields(CdwWidget):
             widget.setAccessibleName(p.title)
             form.addRow(p.title + (" *" if p.required else ""), widget)
             self.fields[p.name] = widget
-        self.scroll.setWidget(body)
-        layout.addWidget(self.scroll, 1)
-        layout.addWidget(CdwLabel(tr("args.command"), role=TextRole.SECTION_HEADING, theme=theme))
-        self.preview = CdwPlainTextEdit(theme=theme, code=True, compact=True)
-        self.preview.setAccessibleName(tr("args.command"))
-        self.preview.setReadOnly(True)
-        self.preview.setTabChangesFocus(True)
-        self.preview.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        layout.addWidget(self.preview)
-        for w in self.fields.values():
-            signal = w.toggled if isinstance(w, QCheckBox) else (
-                w.currentIndexChanged if isinstance(w, CdwComboBox) else w.textChanged)
-            signal.connect(self._show_command)
-        self._show_command()
+        return body
 
     def _inputs(self):
         data = {}
@@ -150,10 +163,10 @@ class ParameterFields(CdwWidget):
                 data[key] = widget.text()
         return data
 
-    def values(self):
+    def bind(self, table_name=None):
         data = self._inputs()
-        self.preset.bind(data)
-        return data
+        extra = split_arguments(self.extra_edit.text())
+        return data, extra, self.preset.bind(data, table_name, extra_arguments=extra)
 
     def _show_command(self, *_):
         data = self._inputs()
@@ -165,31 +178,38 @@ class ParameterFields(CdwWidget):
                 # Only the display uses placeholders. Submission always validates the actual values.
                 resolved[p.id] = f"<{p.title}>"
         args = render_arguments(self.preset.arguments, self.preset.tokens, resolved)
-        self.preview.setPlainText(format_command_line((self.preset.executable, *args)))
+        raw = self.extra_edit.text()
+        try:
+            command = format_command_line((self.preset.executable, *args, *split_arguments(raw)))
+        except InvalidCommandLine:
+            # Keep an unfinished quote visible while the user types.
+            command = format_command_line((self.preset.executable, *args)) + " " + raw
+        self.preview.setPlainText(command)
 
 
 class ParameterDialog(ResultActionDialog):
-    def __init__(self, preset, parent, *, table=None, values=None):
+    def __init__(self, preset, parent, *, table=None, values=None, extra_arguments=()):
         super().__init__(preset.name, parent, theme=parent.theme)
         self.table = None
         if table is not None:
             self.table = CdwLineEdit(table or preset.table_name, theme=self.theme)
             self.form.addRow(tr("ui.preset_dialog.labels.table"), self.table)
-        self.inputs = ParameterFields(preset, values or {}, theme=self.theme)
+        self.inputs = ParameterFields(preset, values or {}, extra_arguments=extra_arguments, theme=self.theme)
         self.content.addWidget(self.inputs, 1)
         self.feedback.hide()
         self.finish(tr("ui.pages.sql.text.collect") if self.table else tr("collection.preset.preview"), self._submit)
         style = self.theme.current
-        rows = self.inputs.scroll.widget().sizeHint().height()
-        height = self.minimumSizeHint().height() - self.inputs.scroll.minimumSizeHint().height() + rows
+        height = self.minimumSizeHint().height()
+        if scroll := self.inputs.scroll:
+            height += scroll.widget().sizeHint().height() - scroll.minimumSizeHint().height()
         self.resize(self.width(), min(height, style.metric("dialog_height")))
 
     def _submit(self):
         try:
-            self.parameters = self.inputs.values()
-            self.bound = self.inputs.preset.bind(self.parameters, self.table.text().strip() if self.table else None)
-        except CdwError as exc:
-            self.feedback.setText(exc.details or str(exc))
+            table = self.table.text().strip() if self.table else None
+            self.parameters, self.extra_arguments, self.bound = self.inputs.bind(table)
+        except (CdwError, InvalidCommandLine) as exc:
+            self.feedback.setText(getattr(exc, "details", "") or str(exc))
             self.feedback.show()
             return
         self.accept()

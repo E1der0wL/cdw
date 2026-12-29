@@ -44,11 +44,14 @@ class DesktopService(ApplicationService):
         self.schedules = DesktopSchedules(self, self.tasks)
         self._interactive = InteractiveTasks(self, self.tasks, Reservations())
 
-    def collect(self, preset_id, cancel=None, on_progress=None, *, parameters=None, table_name=None):
-        return self._interactive.collect(preset_id, cancel, on_progress, parameters=parameters, table_name=table_name)
+    def collect(self, preset_id, cancel=None, on_progress=None, *, parameters=None, table_name=None, extra_arguments=()):
+        return self._interactive.collect(preset_id, cancel, on_progress, parameters=parameters,
+                                         table_name=table_name, extra_arguments=extra_arguments)
 
-    def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None, parameters=None):
-        return self._interactive.run_source_task(task_id, preset_id, path, table, cancel=cancel, parameters=parameters)
+    def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None,
+                        parameters=None, extra_arguments=()):
+        return self._interactive.run_source_task(task_id, preset_id, path, table, cancel=cancel,
+                                                 parameters=parameters, extra_arguments=extra_arguments)
 
     def run_result_task(self, task_id, snapshot_id, row_indices, cancel=None):
         return self._interactive.run_result_task(task_id, snapshot_id, row_indices, cancel)

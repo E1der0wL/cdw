@@ -2,7 +2,9 @@
 
 from qtpy.QtCore import QEvent, QSize, Qt
 from qtpy.QtGui import QFontMetrics
-from qtpy.QtWidgets import QFormLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from qtpy.QtWidgets import (
+    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QRadioButton, QSizePolicy, QVBoxLayout, QWidget,
+)
 
 from cdw.ui.design.icons import IconName, IconVariant
 from cdw.ui.design.manager import ThemeManager
@@ -169,6 +171,10 @@ class CdwHBoxLayout(StyledLayoutMixin, QHBoxLayout):
         self._bind_layout(role, theme)
 
 
+class _IndicatorLabel(CdwLabel):
+    CONTROL = True
+
+
 class CdwFormLayout(StyledLayoutMixin, QFormLayout):
     def __init__(self, *args, role=LayoutRole.FORM, theme=None):
         super().__init__(*args)
@@ -180,5 +186,12 @@ class CdwFormLayout(StyledLayoutMixin, QFormLayout):
 
     def addRow(self, *args):
         if args and isinstance(args[0], str):
-            args = (CdwLabel(args[0], theme=self.theme), *args[1:])
+            field = args[1] if len(args) == 2 else None
+            if isinstance(field, (QCheckBox, QRadioButton)) and not field.text():
+                # A textless native button otherwise keeps its tiny fixed height at the row's top.
+                field.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+                label = _IndicatorLabel(args[0], theme=self.theme)
+            else:
+                label = CdwLabel(args[0], theme=self.theme)
+            args = (label, *args[1:])
         return super().addRow(*args)
