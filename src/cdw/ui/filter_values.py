@@ -1,5 +1,6 @@
 """Checkbox selection views for result column filters."""
 
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from qtpy.QtCore import QAbstractListModel, QModelIndex, Qt
@@ -95,15 +96,25 @@ class GroupedValues(CdwTreeWidget):
         return None if keys == self._all_keys else frozenset(keys)
 
 
+@dataclass(frozen=True)
+class ValueIndex:
+    search_text: tuple[str, ...]
+    keys: frozenset
+
+    @classmethod
+    def build(cls, values):
+        return cls(tuple(item.label.casefold() for item in values), frozenset(item.key for item in values))
+
+
 class ValueListModel(QAbstractListModel):
     """Keep selection independent of search and materialize only visible cells."""
 
-    def __init__(self, values, selected, all_label, parent):
+    def __init__(self, values, selected, all_label, parent, index):
         super().__init__(parent)
         self._values = self._visible = values
-        self._search_text = tuple(value.label.casefold() for value in values)
-        self._keys = frozenset(value.key for value in values)
-        self._checked = set(self._keys if selected is None else selected & self._keys)
+        self._search_text = index.search_text
+        self._keys = index.keys
+        self._checked = self._keys if selected is None else set(selected & self._keys)
         self._all_label = all_label
 
     def rowCount(self, parent=QModelIndex()):
@@ -131,10 +142,12 @@ class ValueListModel(QAbstractListModel):
             return False
         checked = Qt.CheckState(value) == Qt.Checked
         if not index.row():
-            self._checked = set(self._keys) if checked else set()
+            self._checked = self._keys if checked else set()
             self._refresh()
         else:
             key = self._visible[index.row() - 1].key
+            if self._checked is self._keys:
+                self._checked = set(self._keys)
             (self._checked.add if checked else self._checked.discard)(key)
             self.dataChanged.emit(index, index, [Qt.CheckStateRole])
             self.dataChanged.emit(self.index(0), self.index(0), [Qt.CheckStateRole])
@@ -152,8 +165,13 @@ class ValueListModel(QAbstractListModel):
         self.endResetModel()
 
     def select_visible(self, selected):
-        update = self._checked.update if selected else self._checked.difference_update
-        update(value.key for value in self._visible)
+        if self._visible is self._values:
+            self._checked = self._keys if selected else set()
+        else:
+            if self._checked is self._keys:
+                self._checked = set(self._keys)
+            update = self._checked.update if selected else self._checked.difference_update
+            update(value.key for value in self._visible)
         self._refresh()
 
     def selected_keys(self):
@@ -161,10 +179,10 @@ class ValueListModel(QAbstractListModel):
 
 
 class VirtualValues(CdwTableView):
-    def __init__(self, values, selected, labels, theme):
+    def __init__(self, values, selected, labels, theme, index):
         super().__init__(theme=theme)
         self.setItemDelegate(IndicatorDelegate(self))
-        self.setModel(ValueListModel(values, selected, labels["all"], self))
+        self.setModel(ValueListModel(values, selected, labels["all"], self, index))
         self.setSelectionMode(self.SelectionMode.NoSelection)
         self.setShowGrid(False)
         self.horizontalHeader().hide()

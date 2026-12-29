@@ -12,17 +12,17 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from qtpy.QtCore import Qt, QTimer
+from qtpy.QtCore import Qt
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QLineEdit
+from qtpy.QtWidgets import QApplication
 
 from cdw.application.tasks import TaskService
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, CommandMode, ErrorCode, ExecutionPolicy, QueryResult
 from cdw.domain.filtering import ColumnKind
 from cdw.domain.tasks import TaskDefinition, TaskInputContext, TaskInputFormat
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.task_editor import TaskEditor
 from cdw.ui.pages.tasks import TasksPage
 
 
@@ -250,40 +250,28 @@ def test_tasks_page_registers_and_edits_without_executing(app, tmp_path):
     page = TasksPage(service)
     page.show()
     app.processEvents()
-    failures = []
-
-    def register():
-        dialog = app.activeModalWidget()
-        try:
-            assert isinstance(dialog, TaskDialog)
-            dialog.name_edit.setText("입력 확인")
-            dialog.command_edit.setText(f'"{sys.executable}" -c "print(\'ready\')"')
-            dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(TaskInputFormat.NONE))
-            dialog.environment_editor.load_environment({"TASK_MODE": "saved"})
-            QTest.mouseClick(dialog.save_button, Qt.LeftButton)
-        except Exception as exc:
-            failures.append(exc)
-            if dialog is not None:
-                dialog.reject()
-
     try:
-        QTimer.singleShot(50, register)
         QTest.mouseClick(page.new_button, Qt.LeftButton)
-        assert not failures, failures
+        editor = page.editor
+        assert isinstance(editor, TaskEditor) and editor.window() is page
+        editor.name_edit.setText("입력 확인")
+        editor.command_edit.setText(f'"{sys.executable}" -c "print(\'ready\')"')
+        editor.format_combo.setCurrentIndex(editor.format_combo.findData(TaskInputFormat.NONE))
+        editor.environment_editor.load_environment({"TASK_MODE": "saved"})
+        QTest.mouseClick(editor.save_button, Qt.LeftButton)
+        assert page.editor is None and page.overview.isVisible()
         assert page.table.rowCount() == 1
         assert service.list_tasks()[0].name == "입력 확인"
         assert service.list_tasks()[0].input_format is TaskInputFormat.NONE
         assert service.list_tasks()[0].environment == {"TASK_MODE": "saved"}
         page.table.selectRow(0)
 
-        def edit():
-            dialog = app.activeModalWidget()
-            assert isinstance(dialog, TaskDialog)
-            dialog.name_edit.setText("변경된 작업")
-            QTest.mouseClick(dialog.save_button, Qt.LeftButton)
-
-        QTimer.singleShot(50, edit)
         QTest.mouseClick(page.edit_button, Qt.LeftButton)
+        editor = page.editor
+        assert isinstance(editor, TaskEditor) and editor.name_edit.text() == "입력 확인"
+        editor.name_edit.setText("변경된 작업")
+        QTest.mouseClick(editor.save_button, Qt.LeftButton)
+        assert page.editor is None
         assert service.list_tasks()[0].name == "변경된 작업"
         assert page.table.item(0, 0).text() == "변경된 작업"
         page.set_busy(True)
@@ -296,12 +284,13 @@ def test_tasks_page_registers_and_edits_without_executing(app, tmp_path):
 
 
 def test_task_editor_csv_input_and_invalid_settings(app, tmp_path):
-    dialog = TaskDialog(TaskService(build_config(tmp_path)))
+    dialog = TaskEditor(TaskService(build_config(tmp_path)))
     dialog.show()
     app.processEvents()
     try:
         environment = dialog.environment_editor
-        assert not environment.findChildren(QLineEdit)
+        assert environment.find_bar.isHidden() and not environment.find_button.isHidden()
+        assert environment.find_bar.query.placeholderText() == "찾기"
         buttons = (environment.capture_button, environment.add_button, environment.remove_button,
                    environment.undo_button, environment.redo_button)
         assert [button.toolTip() for button in buttons] == ["새로고침", "추가", "삭제", "되돌리기", "다시 실행"]

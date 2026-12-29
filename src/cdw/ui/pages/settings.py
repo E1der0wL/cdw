@@ -15,7 +15,8 @@ from cdw.ui.widgets import (
 
 class SettingsPage(BasePage):
 
-    MODE_LABELS = {ThemeMode.LIGHT: tr('appearance.light'), ThemeMode.DARK: tr('appearance.dark')}
+    MODE_LABELS = {ThemeMode.SYSTEM: tr('appearance.system'),
+                   ThemeMode.LIGHT: tr('appearance.light'), ThemeMode.DARK: tr('appearance.dark')}
     PERCENT = 100
     SCALE_STEP = 5
     FONT_STEP = 0.5
@@ -116,7 +117,7 @@ class SettingsPage(BasePage):
             control.blockSignals(True)
         self.mode_combo.setCurrentIndex(self.mode_combo.findData(settings.mode.value))
         for name, token in SettingsPage.COLOR_FIELDS:
-            self.color_edits[name].setText(getattr(settings.active_colors, name))
+            self.color_edits[name].setText(getattr(settings.colors_for(style.mode), name))
             self.color_edits[name].setPlaceholderText(style.colors[token])
         for combo, family in ((self.font_combo, settings.font_family), (self.code_font_combo, settings.code_font_family)):
             if combo.findData(family) < 0:
@@ -132,7 +133,7 @@ class SettingsPage(BasePage):
 
     def _change_color(self, name, value):
         try:
-            settings = self.theme.preferences.with_active_colors(**{name: value})
+            settings = self.theme.preferences.with_active_colors(system_mode=self.theme.current.mode, **{name: value})
         except ValueError as exc:
             self._show_save_error(exc)
             return

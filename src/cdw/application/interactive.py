@@ -51,7 +51,11 @@ class InteractiveTasks:
 
     def run_source_task(self, task_id, preset_id=None, path=None, table=None, *, cancel=None, progress=None,
                         parameters=None, extra_arguments=()):
-        cancel = cancel or threading.Event()
+        with self.tasks.history.record(task_id) as run:
+            return self._run_source(run, task_id, preset_id, path, table, cancel or threading.Event(),
+                                    progress, parameters, extra_arguments)
+
+    def _run_source(self, run, task_id, preset_id, path, table, cancel, progress, parameters, extra_arguments):
         task = self.tasks.get_task(task_id)
         if task.plan or not task.requires_input or bool(preset_id) == bool(path):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
@@ -60,8 +64,9 @@ class InteractiveTasks:
                 raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
             if task.input_format is TaskInputFormat.DUCKDB:
                 source = PlanSource("source_data", path=str(path), schema=table[0], table=table[1])
-                return self.tasks.run_plan(replace(task, plan=TaskPlan((source,))), cancel, progress)
+                return self.tasks.run_plan(replace(task, plan=TaskPlan((source,))), cancel, progress, run=run)
             data = self.service.read_database(path, *table, cancel)
+            run.rows = len(data.rows)
             context = TaskInputContext(str(uuid4()), table[1], datetime.now(timezone.utc).isoformat())
             return self.tasks.run_definition(task, data, cancel, context=context)
         preset = self.service.get_preset(preset_id).bind(parameters, extra_arguments=extra_arguments)
@@ -76,6 +81,7 @@ class InteractiveTasks:
         try:
             if progress:
                 progress(None)
+            run.rows = len(snapshot.result.rows)
             context = TaskInputContext(collection.run_id, preset.table_name, collection.finished_at)
             if task.input_format is TaskInputFormat.DUCKDB:
                 return self.tasks.run_database(task, lambda path: self.service.export_result(
@@ -85,12 +91,17 @@ class InteractiveTasks:
             self.service.release_result(snapshot.id)
 
     def run_result_task(self, task_id, snapshot_id, indices, cancel=None):
-        cancel = cancel or threading.Event()
+        with self.tasks.history.record(task_id) as run:
+            return self._run_result(run, task_id, snapshot_id, indices, cancel or threading.Event())
+
+    def _run_result(self, run, task_id, snapshot_id, indices, cancel):
         task = self.tasks.get_task(task_id)
         if getattr(task, "plan", None):
             raise CdwError(ErrorCode.INVALID_PRESET, task.name)
         if getattr(task, "input_format", None) is TaskInputFormat.DUCKDB:
+            run.rows = len(indices) if indices is not None else self.service.result_count(snapshot_id)
             return self.tasks.run_database(task, lambda path: self.service.export_result(
                 snapshot_id, path, ExportFormat.DUCKDB, row_indices=indices), cancel)
         data = self.service.result_snapshot(snapshot_id, indices) if task.requires_input else None
+        run.rows = len(data.rows) if data is not None else None
         return self.tasks.run_definition(task, data, cancel)

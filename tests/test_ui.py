@@ -29,7 +29,7 @@ from cdw.ui.controller import Operation
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.log_dialog import LogDialog
-from cdw.ui.preset_dialog import PresetDialog
+from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.rules_dialog import RulesDialog, RulesJsonDialog
 from cdw.ui.widgets import CdwComboBox, CdwFileDialog, CdwLabel, CdwMenu, CdwTabWidget
 from helpers import make_preset, stop_server
@@ -73,15 +73,16 @@ from qtpy.QtWidgets import QApplication
 from cdw.__main__ import main
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
-from cdw.ui.preset_dialog import PresetDialog
+from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.rules_dialog import RulesDialog, RulesJsonDialog
 
 app = QApplication([])
 os.environ["QT_API"] = "launcher-value"
 opened = []
 def close_editor():
-    dialog = app.activeModalWidget()
-    opened.append(isinstance(dialog, PresetDialog) and
+    window = next(w for w in app.topLevelWidgets() if isinstance(w, MainWindow))
+    dialog = window.page(PageId.SQL).editor
+    opened.append(isinstance(dialog, PresetEditor) and
                   dialog.environment_editor.environment().get("QT_API") == "launcher-value")
     if dialog:
         dialog.reject()
@@ -111,7 +112,7 @@ assert exit_code == 0 and opened == [True], (exit_code, opened)
 @pytest.mark.parametrize("line", ["", '  "" --flag', 'tool "unfinished'])
 def test_invalid_command_returns_to_command_tab_without_saving(application, tmp_path, line):
     service = ApplicationService(build_config(tmp_path))
-    dialog = PresetDialog(service)
+    dialog = PresetEditor(service)
     try:
         dialog.show()
         dialog.name_edit.setText("invalid")
@@ -128,7 +129,7 @@ def test_invalid_command_returns_to_command_tab_without_saving(application, tmp_
 
 def test_command_line_quotes_and_literal_arguments_survive_edit(application, tmp_path):
     service = ApplicationService(build_config(tmp_path))
-    dialog = PresetDialog(service)
+    dialog = PresetEditor(service)
     try:
         dialog.name_edit.setText("quoted command")
         dialog.cwd_edit.setText(str(tmp_path))
@@ -137,7 +138,7 @@ def test_command_line_quotes_and_literal_arguments_survive_edit(application, tmp
         preset = dialog.saved_preset
         assert preset.command.argv == (r"C:\Program Files\tool.exe", "--label", "two words", "한 글", "", "#tag", "|", "$HOME")
         assert preset.working_directory == str(tmp_path)
-        reopened = PresetDialog(service, service.get_preset(preset.id))
+        reopened = PresetEditor(service, service.get_preset(preset.id))
         reopened.save_button.click()
         assert reopened.saved_preset == preset
     finally:
@@ -155,7 +156,7 @@ def test_launch_environment_isolated_and_ordered_for_remote_preview(application,
     monkeypatch.setenv("CDW_ONLY", "gui")
     original = desktop_service.save_preset(replace(make_preset(desktop_service.config, memory=True),
                                                    environment={"ONLY_SAVED": "saved"}))
-    dialog = PresetDialog(desktop_service, original)
+    dialog = PresetEditor(desktop_service, original)
     try:
         editor = dialog.environment_editor
         assert editor.environment() == {"ONLY_SAVED": "saved"}
@@ -250,7 +251,7 @@ def test_environment_history_edits_rows_and_recovers_refresh(application, monkey
 def test_registration_previews_real_output_and_saves_the_edited_environment(application, tmp_path, monkeypatch):
     monkeypatch.setenv("CDW_REMOVE_IN_DIALOG", "removed before collection")
     service = ApplicationService(build_config(tmp_path))
-    dialog = PresetDialog(service)
+    dialog = PresetEditor(service)
     dialog.show()
     try:
         dialog.name_edit.setText("CSV collection")
@@ -268,7 +269,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         dialog.cwd_edit.clear()
         dialog.table_edit.setText("parsed_commands")
         environment = dialog.environment_editor
-        assert not environment.findChildren(QLineEdit)
+        assert environment.find_bar.isHidden() and environment.find_button.isVisible()
         headings = [label for label in dialog.command_page.findChildren(CdwLabel) if label.text() == "환경변수"]
         assert len(headings) == 1
         buttons = (environment.capture_button, environment.add_button, environment.remove_button,
@@ -343,7 +344,7 @@ def edit_rules(application, dialog, action):
 
 def test_rules_json_editor_validates_and_saves_a_copy(application, tmp_path, monkeypatch):
     service = ApplicationService(build_config(tmp_path))
-    dialog = PresetDialog(service)
+    dialog = PresetEditor(service)
     dialog.command_edit.setText("example")
     path = tmp_path / "rules.json"
     monkeypatch.setattr(CdwFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
@@ -375,7 +376,7 @@ def test_rules_json_editor_validates_and_saves_a_copy(application, tmp_path, mon
 
 
 def test_json_unit_rules_preview_and_collect_locally(application, desktop_service):
-    dialog = PresetDialog(desktop_service)
+    dialog = PresetEditor(desktop_service)
     path = str(Path(__file__).resolve().parents[1] / "docs" / "units.example.json")
     dialog.name_edit.setText("unit rules")
     dialog.command_edit.setText(f'''"{sys.executable}" -c "print('size\\n1m\\n10 MB\\n-\\nN/A\\nunknown' + '\\n2kb'*7)"''')
@@ -434,7 +435,7 @@ def test_json_unit_rules_preview_and_collect_locally(application, desktop_servic
         desktop_service.collect(saved.id)
         assert desktop_service.query(saved.id, "SELECT * FROM source.command_result").rows == (
             (1000,), (10000,), (0,), (None,), (None,)) + ((2,),) * 7
-        reopened = PresetDialog(desktop_service, saved)
+        reopened = PresetEditor(desktop_service, saved)
         assert reopened._candidate() == saved
         reopened.infer_types_combo.setCurrentIndex(1)
         assert reopened._candidate().parsing.unit_rules_path is None
@@ -445,7 +446,7 @@ def test_json_unit_rules_preview_and_collect_locally(application, desktop_servic
 
 
 def test_value_mappings_reparse_preview_and_persist_locally(application, desktop_service, tmp_path):
-    dialog = PresetDialog(desktop_service)
+    dialog = PresetEditor(desktop_service)
     dialog.name_edit.setText("mapped")
     dialog.cwd_edit.setText(str(tmp_path))
     program = "open('calls','a').write('x');print('id,mem,state,code\\n?,?,?,?\\n12,5Mbytes,RUN,007')"
@@ -489,7 +490,7 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
         dialog.save_button.click()
         assert dialog.saved_preset is not None, dialog.feedback.text()
         saved = desktop_service.get_preset(dialog.saved_preset.id)
-        reopened = PresetDialog(desktop_service, saved)
+        reopened = PresetEditor(desktop_service, saved)
         reopened.show()
 
         def cancel_edit(editor):
@@ -510,7 +511,7 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
 
 
 def test_click_preview_header_retypes_cached_output_and_persists_by_name(application, desktop_service, tmp_path):
-    dialog = PresetDialog(desktop_service)
+    dialog = PresetEditor(desktop_service)
     dialog.name_edit.setText("manual")
     marker = tmp_path / "invocations.txt"
     dialog.cwd_edit.setText(str(tmp_path))
@@ -564,7 +565,7 @@ def test_click_preview_header_retypes_cached_output_and_persists_by_name(applica
         preset = desktop_service.get_preset(dialog.saved_preset.id)
         assert preset.parsing.column_types == {"id": "string", "duration": "unit:time"}
         assert preset.parsing.min_match_ratio == .75
-        reopened = PresetDialog(desktop_service, preset)
+        reopened = PresetEditor(desktop_service, preset)
         assert reopened._candidate() == preset
         reopened.close()
         desktop_service.collect(preset.id)
@@ -589,8 +590,8 @@ def test_data_edit_reports_load_error_then_opens_and_saves(application, desktop_
     opened = []
 
     def rename():
-        dialog = application.activeModalWidget()
-        if isinstance(dialog, PresetDialog):
+        dialog = window.page(PageId.SQL).editor
+        if isinstance(dialog, PresetEditor):
             opened.append(dialog.original.id)
             dialog.name_edit.setText("Renamed inventory")
             QTest.mouseClick(dialog.save_button, Qt.LeftButton)
@@ -604,8 +605,8 @@ def test_data_edit_reports_load_error_then_opens_and_saves(application, desktop_
             assert window.log_dialog.isVisible()
             assert preset.id in window.log_dialog.log_view.toPlainText()
             window.log_dialog.close()
-        QTimer.singleShot(50, page, rename)
         QTest.mouseClick(page.edit_button, Qt.LeftButton)
+        rename()
         wait_idle(application, window)
         assert opened == [preset.id]
         assert page.selected_preset_id == preset.id
@@ -624,9 +625,9 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
     failures = []
 
     def register():
-        dialog = application.activeModalWidget()
+        dialog = window.page(PageId.SQL).editor
         try:
-            assert isinstance(dialog, PresetDialog)
+            assert isinstance(dialog, PresetEditor)
             preset = make_preset(dialog.service.config, memory=True)
             dialog.name_edit.setText(preset.name)
             dialog.command_edit.setText(shlex.join(preset.command.argv))
@@ -645,8 +646,8 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
                 dialog.reject()
 
     try:
-        QTimer.singleShot(50, register)
         QTest.mouseClick(window.page(PageId.SQL).new_button, Qt.LeftButton)
+        register()
         assert not failures, failures
         wait_idle(application, window)
         assert window.page(PageId.SQL).selected_preset_id
@@ -777,7 +778,7 @@ def test_file_action_inside_input_opens_picker_and_preserves_text_on_cancel(appl
 @pytest.mark.parametrize("close_window", [False, True])
 def test_preview_cancel_ignores_late_success_and_waits_for_worker(application, tmp_path, monkeypatch, close_window):
     service = ApplicationService(build_config(tmp_path))
-    dialog = PresetDialog(service, make_preset(service.config, memory=True))
+    dialog = PresetEditor(service, make_preset(service.config, memory=True))
     started, cancelled, release = threading.Event(), threading.Event(), threading.Event()
 
     def slow_preview(candidate, cancel):
@@ -962,3 +963,102 @@ def test_busy_overlay_tracks_saving_and_does_not_flash_after_completion(applicat
         release.set()
         wait_idle(application, window)
         window.close()
+
+
+def test_environment_find_navigates_occurrences_and_retains_selection(application):
+    editor = EnvironmentEditor()
+    values = {"SITE": "서울", "WORKDIR": "/opt/site/site2", "PATH": "/bin"}
+    editor.load_environment(values)
+    editor.show()
+    table, bar = editor.table, editor.find_bar
+    try:
+        editor.activateWindow()
+        table.setFocus()
+        QTest.qWait(50)
+        table.selectRow(2)
+        QTest.keyClick(table, Qt.Key_F, Qt.ControlModifier)
+        assert bar.query.hasFocus()
+        QTest.keyClicks(bar.query, "site")
+        assert bar.count.text() == "1/3" and table.currentRow() == 1
+        assert all(not table.isRowHidden(i) for i in range(3))
+        QTest.keyClick(bar.query, Qt.Key_Return, Qt.ShiftModifier)
+        assert bar.count.text() == "3/3" and table.currentRow() == 2
+        QTest.keyClick(bar.query, Qt.Key_Return)
+        assert bar.count.text() == "1/3" and table.selected_rows() == (2,)
+        bar.query.word.click()
+        assert bar.count.text() == "1/2"
+        bar.query.case.click()
+        assert bar.count.text() == "1/1" and table.currentColumn() == 1
+        bar.query.case.click()
+        bar.selection.click()
+        assert bar.count.text() == "1/1" and table.selected_rows() == (2,)
+        table.clearSelection()
+        assert not bar.hits and not bar.replace_all.isEnabled()
+        bar.selection.click()
+        bar.query.setText("서울")
+        assert bar.count.text() == "1/1"
+        assert editor.environment() == values and not table.history.canUndo()
+        QTest.keyClick(bar.query, Qt.Key_Escape)
+        assert bar.isHidden() and not table.itemDelegate().matches
+        editor.find_button.click()
+        assert bar.query.hasFocus()
+        editor.add_button.click()
+        assert bar.isHidden() and table.rowCount() == 4 and table.currentRow() == 3
+    finally:
+        editor.close()
+
+
+def test_environment_replacement_undo_regex_and_selection(application):
+    editor = EnvironmentEditor()
+    values = {"DIR": "😀/bin1/bin2", "OTHER": "bin3", "bin4": "other"}
+    editor.load_environment(values)
+    editor.show()
+    table, bar = editor.table, editor.find_bar
+    try:
+        editor.activateWindow()
+        table.setFocus()
+        QTest.qWait(50)
+        QTest.keyClick(table, Qt.Key_H, Qt.ControlModifier)
+        assert bar.replacement.isVisible()
+        bar.query.regex.click()
+        bar.query.setText("[")
+        assert bar.count.text() == tr("find.invalid") and not bar.replace_one.isEnabled()
+        bar.query.setText(r"bin(\d)")
+        bar.replacement.setText("lib$1")
+        assert bar.count.text() == "1/4"
+        table.selectRow(0)
+        bar.selection.click()
+        assert bar.count.text() == "1/2"
+        bar.replace_one.click()
+        assert editor.environment()["DIR"] == "😀/lib1/bin2" and bar.count.text() == "1/1"
+        bar.replace_all.click()
+        assert editor.environment() == {**values, "DIR": "😀/lib1/lib2"}
+        editor.undo_button.click()
+        assert editor.environment()["DIR"] == "😀/lib1/bin2"
+        editor.undo_button.click()
+        assert editor.environment() == values
+        bar.selection.click()
+        bar.replace_all.click()
+        assert editor.environment() == {"DIR": "😀/lib1/lib2", "OTHER": "lib3", "lib4": "other"}
+        assert not bar.hits
+        editor.undo_button.click()
+        assert editor.environment() == values and not table.history.canUndo()
+        assert bar.count.text() == "1/4"
+        editor.redo_button.click()
+        assert not bar.hits
+        editor.load_environment({"DIR": "/bin7"})
+        assert bar.count.text() == "1/1"
+        bar.query.setText("^")
+        assert bar.count.text() == "1/2" and bar.query.hasFocus()
+        bar.next.click()
+        assert bar.count.text() == "2/2" and bar.query.hasFocus()
+        table.viewport().grab()
+        bar.replacement.setText("root")
+        bar.replace_one.click()
+        assert editor.environment() == {"DIR": "root/bin7"}
+        bar.toggle.click()
+        assert not bar.replacement.isVisible()
+        bar.dismiss.click()
+        assert bar.isHidden()
+    finally:
+        editor.close()

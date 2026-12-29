@@ -12,6 +12,7 @@ from cdw.ui.preset_inputs import format_command_line, split_command_line
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
+from cdw.ui.environment_find import EnvironmentFindBar
 from cdw.ui.environment_table import EnvironmentTable
 from cdw.ui.widgets import CdwIconButton, CdwLineEdit, CdwPathEdit, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import AttachedToolbar
@@ -74,9 +75,17 @@ class EnvironmentEditor(CdwWidget):
         self.toolbar.row.addWidget(self.undo_button)
         self.toolbar.row.addWidget(self.redo_button)
         self.toolbar.row.addStretch()
+        self.find_button = CdwIconButton(tr("sheet.find"), icon=IconName.SEARCH, **style)
+        self.toolbar.row.addWidget(self.find_button)
         content.addWidget(self.toolbar)
         self.table = EnvironmentTable(theme=self.theme)
         content.addWidget(self.table, 1)
+        self.find_bar = EnvironmentFindBar(self.table, self.find_button, theme=self.theme)
+        self.toolbar.row.addWidget(self.find_bar)
+        find = QShortcut(QKeySequence.Find, self)
+        find.activated.connect(self.find_bar.open_find)
+        replace = QShortcut(QKeySequence("Ctrl+H"), self)
+        replace.activated.connect(lambda: self.find_bar.open_find(replace=True))
         self.capture_button.clicked.connect(self.capture_current)
         self.add_button.clicked.connect(self.add_variable)
         self.remove_button.clicked.connect(self.remove_selected)
@@ -109,12 +118,16 @@ class EnvironmentEditor(CdwWidget):
         if self.reserve_cdw:
             values = {k: v for k, v in values.items() if not k.upper().startswith("CDW_")}
         self.table.load(values, refresh=refresh)
+        if not refresh:
+            self.find_bar.refresh()
         self._update_actions()
 
     def capture_current(self):
         self.load_environment(self._launch_values(), refresh=True)
 
     def add_variable(self):
+        if not self.find_bar.isHidden():
+            self.find_bar.close_find()
         self.table.add_variable()
 
     def remove_selected(self):

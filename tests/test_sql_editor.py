@@ -129,6 +129,11 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
 
     def join(dialog):
         dialog.right.setCurrentText("user names")
+        mode = dialog.fields["mode"]
+        assert mode.currentText() == "기준 데이터 모두 유지 LEFT JOIN"
+        for key in ("INNER", "RIGHT", "FULL", "ANTI", "SEMI", "LEFT"):
+            mode.setCurrentIndex(mode.findData(key))
+            assert mode.currentText().endswith(f" {key} JOIN")
         dialog.fields["columns"].rows[0].field.setText("username")
 
     sql = helper(application, window, monkeypatch, "join", join)

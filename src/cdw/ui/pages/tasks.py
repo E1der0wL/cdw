@@ -3,25 +3,59 @@
 from __future__ import annotations
 
 from cdw.i18n import tr
-from cdw.ui.pages.base import BasePage, PageId, PageSpec
+from cdw.ui.pages.base import PageId, PageSpec
 
 from qtpy.QtCore import Qt, Signal
-from qtpy.QtWidgets import QDialog, QTableWidgetItem
+from qtpy.QtWidgets import QTableWidgetItem
 
 from cdw.application.tasks import TaskService
-from cdw.domain.contracts import CdwError
-from cdw.domain.tasks import TaskInputFormat
+from cdw.domain.contracts import CdwError, WriteMode
+from cdw.ui.formatting import EMPTY_VALUE, format_time
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import ButtonVariant, TextRole
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.design.spec import ButtonVariant, DialogSize, LayoutRole, TextRole
+from cdw.ui.task_editor import TaskEditor
+from cdw.ui.schema_editor import SchemaEditor
+from cdw.ui.workspace_editor import EditablePage
 from cdw.ui.database_dialogs import TaskSourceDialog
-from cdw.ui.widgets import CdwButton, CdwLabel, CdwMessageBox, CdwSection, CdwListTable
+from cdw.ui.widgets import (
+    CdwButton, CdwDialog, CdwHBoxLayout, CdwLabel, CdwMessageBox, CdwSection, CdwListTable, CdwVBoxLayout,
+)
 
 
-class TasksPage(BasePage):
+def _state(row):
+    return {"ok": tr("task.history_ok"), "failed": tr("task.history_failed"),
+            "cancelled": tr("task.history_cancelled")}[row["state"]]
+
+
+class HistoryDialog(CdwDialog):
+    DIALOG_SIZE = DialogSize.LARGE
+
+    def __init__(self, name, runs, parent):
+        super().__init__(parent, theme=parent.theme)
+        self.setWindowTitle(tr("task.history_title").format(name=name))
+        layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
+        self.table = CdwListTable((tr("ui.pages.home.history_columns_2"), tr("task.history_source"),
+                                   tr("common.result"), tr("task.history_count"),
+                                   tr("ui.pages.home.history_columns_4")), theme=self.theme)
+        layout.addWidget(self.table, 1)
+        self.table.setRowCount(len(runs))
+        for index, run in enumerate(runs):
+            state = _state(run)
+            if run["state"] == "failed":
+                state += " · " + run["error"]
+            values = (format_time(run["started"]),
+                      tr("task.history_schedule") if run["scheduled"] else tr("task.history_manual"),
+                      state, EMPTY_VALUE if run["rows"] is None else f'{run["rows"]:,}',
+                      tr("task.history_seconds").format(seconds=run["seconds"]))
+            for col, value in enumerate(values):
+                self.table.setItem(index, col, QTableWidgetItem(value))
+        self.table.fit_columns()
+
+
+class TasksPage(EditablePage):
 
     HEADERS = (tr('common.name'), tr('ui.pages.tasks.headers'), tr('tasks.page.mode_header'),
-               tr('tasks.page.program_header'), tr("tasks.dialog.input_mode"))
+               tr('tasks.page.program_header'), tr("task.delivery"), tr("task.history_recent"))
     TASK_ID_ROLE = Qt.UserRole
     TEXT = {
         "title": tr('pages.tasks.title'), "subtitle": tr('tasks.page.subtitle'),
@@ -35,16 +69,23 @@ class TasksPage(BasePage):
     SPEC = PageSpec(PageId.TASKS, TEXT["title"], TEXT["title"], TEXT["subtitle"], IconName.TASKS)
     tasksChanged = Signal()
 
-    def __init__(self, service: TaskService, parent=None, *, controller=None, theme=None):
+    def __init__(self, service: TaskService, parent=None, *, controller=None, schema_sources=None, theme=None):
         self.service = service
         self.controller = controller
+        self.schema_sources = schema_sources
         self._tasks = []
+        self._latest = {}
         self._busy = False
         super().__init__(parent, theme=theme)
         self.build_content()
 
     def on_enter(self):
-        self.refresh()
+        if self.editor is None:
+            self.refresh()
+
+    def on_leave(self):
+        if isinstance(self.editor, TaskEditor):
+            self.editor.data_editor.inspect_timer.stop()
 
     def build_content(self):
         section = CdwSection(TasksPage.TEXT["section"], theme=self.theme)
@@ -62,8 +103,13 @@ class TasksPage(BasePage):
         section.content.addWidget(self.table, 1)
         self.status_label = CdwLabel(role=TextRole.MUTED, theme=self.theme)
         self.status_label.setWordWrap(True)
-        section.content.addWidget(self.status_label)
-        self.content.addWidget(section, 1)
+        footer = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
+        footer.addWidget(self.status_label, 1)
+        self.history_button = CdwButton(tr("task.history"), icon=IconName.DOCUMENT, theme=self.theme)
+        self.history_button.clicked.connect(self.show_history)
+        footer.addWidget(self.history_button)
+        section.content.addLayout(footer)
+        self.overview_layout.addWidget(section, 1)
         self.new_button.clicked.connect(self.create_task)
         self.edit_button.clicked.connect(self.edit_task)
         self.delete_button.clicked.connect(self.delete_task)
@@ -94,11 +140,26 @@ class TasksPage(BasePage):
         self.edit_button.setEnabled(enabled)
         self.delete_button.setEnabled(enabled)
         self.run_button.setEnabled(enabled and self.controller is not None)
+        self.history_button.setEnabled(enabled and task.id in self._latest)
+
+    def show_history(self):
+        task = self.selected_task
+        if task is None or self._busy:
+            return
+        try:
+            runs = self.service.history.recent(task.id)
+        except CdwError as exc:
+            self.status_label.setText(exc.details or str(exc))
+            return
+        dialog = HistoryDialog(task.name, runs, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def refresh(self):
         selected_id = self.selected_task.id if self.selected_task else None
         try:
             self._tasks = self.service.list_tasks()
+            self._latest = self.service.history.latest()
         except CdwError as exc:
             self.status_label.setText(f"{exc}\n{exc.details}".strip())
             return
@@ -107,9 +168,17 @@ class TasksPage(BasePage):
             dest = task.plan.destination if task.plan else None
             source = (tr("plan.source_input").format(count=len(task.plan.sources)) if task.plan else
                       tr("plan.current") if task.requires_input else tr("tasks.input.none_short"))
+            last = self._latest.get(task.id)
+            recent = f'{_state(last)} · {format_time(last["started"])}' if last else EMPTY_VALUE
+            if dest:
+                mode = (tr("ui.preset_dialog.write_labels_2") if dest.mode == WriteMode.APPEND
+                        else tr("ui.preset_dialog.write_labels"))
+                delivery = f"{dest.table} · {mode}"
+            else:
+                delivery = TaskEditor.INPUT_LABELS[task.input_format]
             values = (task.name, source, tr("plan.collection") if dest else tr("plan.program"),
                       dest.path if dest else task.executable,
-                      "DuckDB" if dest else TaskDialog.INPUT_LABELS[task.input_format])
+                      delivery, recent)
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(TasksPage.TASK_ID_ROLE, task.id)
@@ -138,23 +207,45 @@ class TasksPage(BasePage):
             self.log_requested.emit(self.TEXT["running"].format(name=task.name))
 
     def create_task(self):
-        if self._busy:
-            return
-        dialog = TaskDialog(self.service, parent=self, theme=self.theme)
-        if dialog.exec() == QDialog.Accepted:
-            self.refresh()
-            self.tasksChanged.emit()
-        dialog.deleteLater()
+        self._open_task()
 
     def edit_task(self):
-        task = self.selected_task
-        if self._busy or task is None:
+        if self.selected_task is not None:
+            self._open_task(self.selected_task)
+
+    def _open_task(self, task=None):
+        if not self._busy and self.editor is None:
+            create = self._create_schema if self.schema_sources else None
+            self.open_editor(TaskEditor(self.service, task, theme=self.theme, create_schema=create))
+
+    def _create_schema(self):
+        task = self.editor
+        if self.controller.busy or task.data_editor.preview_busy:
             return
-        dialog = TaskDialog(self.service, task, self, theme=self.theme)
-        if dialog.exec() == QDialog.Accepted:
+        task.data_editor.inspect_timer.stop()
+        columns = task.data_editor.output_columns()
+        editor = SchemaEditor(self.controller, self.schema_sources, theme=self.theme, plan_columns=columns)
+        editor.error_requested.connect(self.error_requested)
+        self.open_editor(editor)
+        editor.start_new(task.destination.loaded)
+
+    def editor_closed(self, editor, saved):
+        if isinstance(editor, SchemaEditor):
+            target = self.editor.destination
+            if saved:
+                target.select_saved(editor.path_edit.text(), editor.original.name)
+                self.log_requested.emit(tr("schema.saved").format(name=editor.original.name))
+                self.controller.context()
+            target.table_combo.setFocus()
+            return
+        self.table.setFocus()
+        if saved:
             self.refresh()
+            for row in range(self.table.rowCount()):
+                if self.table.item(row, 0).data(self.TASK_ID_ROLE) == editor.saved_task.id:
+                    self.table.selectRow(row)
+                    break
             self.tasksChanged.emit()
-        dialog.deleteLater()
 
     def delete_task(self):
         task = self.selected_task

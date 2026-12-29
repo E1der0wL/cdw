@@ -82,10 +82,11 @@ class WorkflowRunner:
     def _execute(self, request, task, keys, cancel, progress):
         try:
             self.schedules.start_run(request)
-            if task.plan:
-                outcome = self.tasks.run_plan(task, cancel, progress, request.id)
-            else:
-                outcome = self.tasks.run_definition(task, None, cancel)
+            with self.tasks.history.record(task.id, scheduled=True) as run:
+                if task.plan:
+                    outcome = self.tasks.run_plan(task, cancel, progress, request.id, run=run)
+                else:
+                    outcome = self.tasks.run_definition(task, None, cancel)
             self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED,
                                       stdout=outcome.stdout, stderr=outcome.stderr)
             return request.id

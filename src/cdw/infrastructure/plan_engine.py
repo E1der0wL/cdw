@@ -6,6 +6,8 @@ from uuid import uuid4
 
 import duckdb
 
+from cdw.domain.calculations import Calculation, runtime_step
+from cdw.infrastructure.calculations import CalculationContext, calculate_table
 from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, KeyPolicy
 from cdw.i18n import tr
 from cdw.infrastructure.database_files import DatabaseFiles
@@ -49,6 +51,8 @@ def computing(cancel, database=None):
     watcher.start()
     try:
         yield db
+    except ValueError as exc:
+        raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
     except duckdb.Error as exc:
         check(cancel)
         raise CdwError(ErrorCode.QUERY_FAILED, str(exc)) from exc
@@ -78,7 +82,7 @@ class PlanEngine:
         self.runner = SubprocessRunner()
         self.parser = OutputParser()
 
-    def capture(self, sources, cancel, *, frames=None):
+    def capture(self, sources, cancel, *, frames=None, run_id=None, started=None):
         if frames is None:
             frames = {}
         for source in sources:
@@ -91,7 +95,7 @@ class PlanEngine:
                 rules = self.parser.load_rules(preset)
                 output = self.runner.run(preset.command, cancel)
                 check(cancel)
-                frame, _ = self.parser.parse_with_units(output.stdout, preset, rules)
+                frame, _ = self.parser.parse_with_units(output.stdout, preset, rules, run_id=run_id, started=started)
                 frames[key] = input_table(frame)
             elif self.file_store is not None:
                 frames[key] = self.file_store.read_arrow(source.path, source.schema, source.table)
@@ -101,7 +105,7 @@ class PlanEngine:
         return {s.alias: frames[s.key] for s in sources}
 
     @staticmethod
-    def _steps(db, plan, schemas, cancel, source_index, warnings):
+    def _steps(db, plan, schemas, cancel, source_index, warnings, context):
         statements = []
         generated = True
         last = plan.sources[source_index].alias
@@ -109,6 +113,19 @@ class PlanEngine:
             check(cancel)
             last = step["name"]
             name = col(last)
+            if step["kind"] == "calculate":
+                spec = Calculation.read(step["calculation"])
+                source = f"SELECT * FROM {col(step['input'])}"
+                spec.check_name(db.sql(source).columns)
+                if runtime_step(step):
+                    context.table = step["input"]
+                    table = db.execute(source).fetch_arrow_table()
+                    output = calculate_table(db, table, spec, context)
+                    db.register(last, output)
+                    if schemas is not None:
+                        schemas[last] = relation_schema(db.sql(f"SELECT * FROM {name}"))
+                    generated = False
+                    continue
             sql = step_sql(step)
             dynamic_pivot = step["kind"] == "sql" and validate_query(db, sql)
             if (warnings is not None and step["kind"] == "join" and step["mode"] not in ("SEMI", "ANTI")
@@ -134,7 +151,7 @@ class PlanEngine:
         return query, prefix + query if generated else ""
 
     def evaluate(self, plan, inputs, cancel, *, preview=False, saving=None, source_index=0, database=None,
-                 schema_only=False):
+                 schema_only=False, run_id=None, clock=None):
         started = time.monotonic()
         with computing(cancel, database) as db:
             schemas = {} if preview else None
@@ -143,8 +160,13 @@ class PlanEngine:
                 db.register(alias, table)
                 if preview:
                     schemas[alias] = relation_schema(db.sql(f"SELECT * FROM {col(alias)}"))
+            context = CalculationContext(plan.sources[source_index].alias)
+            if run_id:
+                context.run_id = run_id
+            if clock:
+                context.clock = clock
             query, generated = self._steps(db, plan, schemas, cancel, source_index,
-                                           warnings if preview and not schema_only else None)
+                                           warnings if preview and not schema_only else None, context)
             check(cancel)
             if preview:
                 if schema_only:
@@ -157,9 +179,9 @@ class PlanEngine:
                 return result, schemas, generated, tuple(warnings)
             if database:
                 # Only the final table is persistent. All step intermediates are temporary.
-                db.execute("CREATE TABLE main.result AS " + query)
+                count = db.execute("CREATE TABLE main.result AS " + query).fetchone()[0]
                 check(cancel)
-                return
+                return count
             cursor = db.execute(query)
             if not plan.destination:
                 return fetch_result(cursor, started, cancel)
@@ -167,7 +189,7 @@ class PlanEngine:
         check(cancel)
         target = plan.destination
         if saving:
-            saving()
+            saving(data.num_rows)
         protected = (self.config.metadata_database,)
         if self.file_store is not None:
             return self.file_store.collect_arrow(target, data, protected)

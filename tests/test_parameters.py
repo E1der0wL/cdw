@@ -13,7 +13,7 @@ from cdw.domain.appearance import AppearanceSettings
 from cdw.domain.contracts import CdwError, ExecutionPolicy
 from cdw.domain.schedules import WorkflowDefinition, WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
-from cdw.domain.parameters import ArgumentToken, Parameter
+from cdw.domain.parameters import KINDS, ArgumentToken, Parameter
 from cdw.domain.serialization import preset_to_dict, preset_from_dict
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.preset_inputs import Chip, TokenCommand, format_command_line, split_arguments
@@ -21,7 +21,7 @@ from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.ui.pages.base import PageId
 from cdw.ui.parameters import ParameterDialog, ParameterEdit
 from cdw.ui.plan_editor import SourcePicker
-from cdw.ui.preset_dialog import PresetDialog
+from cdw.ui.preset_editor import PresetEditor
 from helpers import make_preset
 from test_task_plans import wait_for
 from test_result_workflow_ui import application, idle, modal, query, window
@@ -59,7 +59,7 @@ def test_argument_binding_and_persistence(window):
 
 
 def test_only_explicit_tokens_expand_and_survive_reopening(application, window):
-    dialog = PresetDialog(window.service, parent=window)
+    dialog = PresetEditor(window.service, theme=window.theme)
     dialog.show()
     dialog.name_edit.setText("Tokens")
     editor = dialog.command_edit
@@ -80,11 +80,11 @@ def test_only_explicit_tokens_expand_and_survive_reopening(application, window):
     modal(application, editor.action_button.click, ParameterEdit, queue)
     def status(form):
         form.name.setText("status")
-        form.kind.setCurrentIndex(form.kind.findData("choice"))
+        form.kind.setCurrentIndex(form.kind.findData("mapping"))
         label, value = form.options.rows[0]
         label.setText("Running")
         value.setText("-r")
-        form.default.setText("-r")
+        form.mapping_default.setCurrentText("Running")
     modal(application, editor.action_button.click, ParameterEdit, status)
     preset = dialog._candidate()
     assert [p.name for p in preset.parameters] == ["queue", "status"]
@@ -95,14 +95,14 @@ def test_only_explicit_tokens_expand_and_survive_reopening(application, window):
     assert dialog.saved_preset, dialog.feedback.text()
     stored = window.service.get_preset(dialog.saved_preset.id)
     assert stored == preset
-    reopened = PresetDialog(window.service, stored, parent=window)
+    reopened = PresetEditor(window.service, stored, theme=window.theme)
     reopened.show()
     assert reopened._candidate().bind({"queue": "{status}"}).arguments == (*literals, "-q", "{status}", "-r")
     reopened.reject()
 
 
 def test_prefix_spacing_is_explicit_and_survives_editing(application, window):
-    dialog = PresetDialog(window.service, parent=window)
+    dialog = PresetEditor(window.service, theme=window.theme)
     dialog.show()
     editor = dialog.command_edit
     editor.setText("tool")
@@ -133,33 +133,34 @@ def test_prefix_spacing_is_explicit_and_survives_editing(application, window):
         dialog.reject()
 
 
-def test_mapping_default_follows_row_changes_and_choice_values_stay_literal(application, window):
+def test_mapping_default_follows_row_changes(application, window):
     param = Parameter("mode", kind="mapping", options=(("전체", "-a"), ("실행", "-u all -r")),
                       default="-u all -r")
     dialog = ParameterEdit(param, window)
     dialog.show()
     try:
+        assert tuple(dialog.kind.itemData(i) for i in range(dialog.kind.count())) == KINDS
         assert dialog.mapping_default.currentText() == "실행"
         dialog.options.rows[1][1].setText('-q "long queue"')
         first = dialog.options.rows[0]
         dialog.options.remove(first[0].parentWidget(), first)
         assert dialog.mapping_default.currentText() == "실행"
         assert dialog.options.default_value() == '-q "long queue"'
-        dialog.kind.setCurrentIndex(dialog.kind.findData("choice"))
-        assert dialog.options.rows[0][1].text() == '-q "long queue"'
+        dialog.kind.setCurrentIndex(dialog.kind.findData("text"))
+        assert not dialog.options.isVisible()
         dialog.kind.setCurrentIndex(dialog.kind.findData("mapping"))
+        assert dialog.options.rows[0][1].text() == '-q "long queue"'
         dialog.submit_button.click()
         assert dialog.result()
         edited = dialog.parameter
         assert edited.resolve(edited.default) == ("-q", "long queue")
-        assert replace(edited, kind="choice").resolve(edited.default) == '-q "long queue"'
     finally:
         dialog.close()
 
 
 def test_mapping_dropdown_runs_registered_options_in_collection_and_task(application, window):
     service = window.service
-    dialog = PresetDialog(service, parent=window)
+    dialog = PresetEditor(service, theme=window.theme)
     editor = dialog.command_edit
     editor.setText("tool")
     dialog.show()
@@ -222,7 +223,7 @@ def test_mapping_dropdown_runs_registered_options_in_collection_and_task(applica
 
 
 def test_editor_delete_undo_and_clipboard(application, window):
-    dialog = PresetDialog(window.service, parent=window)
+    dialog = PresetEditor(window.service, theme=window.theme)
     dialog.show()
     editor = dialog.command_edit
     editor.setText("tool --user=")
@@ -289,12 +290,12 @@ def test_literal_and_token_in_same_argument_across_process_and_metadata(window):
 
 
 @pytest.mark.parametrize("task", [False, True])
-def test_choice_omission_is_not_a_literal_argument(application, window, task):
+def test_mapping_omission_and_quoted_single_value(application, window, task):
     base = template(window.service)
     user, queue, flag = base.parameters
-    user = replace(user, kind="choice", options=(("모두", "all"),))
-    queue = replace(queue, kind="choice", default="normal",
-                    options=(("일반", "normal"), ("전달 안 함", "literal")))
+    user = replace(user, kind="mapping", options=(("모두", "all"),))
+    queue = replace(queue, kind="mapping", default="normal",
+                    options=(("일반", "normal"), ("전달 안 함", "literal"), ("장기", '"long queue"')))
     preset = window.service.save_preset(replace(base, parameters=(user, queue, flag)))
     dialog = (SourcePicker(window.service.tasks, None, window) if task
               else ParameterDialog(preset, window, table="jobs"))
@@ -309,6 +310,9 @@ def test_choice_omission_is_not_a_literal_argument(application, window, task):
             inputs.bind()
         required.setCurrentIndex(0)
         assert inputs.bind()[2].arguments[2:] == ("all", "-q", "normal")
+        optional.setCurrentText("장기")
+        assert inputs.bind()[2].arguments[2:] == ("all", "-q", "long queue")
+        assert split_arguments(inputs.preview.toPlainText())[-3:] == ("all", "-q", "long queue")
         assert optional.itemText(0) == "전달 안 함" and not optional.itemIcon(0).isNull()
         optional.setCurrentIndex(0)
         values, _, bound = inputs.bind()
@@ -390,7 +394,9 @@ def test_argument_labels_and_command_fit_when_resized(application, window, task)
         name = dialog.alias_edit if task else dialog.table
         user = inputs.fields["user"]
         label = inputs.scroll.widget().layout().labelForField(user)
-        assert label.text().endswith("… *") and user.accessibleName() == title
+        assert label.text().endswith("…") and user.accessibleName() == title
+        assert label.required and label.accessibleDescription() == user.accessibleDescription() == "필수"
+        assert not inputs.scroll.widget().layout().labelForField(inputs.fields["queue"]).required
         inputs.extra_edit.setText("한글 sample Query10 " * 60)
         for scale, size in ((1.0, 10), (1.25, 13), (0.8, 8)):
             window.theme.set_preferences(AppearanceSettings(ui_scale=scale, font_size=size))
@@ -586,7 +592,7 @@ def test_task_inputs_distinct_and_restored(application, window, tmp_path):
     workflow = s.schedules.save_workflow(WorkflowDefinition("nightly", "Nightly", task.id))
     user_id = p.parameters[0].id
     assert [dict(src.parameters)[user_id] for src in saved.plan.sources] == ["Alice", "Bob"]
-    dialog = PresetDialog(s, p, parent=window)
+    dialog = PresetEditor(s, p, theme=window.theme)
     dialog.show()
     editor = dialog.command_edit
     pos, _ = next(editor._objects())

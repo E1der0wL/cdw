@@ -2,6 +2,7 @@
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from cdw.domain.calculations import Calculation
 from cdw.domain.contracts import DuplicatePolicy, TABLE_NAME_PATTERN, WriteMode
 from cdw.domain.parameters import extra_argv, valid_parameter_id
 from cdw.i18n import tr
@@ -67,6 +68,15 @@ class Destination:
 
 
 @dataclass(frozen=True)
+class SheetUpload:
+    target: Destination
+    revision: str
+    existing: int
+    excluded: tuple[str, ...] = ()
+    changes_only: bool = False
+
+
+@dataclass(frozen=True)
 class TaskPlan:
     sources: tuple[PlanSource, ...]
     steps: tuple[dict, ...] = ()
@@ -85,6 +95,8 @@ class TaskPlan:
             if (not isinstance(step, dict) or not step.get("kind")
                     or type(step.get("enabled", True)) is not bool):
                 raise ValueError(tr("plan.invalid"))
+            if step["kind"] == "calculate":
+                Calculation.read(step.get("calculation"))
             if step["kind"] == "sql" and (not isinstance(step.get("sql"), str) or not step["sql"].strip()):
                 raise ValueError(tr("plan.invalid"))
             name = _name(step.get("name"))

@@ -5,13 +5,15 @@ from cdw.i18n import tr
 import re
 from pathlib import Path
 
+from qtpy.QtWidgets import QSizePolicy
+
 from cdw.domain.contracts import TABLE_NAME_PATTERN
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, ExportFormat, validate_delimiter
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
 from cdw.ui.widgets import (
     CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwPathEdit,
-    CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwScrollArea, CdwVBoxLayout, CdwWidget,
+    CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwDialogScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
 FILENAME_UNSAFE = re.compile(r"[^a-zA-Z0-9_]+")
@@ -37,21 +39,20 @@ def suggested_name(title):
 
 
 class ResultActionDialog(CdwDialog):
-    def __init__(self, title, parent=None, *, theme=None, scrollable=False):
-        super().__init__(parent, theme=theme)
+    def __init__(self, title, parent=None, *, theme=None, compact_form=False, dialog_size=None):
+        super().__init__(parent, theme=theme, dialog_size=dialog_size)
         self.setWindowTitle(title)
-        self.resize(self.theme.current.metric("dialog_width"), self.theme.current.metric("result_dialog_height"))
         self.content = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
         self.form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
-        if scrollable:
-            scroll = CdwScrollArea(theme=self.theme)
-            body = CdwWidget(theme=self.theme)
-            body.setLayout(self.form)
-            scroll.setWidget(body)
-            self.content.addWidget(scroll, 1)
-            self.resize(self.width(), self.theme.current.metric("archive_dialog_height"))
-        else:
-            self.content.addLayout(self.form)
+        body = CdwWidget(theme=self.theme)
+        body.setLayout(self.form)
+        self.form_scroll = CdwDialogScrollArea(theme=self.theme)
+        self.form_scroll.setWidget(body)
+        if compact_form:
+            # Keep the source fields above the argument list. Only scroll these
+            # fields if the fixed controls alone would exceed the screen limit.
+            self.form_scroll.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.content.addWidget(self.form_scroll, 0 if compact_form else 1)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
 
@@ -126,6 +127,8 @@ class ExportResultDialog(ResultActionDialog):
 
 
 class ChooseTaskDialog(ResultActionDialog):
+    DIALOG_SIZE = DialogSize.SMALL
+
     def __init__(self, tasks, parent=None, *, theme=None):
         super().__init__(TEXT["task_title"], parent, theme=theme)
         self.task_combo = CdwComboBox(theme=self.theme)

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from cdw.application.tasks import TaskService
 from cdw.domain.contracts import CdwError, WriteMode
-from cdw.ui.busy_overlay import BusyOverlay
+from cdw.ui.workspace_editor import WorkspaceEditor
 from cdw.ui.database_dialogs import CollectionDestination
 from cdw.ui.plan_editor import PlanEditor
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
@@ -14,15 +14,11 @@ from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER
 from cdw.i18n import tr
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.preset_inputs import TAB_LITERAL
-from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole, TextRole
-from cdw.ui.widgets import (
-    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwFormLayout, CdwLabel,
-    CdwLineEdit, CdwMessageBox, CdwScrollArea, CdwTabWidget, CdwVBoxLayout, CdwWidget,
-)
+from cdw.ui.design.spec import LayoutRole
+from cdw.ui.widgets import CdwComboBox, CdwFormLayout, CdwLineEdit, CdwMessageBox, CdwVBoxLayout, CdwWidget
 
 
-class TaskDialog(CdwDialog):
+class TaskEditor(WorkspaceEditor):
     INPUT_LABELS = {
         TaskInputFormat.DUCKDB: "DuckDB", TaskInputFormat.CSV: "CSV",
         TaskInputFormat.JSON: "JSON", TaskInputFormat.CDW_JSON: "CDW JSON",
@@ -33,29 +29,20 @@ class TaskDialog(CdwDialog):
         "title": tr("ui.pages.tasks.text.new"), "edit_title": tr("ui.task_dialog.text.edit_title"),
         "name": tr("ui.task_dialog.text.name"),
         "input_mode": tr("tasks.dialog.input_mode"), "delimiter": tr("ui.preset_dialog.labels.delimiter"),
-        "save": tr("ui.preset_dialog.labels.save"), "update": tr("ui.preset_dialog.labels.update"),
-        "cancel": tr("common.cancel"), "error": tr("ui.task_dialog.text.error"),
+        "error": tr("ui.task_dialog.text.error"),
     }
 
-    def __init__(self, service: TaskService, task: TaskDefinition | None = None, parent=None, *, theme=None):
-        super().__init__(parent, theme=theme or getattr(parent, "theme", None))
+    def __init__(self, service: TaskService, task: TaskDefinition | None = None, *, theme=None, create_schema=None):
+        super().__init__(theme=theme, back=tr("editor.tasks"), name=self.TEXT["name"], editing=task is not None)
         self.service = service
         self.original = task
         self.saved_task: TaskDefinition | None = None
         self.setWindowTitle(self.TEXT["edit_title"] if task else self.TEXT["title"])
-        layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
-        name = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
-        self.name_edit = CdwLineEdit(theme=self.theme)
         self.name_edit.setObjectName("task_name")
-        name.addRow(self.TEXT["name"], self.name_edit)
-        layout.addLayout(name)
-        self.tabs = CdwTabWidget(theme=self.theme)
-        layout.addWidget(self.tabs, 1)
-        self.resize(self.theme.current.metric("window_width"), self.theme.current.metric("window_height"))
         plan = task.plan if task else None
         self._preview_on_open = plan is not None
         self.data_editor = PlanEditor(service, plan, self.theme)
-        self.tabs.addTab(self.data_editor, tr("plan.data"))
+        self._add_tab(self.data_editor, tr("plan.data"))
         self.finished.connect(lambda *_: self.data_editor.dispose())
         action = CdwWidget(theme=self.theme)
         action_layout = CdwVBoxLayout(action, role=LayoutRole.SECTION, theme=self.theme)
@@ -66,8 +53,7 @@ class TaskDialog(CdwDialog):
         self.file_page = CdwWidget(theme=self.theme)
         file_form = CdwFormLayout(self.file_page, theme=self.theme)
         target = plan.destination if plan else None
-        self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
-        self.destination = CollectionDestination(file_form, self, service, target)
+        self.destination = CollectionDestination(file_form, self, service, target, create_schema=create_schema)
         if target:
             self.action_combo.setCurrentIndex(1)
         action_layout.addWidget(self.file_page)
@@ -96,23 +82,22 @@ class TaskDialog(CdwDialog):
         self._action_changed()
         self.format_combo.currentIndexChanged.connect(self._format_changed)
 
-        self.feedback.setWordWrap(True)
-        layout.addWidget(self.feedback)
-        buttons = CdwDialogButtonBox(theme=self.theme)
-        self.save_button = buttons.add_action(self.TEXT["update"] if task else self.TEXT["save"],
-                                             CdwDialogButtonBox.AcceptRole, icon=IconName.CHECK, primary=True)
         self.save_button.setObjectName("save_task")
         self._close_after_preview = False
-        self.busy_overlay = BusyOverlay(self)
-        self.busy_overlay.cancel_requested.connect(self._cancel_preview)
         self.data_editor.busyChanged.connect(self._preview_busy_changed)
-        buttons.add_action(self.TEXT["cancel"], CdwDialogButtonBox.RejectRole, icon=IconName.CLOSE)
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
         if task is not None:
             self._load(task)
         self._format_changed()
+        self.feedback.hide()
+        self._loaded()
+
+    def _state(self):
+        target = self.destination
+        data = self.data_editor
+        return (super()._state(), self.command_edit.text(), self.format_combo.currentData(),
+                self.delimiter_edit.text(), self.action_combo.currentData(), target.path_edit.text(),
+                target.table_combo.currentData(), target.mode_combo.currentData(), target.conflict_combo.currentData(),
+                data.sources, data.steps, data.has_unapplied_changes)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -125,6 +110,7 @@ class TaskDialog(CdwDialog):
         if running:
             if self.feedback.text() == tr("plan.validate_first"):
                 self.feedback.clear()
+                self.feedback.hide()
             self.busy_overlay.present(tr("plan.loading"), cancellable=True)
         else:
             self.busy_overlay.finish()
@@ -142,13 +128,6 @@ class TaskDialog(CdwDialog):
             return
         super().reject()
 
-    def closeEvent(self, event):
-        if self.data_editor.preview_busy:
-            self.reject()
-            event.ignore()
-        else:
-            super().closeEvent(event)
-
     def _action_changed(self):
         file = self.action_combo.currentData() == "file"
         self.file_page.setVisible(file)
@@ -157,11 +136,6 @@ class TaskDialog(CdwDialog):
     def _tab_changed(self, index):
         if index == 1 and self.data_editor.sources and self.format_combo.currentData() == TaskInputFormat.NONE:
             self.format_combo.setCurrentIndex(self.format_combo.findData(TaskInputFormat.DUCKDB))
-
-    def _add_tab(self, page, title):
-        scroll = CdwScrollArea(theme=self.theme)
-        scroll.setWidget(page)
-        self.tabs.addTab(scroll, title)
 
     def _load(self, task):
         self.name_edit.setText(task.name)
@@ -191,6 +165,7 @@ class TaskDialog(CdwDialog):
     def _save(self):
         if self.data_editor.preview_busy or not self.data_editor.validated:
             self.tabs.setCurrentIndex(0)
+            self.feedback.show()
             self.feedback.setText(tr("plan.validate_first"))
             return
         if self.data_editor.has_unapplied_changes and CdwMessageBox.question(
@@ -201,10 +176,11 @@ class TaskDialog(CdwDialog):
         try:
             identifier = self.original.id if self.original else str(uuid4())
             if self.action_combo.currentData() == "file":
-                target, _ = self.destination.values()
+                target, schema = self.destination.values()
                 plan = self.data_editor.plan(target)
                 if not plan:
                     raise ValueError(tr("plan.source_missing"))
+                schema.validate_input(self.data_editor.output_columns())
                 task = TaskDefinition(identifier, self.name_edit.text(), "", (), None, {}, TaskInputFormat.NONE,
                                       DEFAULT_EXPORT_DELIMITER, plan=plan)
                 previous = self.original.plan.destination if self.original and self.original.plan else None
@@ -217,6 +193,7 @@ class TaskDialog(CdwDialog):
             self.saved_task = self.service.save_task(task)
         except (CdwError, ValueError) as exc:
             details = f"{exc}\n{exc.details}" if isinstance(exc, CdwError) else str(exc)
+            self.feedback.show()
             self.feedback.setText(self.TEXT["error"].format(details=details.strip()))
             return
         self.accept()

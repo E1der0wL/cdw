@@ -3,6 +3,8 @@ from uuid import uuid4
 
 import duckdb
 
+from cdw.domain.calculations import Calculation, runtime_step
+from cdw.infrastructure.calculations import expression
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import quote_identifier as col, quote_literal as literal
@@ -212,7 +214,7 @@ def standalone_step_sql(step, relation=col):
 
 def plan_sql(sources, steps, *, base=None):
     """Render transformations as one executable, editable query."""
-    if not sources:
+    if not sources or any(runtime_step(step) for step in execution_steps(steps)):
         return ""
     return _render_query(execution_steps(steps), base or sources[0].alias, col)
 
@@ -307,8 +309,6 @@ def step_sql(step, relation=col):
         test = f"{key} IS NULL" if kind == "fill" else f"{key} = {literal(step['old'])}"
         return f"SELECT * REPLACE (CASE WHEN {test} THEN {value} ELSE {key} END AS {key}) FROM {source}"
     if kind == "calculate":
-        op = step["operator"]
-        if op not in ("+", "-", "*", "/", "||"):
-            raise ValueError(tr("plan.invalid"))
-        return f"SELECT *, {col(step['left'])} {op} {col(step['operand'])} AS {col(step['label'])} FROM {source}"
+        spec = Calculation.read(step["calculation"])
+        return f"SELECT *, {expression(spec)} AS {col(spec.name)} FROM {source}"
     raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.invalid"))

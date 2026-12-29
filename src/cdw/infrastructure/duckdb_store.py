@@ -142,6 +142,25 @@ class DuckDBStore:
     def collect_arrow(self, target, data, protected):
         return self._files.collect_arrow(target, data, protected)
 
+    def table_count(self, path, name):
+        return self._files.table_count(path, name)
+
+    def upload_sheet(self, snapshot, grid, indices, upload, protected):
+        if upload.changes_only:
+            if grid is None or snapshot.sheet:
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("data.read_only"))
+            return self._snapshots.save_grid(snapshot, grid, upload=upload)
+        temporary = None
+        try:
+            if grid is not None:
+                temporary = self.stage_grid(grid, indices)
+            selection = self._snapshots.selection(temporary or snapshot.id, None if temporary else indices)
+            return self._files.collect(upload.target, selection.sql, selection.parameters, protected,
+                                       upload.revision, upload=upload)
+        finally:
+            if temporary:
+                self.release_result(temporary)
+
     def upload_result(self, snapshot_id, target, row_indices, protected, revision):
         selection = self._snapshots.selection(snapshot_id, row_indices)
         return self._files.collect(target, selection.sql, selection.parameters, protected, revision)
@@ -204,6 +223,9 @@ class DuckDBStore:
 
     def interrupt(self, cancel: threading.Event | None = None) -> None:
         self._session.interrupt(cancel)
+
+    def result_count(self, snapshot_id):
+        return len(self._snapshots.selection(snapshot_id).original.rows)
 
     def result_snapshot(self, snapshot_id: str, row_indices: tuple[int, ...] | None = None) -> QueryResult:
         return self._snapshots.result_snapshot(snapshot_id, row_indices)

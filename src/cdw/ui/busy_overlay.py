@@ -145,11 +145,11 @@ class BusyOverlay(CdwWidget):
         self._delay.stop()
         self._frames.stop()
         self._clock.invalidate()
-        self.hide()
         focus = self._previous_focus() if self._previous_focus else None
         self._previous_focus = None
         if focus is not None and isalive(focus) and focus.isVisible() and focus.isEnabled():
             focus.setFocus()
+        self.hide()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -167,8 +167,10 @@ class BusyOverlay(CdwWidget):
             return False
         if kind in self._POINTER:
             # Keep window controls and resize handles usable even for long commands.
-            title = host.window_chrome.titlebar
-            return not (watched in (host, self, title) or title.isAncestorOf(watched) or self.isAncestorOf(watched))
+            chrome = getattr(host, "window_chrome", None)
+            if chrome and (watched is chrome.titlebar or chrome.titlebar.isAncestorOf(watched)):
+                return False
+            return watched not in (host, self) and not self.isAncestorOf(watched)
         if kind == QEvent.ShortcutOverride:
             event.accept()
         elif kind == QEvent.KeyPress and not event.isAutoRepeat() and self.cancel_button.isEnabled():

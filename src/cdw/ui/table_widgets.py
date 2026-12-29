@@ -1,12 +1,13 @@
 """Common presentation and sizing for item-based tables, models and trees."""
 
-from qtpy.QtCore import QEvent, Qt
-from qtpy.QtGui import QFontMetrics
+from qtpy.QtCore import QEvent, QRect, Qt
+from qtpy.QtGui import QFontMetrics, QPainter
 from qtpy.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QRadioButton, QStyle, QStyledItemDelegate,
+    QAbstractButton, QAbstractItemView, QButtonGroup, QCheckBox, QRadioButton, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTableView, QTableWidget, QTreeWidget,
 )
 
+from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.primitives import CONTENT_ALIGNMENT, CdwHBoxLayout, CdwWidget, StyledWidgetMixin, paint_check
 
@@ -49,6 +50,23 @@ class IndicatorDelegate(QStyledItemDelegate):
                 option, _, rect = indicator
                 option.rect = option.rect.translated(option.rect.center() - rect.center())
         return super().editorEvent(event, model, option, index)
+
+
+class _SelectAllMarker(CdwWidget):
+    """Show the row number icon without intercepting the native corner button's clicks."""
+
+    def __init__(self, *, theme):
+        super().__init__(theme=theme)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event):
+        style = self.theme.current
+        size = min(self.width(), self.height(), style.metric("row_number_icon"))
+        rect = QRect(0, 0, size, size)
+        rect.moveCenter(self.rect().center())
+        painter = QPainter(self)
+        self.theme.icons.icon(IconName.HASH, style.colors["table_header_text"]).paint(painter, rect)
+        painter.end()
 
 
 class TableStyleMixin(StyledWidgetMixin):
@@ -116,6 +134,13 @@ class TableStyleMixin(StyledWidgetMixin):
         self.viewport().update()
 
     def apply_style(self, style):
+        # Theme colors are read at paint time. Only geometry changes require
+        # measuring data, and recoloring must preserve manually resized columns.
+        geometry = (self.theme.font(self.TEXT_ROLE, style), style.metrics)
+        if getattr(self, "_table_geometry", None) == geometry:
+            self.viewport().update()
+            return
+        self._table_geometry = geometry
         super().apply_style(style)
         self.horizontalHeader().setFont(self.font())
         self.verticalHeader().setFont(self.font())
@@ -131,6 +156,11 @@ class TableStyleMixin(StyledWidgetMixin):
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.horizontalHeader().setDefaultAlignment(CONTENT_ALIGNMENT)
         self._bind_theme(theme)
+        # Qt shows the select-all corner only when both headers are visible.
+        corner = self.findChild(QAbstractButton, options=Qt.FindDirectChildrenOnly)
+        if corner is not None:
+            layout = CdwHBoxLayout(corner, role=LayoutRole.FLUSH, theme=self.theme)
+            layout.addWidget(_SelectAllMarker(theme=self.theme), 1)
 
 
 class CdwTableView(TableStyleMixin, QTableView):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime
 import io
 import json
 from itertools import chain
@@ -15,6 +16,7 @@ from cdw.domain.contracts import CdwError, ErrorCode, OutputFormat, Preset
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode
 from cdw.domain.unit_rules import UnitRules
 from cdw.i18n import tr
+from cdw.infrastructure.calculations import CalculationContext, apply_calculations, validate_calculation
 from cdw.infrastructure.column_types import convert_columns
 
 
@@ -35,6 +37,11 @@ class OutputParser:
     @staticmethod
     def load_rules(preset: Preset) -> UnitRules | None:
         policy = preset.parsing
+        for spec in policy.calculations:
+            try:
+                validate_calculation(spec)
+            except ValueError as exc:
+                raise CdwError(ErrorCode.INVALID_PRESET, tr("calc.error").format(name=spec.name, error=exc)) from exc
         if not (policy.default_rules or policy.unit_rules_path):
             return None
         path = (Path(policy.unit_rules_path) if policy.unit_rules_path
@@ -52,7 +59,7 @@ class OutputParser:
     def parse(self, raw: bytes, preset: Preset) -> pl.DataFrame:
         return self.parse_with_units(raw, preset, self.load_rules(preset))[0]
 
-    def parse_with_units(self, raw: bytes | str, preset: Preset, rules: UnitRules | None):
+    def parse_with_units(self, raw: bytes | str, preset: Preset, rules: UnitRules | None, *, run_id=None, started=None):
         if not raw.strip():
             raise CdwError(ErrorCode.EMPTY_OUTPUT)
         try:
@@ -63,9 +70,17 @@ class OutputParser:
             frame = reader(text, preset)
             if frame.height == 0 or frame.width == 0:
                 raise CdwError(ErrorCode.EMPTY_OUTPUT)
+            units = ()
             if preset.output_format is OutputFormat.CSV and rules is not None:
-                return convert_columns(frame, rules, preset.parsing)
-            return frame, ()
+                frame, units = convert_columns(frame, rules, preset.parsing)
+            if preset.parsing.calculations:
+                context = CalculationContext(preset.table_name, preset.environment)
+                if run_id:
+                    context.run_id = run_id
+                if started:
+                    context.clock = datetime.fromisoformat(started).astimezone().replace(tzinfo=None)
+                frame = apply_calculations(frame, preset.parsing.calculations, context)
+            return frame, units
         except (ValueError, UnicodeError, pl.exceptions.PolarsError, StopIteration, csv.Error) as exc:
             raise CdwError(ErrorCode.PARSE_FAILED, str(exc)) from exc
 

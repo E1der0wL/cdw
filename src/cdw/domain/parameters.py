@@ -9,8 +9,7 @@ from uuid import UUID, uuid4
 from cdw.domain.command_line import split_arguments
 from cdw.i18n import tr
 
-CHOICE_KINDS = ("choice", "mapping")
-KINDS = ("text", "integer", "float", *CHOICE_KINDS, "checkbox", "date", "time", "datetime", "file", "directory")
+KINDS = ("text", "integer", "float", "mapping", "checkbox", "date", "time", "datetime", "file", "directory")
 
 
 def validate_option(option):
@@ -58,10 +57,9 @@ class Parameter:
                any(not isinstance(x, str) or "\0" in x or not x.strip() for x in pair) for pair in self.options):
             raise ValueError(tr("args.invalid"))
         object.__setattr__(self, "options", tuple(tuple(p) for p in self.options))
-        if self.kind in CHOICE_KINDS and (not self.options or
-                any(len({p[i] for p in self.options}) != len(self.options) for i in (0, 1))):
-            raise ValueError(tr("args.options_error").format(name=self.title))
         if self.kind == "mapping":
+            if not self.options or any(len({p[i] for p in self.options}) != len(self.options) for i in (0, 1)):
+                raise ValueError(tr("args.options_error").format(name=self.title))
             for _, option in self.options:
                 split_arguments(option)
         if self.kind == "checkbox" and (not self.checked or self.checked == self.unchecked):
@@ -85,9 +83,9 @@ class Parameter:
                 raise ValueError
             if self.kind == "float" and ("_" in value or not isfinite(float(value))):
                 raise ValueError
-            if self.kind in CHOICE_KINDS and not any(arg == value for _, arg in self.options):
-                raise ValueError
             if self.kind == "mapping":
+                if not any(arg == value for _, arg in self.options):
+                    raise ValueError
                 return split_arguments(value)
             if self.kind == "date":
                 date.fromisoformat(value)

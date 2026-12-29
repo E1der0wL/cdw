@@ -65,7 +65,8 @@ class CollectionService:
         cancellation = cancel if cancel is not None else threading.Event()
         started = time.monotonic()
         stderr = ""
-        self._journal.start_run(run_id, preset, utc_now())
+        started_at = utc_now()
+        self._journal.start_run(run_id, preset, started_at)
 
         def stage(state: RunState) -> None:
             if cancellation.is_set():
@@ -83,7 +84,8 @@ class CollectionService:
             output = self._runner.run(preset.command, cancellation)
             stderr = output.stderr.decode(preset.encoding, errors="replace")
             stage(RunState.PARSING)
-            frame, units = self._parser.parse_with_units(output.stdout, preset, rules)
+            options = dict(run_id=run_id, started=started_at) if preset.parsing.calculations else {}
+            frame, units = self._parser.parse_with_units(output.stdout, preset, rules, **options)
             stage(RunState.SAVING)
             inserted, total = self._store.write(preset, frame, run_id, units)
             elapsed = time.monotonic() - started

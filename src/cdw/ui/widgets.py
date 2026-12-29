@@ -10,7 +10,7 @@ from qtpy.QtCore import QAbstractAnimation, QEvent, QRect, QRectF, QSize, Qt, Si
 from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QRegion, QTransform
 from qtpy.QtWidgets import (
     QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFileDialog, QFrame, QLineEdit, QMainWindow,
+    QFileDialog, QFrame, QHeaderView, QLineEdit, QMainWindow, QTreeView,
     QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QSplitter, QSplitterHandle,
     QStackedWidget, QStatusBar, QTabWidget,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
@@ -18,12 +18,13 @@ from qtpy.QtWidgets import (
 
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.dialog_buttons import ROLE_ICONS
+from cdw.ui.design.dialog_size import DialogSizer
 from cdw.ui.design.motion import ContentTransition, QtMotion
-from cdw.ui.design.spec import ButtonVariant, LayoutRole, MotionRole, TextRole, VisualState
+from cdw.ui.design.spec import ButtonVariant, DialogSize, LayoutRole, MotionRole, TextRole, VisualState
 
 from cdw.ui.primitives import (
-    CONTENT_ALIGNMENT, CONTENT_HORIZONTAL_ALIGNMENT, ICON_EVENTS, CdwButton, CdwCheckBox, CdwFormLayout,
-    CdwHBoxLayout, CdwIconButton, CdwLabel, CdwVBoxLayout, CdwWidget, StyledLayoutMixin, StyledWidgetMixin,
+    CONTENT_ALIGNMENT, CONTENT_HORIZONTAL_ALIGNMENT, ICON_EVENTS, CdwButton, CdwCheckBox, CdwFormLayout, CdwGridLayout,
+    CdwHBoxLayout, CdwIconButton, CdwLabel, CdwSectionHeading, CdwVBoxLayout, CdwWidget, StyledLayoutMixin, StyledWidgetMixin,
 )
 from cdw.ui.table_widgets import (
     TABLE_MINIMUM_ROWS, CdwListTable, CdwTableView, CdwTableWidget, CdwTreeWidget, TableStyleMixin,
@@ -61,12 +62,14 @@ class CdwMainWindow(StyledWidgetMixin, QMainWindow):
 
 
 class CdwDialog(StyledWidgetMixin, QDialog):
-    def __init__(self, *args, theme=None, **kwargs):
+    DIALOG_SIZE = DialogSize.MEDIUM
+
+    def __init__(self, *args, theme=None, dialog_size=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._bind_theme(theme)
-        style = self.theme.current
-        self.resize(style.metric("dialog_width"), style.metric("dialog_height"))
         self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
+        role = dialog_size or self.DIALOG_SIZE
+        self.dialog_sizer = DialogSizer(self, role) if role else None
 
 
 class CdwNavigationButton(CdwButton):
@@ -169,7 +172,9 @@ class CdwActionLineEdit(CdwLineEdit):
     def _layout_action(self, *_):
         style = self.theme.current
         width = 0 if self.action_button.isHidden() else style.metric("field_button_width")
-        self.action_button.setGeometry(self.width() - width, 0, width, max(0, self.height() - style.metric("border")))
+        inset = style.metric("border") if self.property("cdwOutlined") else 0
+        self.action_button.setGeometry(self.width() - width - inset, inset, width,
+                                       max(0, self.height() - style.metric("border") - inset))
         self.setTextMargins(0, 0, width, 0)
 
 
@@ -528,6 +533,40 @@ class CdwScrollArea(StyledWidgetMixin, QScrollArea):
         self._bind_theme(theme)
 
 
+class CdwDialogScrollArea(CdwScrollArea):
+    """Report the form's full height even when its viewport currently clips it."""
+
+    def __init__(self, *, theme, wrap=True):
+        super().__init__(theme=theme)
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(wrap)
+        self.setSizePolicy(policy)
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setHeight(min(hint.height(), self.sizeHint().height()))
+        return hint
+
+    def heightForWidth(self, width):
+        body = self.widget()
+        if body and body.hasHeightForWidth():
+            return body.heightForWidth(max(width, body.minimumSizeHint().width()))
+        return self.sizeHint().height()
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        body = self.widget()
+        if body:
+            hint.setHeight(body.sizeHint().height())
+        return hint
+
+    def eventFilter(self, watched, event):
+        result = super().eventFilter(watched, event)
+        if event.type() == QEvent.LayoutRequest and watched is self.widget():
+            self.updateGeometry()
+        return result
+
+
 class CdwStackedWidget(StyledWidgetMixin, QStackedWidget):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -536,15 +575,18 @@ class CdwStackedWidget(StyledWidgetMixin, QStackedWidget):
 
 
 class CdwTabWidget(StyledWidgetMixin, QTabWidget):
-    """One rounded frame encloses both the native tab bar and its pages."""
+    """Framed tabs or a flat tab strip inside a workspace editor."""
 
     ATTACHED_TOP = False
     TAB_BAR_GEOMETRY_EVENTS = frozenset((QEvent.Paint, QEvent.Resize, QEvent.Move,
                                         QEvent.LayoutRequest, QEvent.Show, QEvent.Hide))
 
 
-    def __init__(self, *args, theme=None, **kwargs):
+    def __init__(self, *args, theme=None, underlined=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self._underlined = underlined
+        if underlined:
+            self.tabBar().setProperty("cdwUnderlined", True)
         self._separator_geometry = None
         self.tabBar().setDrawBase(False)
         self._bind_theme(theme)
@@ -643,9 +685,27 @@ class CdwTabWidget(StyledWidgetMixin, QTabWidget):
         if right < local_outer.right():
             painter.drawPath(transform.map(right_side))
 
+    def _paint_underline(self, style):
+        self._separator_geometry = self._tab_separator_geometry()
+        if self._separator_geometry is None:
+            return
+        line, active = self._separator_geometry
+        painter = QPainter(self)
+        painter.fillRect(line, style.colors["border"])
+        if active.isValid():
+            inset = style.metric("tool_padding")
+            left = style.metric("padding_x") if self.currentIndex() == 0 else 0
+            indicator = active.adjusted(left + inset, 0, -inset, 0)
+            indicator.setTop(line.bottom() + 1 - style.metric("tab_underline"))
+            painter.fillRect(indicator, style.colors["accent"])
+        painter.end()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         style = self.theme.current
+        if self._underlined:
+            self._paint_underline(style)
+            return
         width = style.metric("border")
         offset = width / 2
         rect = QRectF(self.rect()).adjusted(offset, offset, -offset, -offset)
@@ -689,16 +749,15 @@ class CdwSplitter(StyledWidgetMixin, QSplitter):
 class CdwSectionSplitterHandle(StyledWidgetMixin, QSplitterHandle):
     """The resize hit area stays wide; only its central divider is visible."""
 
-    def __init__(self, orientation, parent, *, theme=None, inset=True):
+    def __init__(self, orientation, parent, *, theme=None):
         super().__init__(orientation, parent)
-        self.line_padding = "section_padding" if inset else "zero"
         self._bind_theme(theme)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         line_orientation = Qt.Vertical if self.orientation() == Qt.Horizontal else Qt.Horizontal
         _paint_divider(painter, self.rect(), line_orientation, self.theme.current,
-                       padding_metric=self.line_padding, active=self.underMouse())
+                       padding_metric=self.splitter().DIVIDER_PADDING_METRIC, active=self.underMouse())
         painter.end()
 
     def event(self, event):
@@ -712,16 +771,18 @@ class CdwSectionSplitter(CdwSplitter):
     """Resizable page sections with the same gutter as static section layouts."""
 
     HANDLE_METRIC = "section_gap"
+    DIVIDER_PADDING_METRIC = "section_padding"
 
-    def __init__(self, *args, inset=True, **kwargs):
-        # Direct children already share the outer layout's section padding.
-        self._inset = inset
-        super().__init__(*args, **kwargs)
+    def __init__(self, orientation, first, second, sizes, *, theme):
+        super().__init__(orientation, theme=theme)
         self.setProperty("cdwSectionSplit", True)
+        self.addWidget(first)
+        self.addWidget(second)
+        self.setStretchFactor(1, 1)
+        self.setSizes(sizes)
 
     def createHandle(self):
-        return CdwSectionSplitterHandle(self.orientation(), self, theme=getattr(self, "theme", None),
-                                        inset=self._inset)
+        return CdwSectionSplitterHandle(self.orientation(), self, theme=self.theme)
 
     def sizeHint(self):
         # Wrapped page headings make QScrollArea consult height-for-width.
@@ -919,16 +980,66 @@ class CdwSectionGroup(CdwWidget):
         self.content.addWidget(widget, stretch)
 
 
+class CdwHeaderActions(CdwHBoxLayout):
+    """Keep five action slots. Only replace the fifth when a sixth is added."""
+
+    MAX_BUTTONS = 5
+
+    def __init__(self, *args, more_type=CdwIconButton, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._more_type = more_type
+        self._buttons = []
+        self.more_button = None
+        self.menu = None
+
+    def addWidget(self, widget, *args, **kwargs):
+        if not isinstance(widget, CdwButton):
+            return super().addWidget(widget, *args, **kwargs)
+        self._buttons.append(widget)
+        if len(self._buttons) <= self.MAX_BUTTONS:
+            return super().addWidget(widget, *args, **kwargs)
+        if self.more_button is None:
+            previous = self._buttons[self.MAX_BUTTONS - 1]
+            self.removeWidget(previous)
+            previous.hide()
+            self.more_button = self._more_type(tr("common.more"), icon=IconName.MORE,
+                                               variant=ButtonVariant.TOOL, theme=self.theme)
+            super().addWidget(self.more_button)
+            self.menu = CdwHeaderMenu(self.more_button, theme=self.theme)
+            self.more_button.clicked.connect(self._open_menu)
+        widget.setParent(self.parentWidget())
+        widget.hide()
+
+    def _open_menu(self):
+        # Selection and theme can change between openings. Reuse each original
+        # button's click path, including confirmations and disabled states.
+        self.menu.clear()
+        for button in self._buttons[self.MAX_BUTTONS - 1:]:
+            label = button.text() or button.accessibleName() or button.toolTip()
+            action = self.menu.addAction(button.icon(), label)
+            action.setEnabled(button.isEnabled())
+            action.triggered.connect(button.click)
+        self.menu.open_below()
+
+
+class CdwSectionHeader(CdwHeaderActions):
+    """Main content headings preserve the standard appearance of their actions."""
+
+    def __init__(self, title, *, theme):
+        super().__init__(role=LayoutRole.ROW, theme=theme)
+        self.heading = CdwSectionHeading(title, theme=theme)
+        self.heading.setWordWrap(True)
+        self.addWidget(self.heading, 1)
+
+
 class CdwSection(CdwWidget):
     """A borderless region with a shared title/action header and content padding."""
 
     def __init__(self, title, parent=None, *, theme=None):
         super().__init__(parent, theme=theme, surface="section")
         self.content = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=self.theme)
-        self.header = CdwHBoxLayout(theme=self.theme)
-        self.heading = CdwLabel(title, role=TextRole.SECTION_HEADING, theme=self.theme)
-        self.heading.setWordWrap(True)
-        self.header.addWidget(self.heading, 1)
+        self.header = CdwSectionHeader(title, theme=self.theme)
+        self.heading = self.header.heading
         self.content.addLayout(self.header)
 
 
@@ -942,7 +1053,7 @@ class CdwTitleArea(CdwWidget):
         self.content = CdwVBoxLayout(self, role=LayoutRole.TITLE, theme=self.theme)
         if eyebrow:
             self.content.addWidget(CdwLabel(eyebrow, role=TextRole.EYEBROW, theme=self.theme))
-        self.header = CdwHBoxLayout(theme=self.theme)
+        self.header = CdwHeaderActions(theme=self.theme)
         self.heading = CdwLabel(title, role=title_role, theme=self.theme)
         self.heading.setWordWrap(True)
         self.header.addWidget(self.heading, 1)
@@ -972,16 +1083,50 @@ class CdwDialogButtonBox(StyledWidgetMixin, QDialogButtonBox):
         return button
 
 
-class CdwMessageBox(StyledWidgetMixin, QMessageBox):
+class CdwMessageBox(CdwDialog):
+    """Use a scrollable message and pinned actions, including for long history entries."""
 
-    BUTTON_TEXT = {QMessageBox.Yes: tr('common.yes'), QMessageBox.No: tr('common.no'), QMessageBox.Ok: tr('common.ok'), QMessageBox.Cancel: tr('common.cancel')}
+    DIALOG_SIZE = DialogSize.SMALL
+    Ok, Yes, No = QMessageBox.Ok, QMessageBox.Yes, QMessageBox.No
 
-    def __init__(self, *args, theme=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.setOption(QMessageBox.Option.DontUseNativeDialog, True)
-        self.setTextFormat(Qt.PlainText)
-        self._bind_theme(theme)
-        self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
+    def __init__(self, parent=None, *, theme=None):
+        super().__init__(parent, theme=theme)
+        layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
+        row = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
+        layout.addLayout(row, 1)
+        self.icon_label = CdwLabel(theme=self.theme)
+        self.icon_label.hide()
+        row.addWidget(self.icon_label, 0, Qt.AlignTop)
+        self.message = CdwLabel(theme=self.theme)
+        self.message.setWordWrap(True)
+        self.message.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        scroll = CdwDialogScrollArea(theme=self.theme)
+        scroll.setWidget(self.message)
+        row.addWidget(scroll, 1)
+        self.buttons = CdwDialogButtonBox(theme=self.theme)
+        self.buttons.clicked.connect(self._clicked)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self._button = None
+        self.setStandardButtons(self.Ok)
+        layout.addWidget(self.buttons)
+
+    def setText(self, text):
+        self.message.setText(text)
+        self.layout().invalidate()
+
+    def setStandardButtons(self, buttons):
+        self.buttons.setStandardButtons(QDialogButtonBox.StandardButton(buttons.value))
+        for key, label in ((self.Ok, tr("common.ok")), (self.Yes, tr("common.yes")), (self.No, tr("common.no"))):
+            button = self.buttons.button(QDialogButtonBox.StandardButton(key.value))
+            if button:
+                button.setText(label)
+
+    def _clicked(self, button):
+        self._button = button
+
+    def clickedButton(self):
+        return self._button
 
     @classmethod
     def warning(cls, parent, title, text):
@@ -990,23 +1135,23 @@ class CdwMessageBox(StyledWidgetMixin, QMessageBox):
         box.setText(text)
         style = box.theme.current
         size = style.metric("control_height")
-        box.setIconPixmap(box.theme.icons.icon(IconName.WARNING, style.colors["error"]).pixmap(size, size))
-        button = CdwButton(CdwMessageBox.BUTTON_TEXT[QMessageBox.Ok], icon=IconName.CHECK, theme=box.theme)
-        box.addButton(button, QMessageBox.AcceptRole)
+        box.icon_label.setPixmap(box.theme.icons.icon(IconName.WARNING, style.colors["error"]).pixmap(size, size))
+        box.icon_label.show()
         box.exec()
+        box.deleteLater()
 
     @classmethod
-    def question(cls, parent, title, text, buttons=None, defaultButton=None):
+    def question(cls, parent, title, text):
         box = cls(parent)
         box.setWindowTitle(title)
         box.setText(text)
-        yes = CdwButton(CdwMessageBox.BUTTON_TEXT[QMessageBox.Yes], icon=IconName.CHECK, theme=box.theme)
-        no = CdwButton(CdwMessageBox.BUTTON_TEXT[QMessageBox.No], icon=IconName.CLOSE, theme=box.theme)
-        box.addButton(yes, QMessageBox.YesRole)
-        box.addButton(no, QMessageBox.NoRole)
-        box.setDefaultButton(no)
-        box.exec()
-        return QMessageBox.Yes if box.clickedButton() is yes else QMessageBox.No
+        box.setStandardButtons(cls.Yes | cls.No)
+        no = box.buttons.button(QDialogButtonBox.No)
+        no.setDefault(True)
+        no.setFocus()
+        result = box.exec()
+        box.deleteLater()
+        return cls.Yes if result == QDialog.Accepted else cls.No
 
 
 class CdwMenu(StyledWidgetMixin, QMenu):
@@ -1015,12 +1160,44 @@ class CdwMenu(StyledWidgetMixin, QMenu):
         self._bind_theme(theme)
 
 
+class CdwHeaderMenu(CdwMenu):
+    """Right-align grouped commands and overflow menus with their header button."""
+
+    def __init__(self, button, *, theme):
+        super().__init__(button, theme=theme)
+        self.setProperty("cdwHeaderMenu", True)
+        self._icons = {}
+        self.theme.changed.connect(self._refresh_icons)
+
+    def add_command(self, label, icon, callback):
+        action = self.addAction(label)
+        action.triggered.connect(callback)
+        self._icons[action] = icon
+        action.enabledChanged.connect(self._refresh_icons)
+        self._refresh_icons()
+        return action
+
+    def _refresh_icons(self, *_):
+        colors = self.theme.current.colors
+        for action, icon in self._icons.items():
+            color = colors["text" if action.isEnabled() else "header_disabled"]
+            action.setIcon(self.theme.icons.icon(icon, color))
+
+    def open_below(self):
+        button = self.parentWidget()
+        anchor = button.rect().bottomRight()
+        anchor.setX(anchor.x() + 1 - self.sizeHint().width())
+        anchor.setY(button.height() + self.theme.current.metric("header_gap"))
+        self.popup(button.mapToGlobal(anchor))
+
+
 class CdwColorDialog(StyledWidgetMixin, QColorDialog):
     def __init__(self, color, parent=None, *, theme=None):
         super().__init__(color, parent)
         self.setOption(QColorDialog.DontUseNativeDialog, True)
         self._bind_theme(theme)
         self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
+        self.dialog_sizer = DialogSizer(self, DialogSize.LARGE)
         from cdw.ui.design.spin_controls import install_native_spin_controls
 
         install_native_spin_controls(self, self.theme)
@@ -1030,8 +1207,30 @@ class CdwFileDialog(StyledWidgetMixin, QFileDialog):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.setOption(QFileDialog.DontUseNativeDialog, True)
+        self._details = self.findChild(QTreeView, "treeView")
+        if self._details is not None:
+            header = self._details.header()
+            header.setStretchLastSection(False)
+            header.setSectionResizeMode(0, QHeaderView.Stretch)
         self._bind_theme(theme)
         self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
+        self.dialog_sizer = DialogSizer(self, DialogSize.LARGE)
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        margin = style.metric("padding_x")
+        self.layout().setContentsMargins(margin, margin, margin, margin)
+        self.layout().setSpacing(style.metric("gap_small"))
+        if self._details is None:
+            return
+        header = self._details.header()
+        metrics = self.fontMetrics()
+        # Leave the size, type and date columns resizable. Let the filename
+        # consume the remaining space, including when the directory is empty.
+        for index, chars in ((1, 10), (2, 16), (3, 19)):
+            minimum = metrics.horizontalAdvance("0" * chars) + margin
+            if header.sectionSize(index) < minimum and not header.isSectionHidden(index):
+                header.resizeSection(index, minimum)
 
     @classmethod
     def getExistingDirectory(cls, parent=None, caption="", directory=""):

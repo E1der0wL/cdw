@@ -59,7 +59,7 @@ class SchedulerPage(BasePage):
         schedules = CdwSection(tr("schedule.ui.schedules"), theme=self.theme)
         self.new_button = CdwButton(tr("schedule.ui.add"), icon=IconName.ADD, variant=ButtonVariant.PRIMARY, theme=self.theme)
         self.edit_button = CdwButton(tr("common.edit"), icon=IconName.EDIT, theme=self.theme)
-        self.pause_button = CdwButton(tr("schedule.ui.pause"), icon=IconName.STOP, theme=self.theme)
+        self.pause_button = CdwButton(tr("schedule.ui.pause"), icon=IconName.PAUSE, theme=self.theme)
         self.run_button = CdwButton(tr("schedule.ui.run_now"), icon=IconName.PLAY, theme=self.theme)
         self.delete_button = CdwButton(tr("common.delete"), icon=IconName.DELETE, theme=self.theme)
         for button in (self.new_button, self.edit_button, self.pause_button, self.run_button, self.delete_button):
@@ -117,7 +117,9 @@ class SchedulerPage(BasePage):
         self.run_button.setEnabled(available and self._online and entry is not None)
         for button in (self.edit_button, self.pause_button, self.delete_button):
             button.setEnabled(available and entry is not None)
-        self.pause_button.setText(tr("schedule.ui.pause") if entry is None or entry.definition.enabled else tr("schedule.ui.resume"))
+        paused = entry is not None and not entry.definition.enabled
+        self.pause_button.setText(tr("schedule.ui.resume") if paused else tr("schedule.ui.pause"))
+        self.pause_button.set_icon(IconName.RESUME if paused else IconName.PAUSE)
 
     def _failure(self, exc):
         detail = f"{exc}\n{exc.details}" if isinstance(exc, CdwError) else str(exc)
@@ -252,7 +254,6 @@ class SchedulerPage(BasePage):
             return
         dialog = CdwMessageBox(self, theme=self.theme)
         dialog.setWindowTitle(tr("schedule.ui.history_title"))
-        dialog.setTextFormat(Qt.PlainText)
         dialog.setText(tr("schedule.ui.history_body").format(
             id=run.id, collection=run.collection_run_id or SchedulePresentation.EMPTY,
             scheduled=SchedulePresentation.timestamp(run.scheduled_at), started=SchedulePresentation.timestamp(run.started_at),

@@ -13,7 +13,7 @@ from cdw.config import build_config
 from cdw.domain.contracts import CdwError
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.task_editor import TaskEditor
 from test_tasks import app, table
 from test_result_workflow_ui import application, window
 
@@ -86,13 +86,15 @@ def test_plan_and_filtered_result_export_duckdb_on_server(window, tmp_path):
     try:
         _, rows = json.loads(service.run_result_task(saved.id, snapshot.id, (8, 3), None).stdout)
         assert rows == [[8], [3]]
+        service.run_result_task(saved.id, snapshot.id, None, None)
+        assert [run["rows"] for run in service.tasks.history.recent(saved.id)] == [12, 2, 900, 799]
     finally:
         service.release_result(snapshot.id)
 
 
 def test_one_line_action_and_reserved_names(app, tmp_path):
     service = TaskService(build_config(tmp_path))
-    dialog = TaskDialog(service)
+    dialog = TaskEditor(service)
     dialog.tabs.setCurrentIndex(1)
     dialog.show()
     app.processEvents()

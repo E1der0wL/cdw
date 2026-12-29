@@ -18,8 +18,8 @@ from cdw.infrastructure.result_pages import PagedRows
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.pages.base import PageId
 from cdw.ui.plan_step import StepDialog
-from cdw.ui.preset_dialog import PresetDialog
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.preset_editor import PresetEditor
+from cdw.ui.task_editor import TaskEditor
 from cdw.ui.preview_table import ListOptionsDialog
 from cdw.ui.widgets import CdwMenu
 from test_collection_v2 import collection_preset
@@ -100,7 +100,7 @@ def test_native_lists_in_memory_task_sql_and_file(service, tmp_path):
 
 
 def test_preset_list_menu_reuses_preview_and_persists(application, service, tmp_path, monkeypatch):
-    dialog = PresetDialog(service)
+    dialog = PresetEditor(service)
     dialog.name_edit.setText("Hosts")
     dialog.cwd_edit.setText(str(tmp_path))
     program = "open('runs','a').write('x');print('JOBID,EXEC_HOST\\n1,a|b||b\\n2,c')"
@@ -130,7 +130,7 @@ def test_preset_list_menu_reuses_preview_and_persists(application, service, tmp_
         options = ListOptionsDialog(dialog, preset.parsing.column_types["EXEC_HOST"])
         assert options.separator.text() == "|"
         options.close()
-        reopened = PresetDialog(service, preset)
+        reopened = PresetEditor(service, preset)
         assert reopened._candidate() == preset
         reopened.close()
     finally:
@@ -165,7 +165,7 @@ def test_task_register_and_edit_list_helper(application, window, monkeypatch):
     preset = collection_preset("id,slots\n1,8:2\n2,1\n",
                                parsing=ParseSpec(column_types={"slots": ListSpec(":", element_type="integer")}))
     window.service.save_preset(preset)
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     try:

@@ -1,19 +1,19 @@
-"""Stage batches on the database thread. Sheet expressions never run as raw SQL."""
-import ast
+"""Stage batches on the database thread. Calculate sheet values in a private database."""
 from contextlib import contextmanager
 from itertools import islice
-import re
 from uuid import uuid4
 
 import duckdb
 import pyarrow as pa
 
+from cdw.domain.calculations import Calculation
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.schema import column_type
 from cdw.domain.sheets import Field, invalid, text
 from cdw.i18n import tr
+from cdw.infrastructure.calculations import CalculationContext, calculate_table, inputs, private_engine
 from cdw.infrastructure.duckdb_mutations import _target
-from cdw.infrastructure.duckdb_session import quote_identifier as qi
+from cdw.infrastructure.duckdb_session import quote_identifier as qi, quote_literal
 from cdw.infrastructure.duckdb_types import column_kind
 
 BATCH = 65536
@@ -51,78 +51,48 @@ def materialize(db, table, ordinal, grid):
             db.execute(f"INSERT INTO {table} SELECT * FROM {alias}")
 
 
-def formula(expr, fields):
-    """Translate references, constants and a closed set of numeric operations."""
-    names = {f.name: i for i, f in enumerate(fields)}
-    refs = {}
-    operators = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.Mod: "%"}
-    def bracket(match):
-        name = match[1]
-        if name not in names:
-            invalid(tr("sheet.expression_error"))
-        return f"_ref_{names[name]}"
-
-    def visit(node):
-        if isinstance(node, ast.Name):
-            c = names.get(node.id)
-            if re.fullmatch(r"_ref_\d+", node.id):
-                c = int(node.id[5:])
-            if c is None or c >= len(fields):
-                invalid(tr("sheet.expression_error"))
-            refs[c] = True
-            return f"CAST(c{c} AS DOUBLE)"
-        if isinstance(node, ast.Constant) and type(node.value) in (float, int):
-            return str(node.value)
-        if isinstance(node, ast.BinOp) and type(node.op) in operators:
-            return f"({visit(node.left)} {operators[type(node.op)]} {visit(node.right)})"
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-            return f"(-{visit(node.operand)})"
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords
-                and node.func.id in ("abs", "round", "coalesce")):
-            return node.func.id + "(" + ", ".join(map(visit, node.args)) + ")"
-        invalid(tr("sheet.expression_error"))
-    if len(expr) > 1024:
-        invalid(tr("sheet.expression_error"))
-    try:
-        sql = visit(ast.parse(re.sub(r"\[([^\]]+)\]", bracket, expr), mode="eval").body)
-    except (SyntaxError, RecursionError, ValueError):
-        invalid(tr("sheet.expression_error"))
-    return sql, tuple(refs)
+def _calculated_values(grid, spec, title):
+    needed = inputs(spec)
+    refs = [i for i, f in enumerate(grid.fields) if f.name.casefold() in needed]
+    fields = [f"CAST(c{i} AS {column_type(grid.fields[i].dtype)}) AS {qi(grid.fields[i].name)}" for i in refs]
+    # A dummy input keeps constants at one value per row, even without references.
+    projection = ", ".join(fields) or f"pos AS {qi('_row_' + uuid4().hex)}"
+    context = CalculationContext(title)
+    with private_engine() as db:
+        offset = 0
+        for data in chunks(grid, refs):
+            with batch(db, data) as alias:
+                table = db.execute(f"SELECT {projection} FROM {alias}").fetch_arrow_table()
+            result = calculate_table(db, table, spec, context, offset)
+            yield from result.column(-1).to_pylist()
+            offset += table.num_rows
 
 
-def transform(db, grid, name, dtype, col=None, expression=None):
+def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=None, title=""):
     dtype = column_type(dtype)
     kind = column_kind(dtype)
-    if expression is not None:
-        sql, refs = formula(expression, grid.fields)
-        col = len(grid.fields)
-        output = grid.add(col, name, dtype, kind)
-    elif col is not None:
+    if col is not None:
         fields = list(grid.fields)
         fields[col] = Field(name, dtype, kind)
         output = grid.columns(fields)
         return output.write(range(len(grid)), [col], [(grid.cell(row, col) for row in range(len(grid)))])
-    else:
-        return grid.add(len(grid.fields), name, dtype, kind)
-
-    def values():
-        for data in chunks(grid, refs):
-            with batch(db, data) as alias:
-                rows = db.execute(f"SELECT CAST({sql} AS {dtype}) FROM {alias} ORDER BY pos").fetchall()
-                yield from (r[0] for r in rows)
+    output = grid.add(len(grid.fields), name, dtype, kind)
+    if calculation is None and expression is None:
+        return output
     try:
-        return output.write(range(len(grid)), [col], [values()])
-    except duckdb.Error as exc:
+        spec = calculation or Calculation(name, dtype, "formula", expression)
+        return output.write(range(len(grid)), [len(grid.fields)], [_calculated_values(grid, spec, title)])
+    except (ValueError, duckdb.Error) as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
 
 
-def apply_rows(db, state, grid):
+def apply_rows(db, state, grid, sequences=None):
     """Validate before writing. Only original rows with exactly one match may change."""
     target = state.target
     if not target or _target(db, target.parts) != target or grid.base is not state.snapshot.result:
         raise CdwError(ErrorCode.STORAGE_FAILED, tr("data.stale"))
-    if any(f.source != i or f.name != grid.base.columns[i] for i, f in enumerate(grid.fields)) or (
-            len(grid.fields) != len(grid.base.columns)):
+    if len(grid.fields) != len(grid.base.columns) or any(
+            f.source != i or f.name != grid.base.columns[i] for i, f in enumerate(grid.fields)):
         invalid(tr("data.read_only"))
     size = len(grid.base.rows)
     ordinal = qi(state.index_column)
@@ -172,6 +142,8 @@ def apply_rows(db, state, grid):
         if n != count - removed:
             raise CdwError(ErrorCode.STORAGE_FAILED, tr("data.stale"))
     if grid.next_id > size:
+        for name, sequence in (sequences or {}).items():
+            db.execute(f"UPDATE {work} SET {qi(name)}=nextval({quote_literal(sequence)}) WHERE {ordinal} >= {size}")
         db.execute(f"INSERT INTO {target.sql} ({projection}) SELECT {projection} FROM {work} "
                    f"WHERE {ordinal} >= {size} ORDER BY {ordinal}")
     db.execute(f"DELETE FROM {state.table}")

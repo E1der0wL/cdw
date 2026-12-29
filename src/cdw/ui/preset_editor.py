@@ -8,23 +8,21 @@ from qtpy.QtCore import QTimer
 
 from cdw.domain.contracts import CdwError, OutputFormat, Preset
 from cdw.i18n import tr
-from cdw.ui.busy_overlay import BusyOverlay
+from cdw.ui.workspace_editor import WorkspaceEditor
 from cdw.ui.design.icons import IconName
+from cdw.ui.design.spec import ButtonVariant
 from cdw.ui.design.manager import ThemeManager
-from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.parameters import ParameterDialog
 from cdw.ui.preset_inputs import InvalidCommandLine, PresetInputs
 from cdw.ui.preset_tabs import CommandTab, ParsingTab
 from cdw.ui.preview_controller import PreviewController
-from cdw.ui.widgets import (
-    CdwButton, CdwDialog, CdwDialogButtonBox, CdwFormLayout, CdwHBoxLayout, CdwLabel,
-    CdwLineEdit, CdwScrollArea, CdwTabWidget, CdwVBoxLayout,
-)
+from cdw.ui.widgets import CdwButton
 
 
-class PresetDialog(CdwDialog):
-    def __init__(self, service, preset: Preset | None = None, parent=None):
-        super().__init__(parent, theme=getattr(parent, "theme", None) or ThemeManager.for_service(service))
+class PresetEditor(WorkspaceEditor):
+    def __init__(self, service, preset: Preset | None = None, *, theme=None):
+        super().__init__(theme=theme or ThemeManager.for_service(service), back=tr("editor.data"),
+                         name=tr("ui.preset_dialog.labels.name"), editing=preset is not None)
         self.service = service
         self.original = preset
         self.preview_values = {}
@@ -36,39 +34,23 @@ class PresetDialog(CdwDialog):
         self._preview_controller.close_ready.connect(self._close_after_preview)
         self._preview_result = None
         self.setWindowTitle(tr("ui.preset_dialog.labels.edit_title") if preset else tr("ui.pages.sql.text.new"))
-        layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
-        names = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
-        self.name_edit = CdwLineEdit(theme=self.theme)
         self.name_edit.setObjectName("preset_name")
-        names.addRow(tr("ui.preset_dialog.labels.name"), self.name_edit)
-        layout.addLayout(names)
-        self.tabs = CdwTabWidget(theme=self.theme)
-        layout.addWidget(self.tabs, 1)
         if preset:
             self.name_edit.setText(preset.name)
         self._build_tabs(preset)
-        self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
-        self.feedback.setWordWrap(True)
         self.feedback.hide()
-        layout.addWidget(self.feedback)
-        footer = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        self.preview_button = CdwButton(tr("collection.preset.preview"), icon=IconName.PLAY, theme=self.theme)
+        self.preview_button = CdwButton(tr("collection.preset.preview"), icon=IconName.PLAY,
+                                        variant=ButtonVariant.TOOL, theme=self.theme)
         self.preview_button.setObjectName("preview_command")
         self.preview_button.setAccessibleDescription(tr("collection.preset.preview_help"))
         self.preview_button.clicked.connect(self._preview)
-        footer.addWidget(self.preview_button)
-        footer.addStretch()
-        buttons = CdwDialogButtonBox(theme=self.theme)
-        self.save_button = buttons.add_action(tr("ui.preset_dialog.labels.update") if preset else tr("ui.preset_dialog.labels.save"),
-                                             CdwDialogButtonBox.AcceptRole, icon=IconName.CHECK, primary=True)
+        self.actions.addWidget(self.preview_button)
         self.save_button.setObjectName("save_preset")
-        buttons.add_action(tr("common.cancel"), CdwDialogButtonBox.RejectRole, icon=IconName.CLOSE)
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        footer.addWidget(buttons)
-        layout.addLayout(footer)
-        self.busy_overlay = BusyOverlay(self)
-        self.busy_overlay.cancel_requested.connect(self._cancel_preview)
+        self._loaded()
+
+    def _state(self):
+        return (super()._state(), self.command_edit.command(), self.table_edit.text(),
+                self.parsing.encoding_edit.text(), self.parsing.inputs(), self.parsing.rules)
 
     def _build_tabs(self, preset):
         self.command = CommandTab(preset, theme=self.theme)
@@ -78,8 +60,8 @@ class PresetDialog(CdwDialog):
         self.parsing.conversion_changed.connect(self._refresh_conversion)
         self.preview_panel = self.parsing.preview
         self.preview_panel.preview_table.column_type_selected.connect(self._set_column_type)
+        self.preview_panel.preview_table.calculation_selected.connect(self.parsing.calculations.open_column)
 
-        # Keep existing widget handles available to callers of the dialog.
         self.command_edit = self.command.command_edit
         self.cwd_edit = self.command.cwd_edit
         self.environment_editor = self.command.environment_editor
@@ -93,12 +75,6 @@ class PresetDialog(CdwDialog):
         self.preview_views = self.preview_panel.preview_views
         self.raw_output = self.preview_panel.raw_output
         self.stderr_output = self.preview_panel.stderr_output
-
-    def _add_tab(self, page, title):
-        scroll = CdwScrollArea(theme=self.theme)
-        scroll.setWidget(page)
-        self.tabs.addTab(scroll, title)
-        return scroll
 
     def _candidate(self, *, preview=False):
         try:
@@ -128,8 +104,7 @@ class PresetDialog(CdwDialog):
         self.feedback.show()
 
     def _refresh_conversion(self):
-        if (self._preview_result and not self._preview_result.parse_error
-                and self.format_combo.currentData() == OutputFormat.CSV and not self._preview_busy):
+        if self._preview_result and not self._preview_result.return_code and not self._preview_busy:
             self._preview(previous=self._preview_result)
 
     def _set_column_type(self, name, kind):
@@ -176,6 +151,7 @@ class PresetDialog(CdwDialog):
         self.preview_button.setEnabled(not running)
         self.save_button.setEnabled(not running)
         self.parsing.type_row.setEnabled(not running)
+        self.parsing.calculations.setEnabled(not running)
 
     def _cancel_preview(self):
         self._preview_controller.cancel()
@@ -187,6 +163,10 @@ class PresetDialog(CdwDialog):
             self._show_error(error)
             self.preview_status.setText(tr("collection.preset.preview_failure"))
             return
+        fields = self.parsing.calculations
+        self.preview_table.calculated = tuple(spec.name for spec in fields.specs)
+        if not result.parse_error:
+            fields.columns = result.columns[:len(result.columns) - len(fields.specs)]
         self.preview_panel.display(result, self.parsing.rules.column_types, reinterpret=self._preview_result is not None)
         self._preview_result = result
         if result.total_rows > len(result.rows):
@@ -203,10 +183,3 @@ class PresetDialog(CdwDialog):
             self.preview_status.setText(tr("collection.preset.preview_close_wait"))
             return
         super().reject()
-
-    def closeEvent(self, event):
-        if self._preview_busy:
-            self.reject()
-            event.ignore()
-        else:
-            super().closeEvent(event)

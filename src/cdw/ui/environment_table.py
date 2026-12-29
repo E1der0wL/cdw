@@ -6,7 +6,7 @@ from qtpy.QtGui import QUndoCommand, QUndoStack
 from qtpy.QtWidgets import QAbstractItemView, QTableWidgetItem
 
 from cdw.i18n import tr
-from cdw.ui.editable import TextCellEditor
+from cdw.ui.editable import MatchDelegate
 from cdw.ui.widgets import CdwListTable
 
 
@@ -34,11 +34,37 @@ class EnvironmentTable(CdwListTable):
         self.setProperty("cdwAttached", True)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
                              QAbstractItemView.AnyKeyPressed)
-        self.setItemDelegate(TextCellEditor(self))
+        self.setItemDelegate(MatchDelegate(self))
         self.history = QUndoStack(self)
         self.history.setUndoLimit(100)
         self.original_order = ()
         self.itemChanged.connect(self._changed)
+
+    def show_matches(self, matches, active=None):
+        delegate = self.itemDelegate()
+        delegate.matches = matches
+        delegate.active = active[2] if active else None
+        if active:
+            row, column, _ = active
+            self.setCurrentCell(row, column, QItemSelectionModel.NoUpdate)
+            self.scrollToItem(self.item(row, column))
+        self.viewport().update()
+
+    def replace_cells(self, values):
+        changes = [(row, column, self.item(row, column).text(), value)
+                   for (row, column), value in values.items() if self.item(row, column).text() != value]
+        if changes:
+            def apply(forward):
+                with QSignalBlocker(self):
+                    for row, column, before, after in changes:
+                        item = self.item(row, column)
+                        text = after if forward else before
+                        item.setData(Qt.UserRole, text)
+                        item.setText(text)
+            self.history.push(_Change(partial(apply, True), partial(apply, False)))
+
+    def snapshot(self):
+        return self.original_order, tuple(self._row(i) for i in range(self.rowCount()))
 
     def _row(self, row):
         return self.item(row, self.NAME_COLUMN).text(), self.item(row, self.VALUE_COLUMN).text()
@@ -49,7 +75,7 @@ class EnvironmentTable(CdwListTable):
             item.setData(Qt.UserRole, text)
             self.setItem(row, column, item)
 
-    def _selected_rows(self):
+    def selected_rows(self):
         return tuple(sorted(index.row() for index in self.selectionModel().selectedRows()))
 
     def _select_rows(self, rows):
@@ -78,9 +104,9 @@ class EnvironmentTable(CdwListTable):
             self.history.clear()
             self._replace(order, rows)
             return
-        previous = tuple(self._row(i) for i in range(self.rowCount()))
-        if (order, rows) != (self.original_order, previous):
-            restore = partial(self._replace, self.original_order, previous, self._selected_rows())
+        previous_order, previous = self.snapshot()
+        if (order, rows) != (previous_order, previous):
+            restore = partial(self._replace, self.original_order, previous, self.selected_rows())
             self.history.push(_Change(partial(self._replace, order, rows), restore))
 
     def _changed(self, item):
@@ -116,6 +142,6 @@ class EnvironmentTable(CdwListTable):
         self.editItem(self.item(row, self.NAME_COLUMN))
 
     def remove_selected(self):
-        rows = [(row, self._row(row)) for row in self._selected_rows()]
+        rows = [(row, self._row(row)) for row in self.selected_rows()]
         if rows:
             self.history.push(_Change(partial(self._remove, rows), partial(self._insert, rows)))

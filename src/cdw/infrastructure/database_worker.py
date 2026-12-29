@@ -12,9 +12,9 @@ class DatabaseWorker:
     METHODS = frozenset(("write", "query", "tables", "committed", "query_workspace", "workspace_tables", "pivot_result",
                          "workspace_columns", "database_tables", "read_database", "save_database",
                          "attach_database", "detach_database", "linked_tables",
-                         "create_database", "schema_tables", "table_schema", "save_schema", "workspace_definition",
+                         "create_database", "schema_tables", "table_count", "upload_sheet", "table_schema", "save_schema", "workspace_definition",
                          "read_arrow", "collect_arrow", "upload_result", "stage_grid", "save_grid", "transform_sheet", "upload_grid",
-                         "save_edits", "execute_change", "result_snapshot", "export_result", "copy_result", "clipboard", "release_result"))
+                         "save_edits", "execute_change", "result_count", "result_snapshot", "export_result", "copy_result", "clipboard", "release_result"))
     QUERY_METHODS = frozenset(("query", "query_workspace", "workspace_columns", "pivot_result"))
     CANCEL_POSITION = 3
     CANCELLATION_POLL_SECONDS = 0.05

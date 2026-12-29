@@ -11,6 +11,7 @@ from qtpy.QtGui import QFontDatabase, QFontMetrics
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
+from cdw.domain.appearance import AppearanceSettings, ThemeMode
 from cdw.domain.contracts import QueryResult
 from cdw.infrastructure.duckdb_types import column_kind
 from cdw.application.service import ApplicationService
@@ -53,6 +54,26 @@ def pane_factory(application):
         pane.close()
         pane.deleteLater()
     application.processEvents()
+
+
+def test_color_switch_preserves_widths_and_cached_values_without_remeasuring(application, pane_factory, monkeypatch):
+    pane = pane_factory(((i, str(i % 5)) for i in range(30000)))
+    pane.view.setColumnWidth(0, 232)
+    pane.proxy.sort(0, Qt.DescendingOrder)
+    choices = pane.proxy.choices(1)
+    keys = pane.proxy._keys[0]
+    changes, measurements = [], []
+    pane.source_model.dataChanged.connect(lambda *_: changes.append(True))
+    monkeypatch.setattr(pane.view, "_content_width", lambda col: measurements.append(col) or 10)
+    pane.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK))
+    application.processEvents()
+    assert not changes and not measurements
+    assert pane.view.columnWidth(0) == 232
+    assert pane.proxy.choices(1) is choices and pane.proxy._keys[0] is keys
+    assert pane.proxy.index(0, 0).data() == "29999"
+    pane.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, ui_scale=1.25))
+    application.processEvents()
+    assert measurements
 
 
 def test_wide_result_samples_widths_without_scanning_or_hiding_rows(pane_factory):

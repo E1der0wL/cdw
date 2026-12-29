@@ -9,12 +9,12 @@ from qtpy.QtCore import QIODevice, QSaveFile
 from cdw.domain.unit_rules import UnitRules
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
 from cdw.ui.row_editor import RowEditor
 from cdw.ui.value_mappings import ValueMappingTable
 from cdw.ui.widgets import (
     CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwIconButton, CdwPathEdit,
-    CdwDoubleSpinBox, CdwFileDialog, CdwFormLayout, CdwHBoxLayout, CdwLabel,
+    CdwDoubleSpinBox, CdwFileDialog, CdwFormLayout, CdwHBoxLayout, CdwLabel, CdwSectionHeading,
     CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
 )
 
@@ -22,6 +22,8 @@ DEFAULT_RULES = files("cdw").joinpath("assets/units.json")
 
 
 class RulesDialog(CdwDialog):
+    DIALOG_SIZE = DialogSize.LARGE
+
     def __init__(self, parent, path, ratio, null_on_mismatch, *, columns=(), mappings=()):
         super().__init__(parent, theme=parent.theme)
         self.setWindowTitle(tr("units.edit_rules"))
@@ -55,7 +57,7 @@ class RulesDialog(CdwDialog):
         self.mismatch_combo.addItem(tr("units.null"), True)
         self.mismatch_combo.setCurrentIndex(int(null_on_mismatch))
         self.form.addRow(tr("units.mismatch"), self.mismatch_combo)
-        layout.addWidget(CdwLabel(tr("units.value_mappings"), role=TextRole.SECTION_HEADING, theme=self.theme))
+        layout.addWidget(CdwSectionHeading(tr("units.value_mappings"), theme=self.theme))
         mappings_editor = RowEditor(theme=self.theme)
         self.mapping_table = ValueMappingTable(columns, mappings, theme=self.theme)
         mappings_editor.entries.addWidget(self.mapping_table)
@@ -74,11 +76,6 @@ class RulesDialog(CdwDialog):
         layout.addWidget(buttons)
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         self._source_changed()
-        style = self.theme.current
-        row_height = max(self.threshold.sizeHint().height(), style.metric("table_row")) + style.metric("border")
-        height = self.sizeHint().height() + max(0, 4 - self.mapping_table.rowCount()) * row_height
-        maximum = min(style.metric("dialog_height"), self.screen().availableGeometry().height())
-        self.resize(style.metric("rules_dialog_width"), min(height, maximum))
 
     def _source_changed(self):
         custom = self.source_combo.currentData()
@@ -131,6 +128,8 @@ class RulesDialog(CdwDialog):
 
 
 class RulesJsonDialog(CdwDialog):
+    DIALOG_SIZE = DialogSize.LARGE
+
     def __init__(self, parent, text):
         super().__init__(parent, theme=parent.theme)
         self.setWindowTitle(tr("units.edit_json"))

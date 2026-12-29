@@ -2,7 +2,7 @@
 from functools import partial
 
 from qtpy.QtCore import QRect, QSize, QStringListModel, QThreadPool, QTimer, Qt, Signal, Slot
-from qtpy.QtGui import QColor, QFontMetrics, QTextCharFormat, QTextCursor
+from qtpy.QtGui import QColor, QFontMetrics, QGuiApplication, QTextCharFormat, QTextCursor
 from qtpy.QtWidgets import QCompleter, QStyle, QStyledItemDelegate, QTextEdit
 
 from cdw.application.sql_assist import FUNCTIONS, KEYWORDS, SqlCatalog
@@ -103,6 +103,8 @@ class AssistedQueryEditor(CdwQueryEditor):
         popup = self.completer.popup()
         popup.setProperty("cdwCompletion", True)
         popup.setUniformItemSizes(True)
+        self.verticalScrollBar().valueChanged.connect(popup.hide)
+        self.horizontalScrollBar().valueChanged.connect(popup.hide)
         popup.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._rows = CompletionRows(popup, self.theme)
         popup.setItemDelegate(self._rows)
@@ -168,12 +170,32 @@ class AssistedQueryEditor(CdwQueryEditor):
         if not options or (not manual and len(options) == 1 and options[0].casefold() == self._fragment.casefold()):
             popup.hide()
             return
+        # cursorRect is relative to the viewport, while QCompleter uses the editor.
         rect = self.cursorRect()
-        available = self.screen().availableGeometry().width() - 2 * self.theme.current.metric("gap_small")
-        rect.setWidth(self._rows.prepare(popup, options, self.catalog.table_labels, available))
+        rect.moveTopLeft(self.viewport().mapTo(self, rect.topLeft()))
+        screen = QGuiApplication.screenAt(self.mapToGlobal(rect.center())) or self.screen()
+        available = screen.availableGeometry()
+        gap = self.theme.current.metric("gap_small")
+        rect.adjust(0, -gap, 0, gap)
+        rect.setWidth(self._rows.prepare(popup, options, self.catalog.table_labels, available.width() - 2 * gap))
         self._suggestions.setStringList(options)
         popup.setCurrentIndex(self.completer.completionModel().index(0, 0))
         self.completer.complete(rect)
+        # Qt can clamp a tall popup back across the cursor near the screen edge.
+        # Keep a full line clear even if only a few suggestion rows fit.
+        rect.moveTopLeft(self.mapToGlobal(rect.topLeft()))
+        popup.setGeometry(self._popup_rect(rect, available, popup.size()))
+
+    @staticmethod
+    def _popup_rect(line, available, size):
+        above = line.top() - available.top()
+        below = available.bottom() - line.bottom()
+        use_below = below >= size.height() or below >= above
+        height = min(size.height(), max(0, below if use_below else above))
+        y = line.bottom() + 1 if use_below else line.top() - height
+        width = min(size.width(), available.width())
+        x = min(max(available.left(), line.left()), available.right() - width + 1)
+        return QRect(x, y, width, height)
 
     @Slot(str)
     def _insert(self, suggestion):

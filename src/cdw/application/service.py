@@ -60,7 +60,8 @@ class ApplicationService:
         stderr = output.stderr.decode(preset.encoding, errors="replace")
         if output.return_code:
             return CollectionPreview(stdout, stderr, (), (), (), 0, time.monotonic() - started,
-                                     tr("collection.preview_exit").format(code=output.return_code))
+                                     tr("collection.preview_exit").format(code=output.return_code),
+                                     return_code=output.return_code)
         return self._preview.render(preset, output.stdout, stdout, stderr, rules, started)
 
     def reinterpret(self, preset: Preset, previous: CollectionPreview) -> CollectionPreview:
@@ -166,6 +167,12 @@ class ApplicationService:
     def save_schema(self, path, schema, previous=None):
         return self._store.save_schema(path, schema, previous, (self.config.metadata_database,))
 
+    def table_count(self, path, name):
+        return self._store.table_count(path, name)
+
+    def upload_sheet(self, snapshot, grid, indices, upload):
+        return self._store.upload_sheet(snapshot, grid, indices, upload, (self.config.metadata_database,))
+
     def upload_result(self, snapshot_id, target, row_indices=None, *, revision=None):
         return self._store.upload_result(snapshot_id, target, row_indices, (self.config.metadata_database,), revision)
 
@@ -230,6 +237,9 @@ class ApplicationService:
 
     def workspace_definition(self, table: WorkspaceTable):
         return self._store.workspace_definition(table)
+
+    def result_count(self, snapshot_id):
+        return self._store.result_count(snapshot_id)
 
     def result_snapshot(self, snapshot_id: str, row_indices: tuple[int, ...] | None = None) -> QueryResult:
         return self._store.result_snapshot(snapshot_id, row_indices)

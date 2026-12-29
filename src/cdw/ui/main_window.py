@@ -3,6 +3,7 @@ from __future__ import annotations
 from cdw.i18n import tr
 
 from datetime import datetime
+from qtpy.QtCore import QSettings, QSize, Qt, QTimer
 from qtpy.QtWidgets import QButtonGroup
 
 from cdw import __version__
@@ -39,10 +40,13 @@ class MainWindow(CdwMainWindow):
         self.task_service = service.tasks
         self.controller = Controller(service, self.task_service, run_result_task=service.run_result_task)
         self._closing = False
+        self._waiting_for_editors = False
         self._closed = False
         self._current_page = None
         self.setWindowTitle(MainWindow.TEXT["title"])
         self._build()
+        self._window_settings = QSettings(str(service.config.data_directory / "window.ini"), QSettings.IniFormat)
+        self._restore_window_size()
         self.busy_overlay = ExecutionOverlay(self, self.controller)
         self.page(PageId.SCHEDULER).server_activity.connect(self.busy_overlay.server_changed)
         self.controller.completed.connect(self._completed)
@@ -51,6 +55,22 @@ class MainWindow(CdwMainWindow):
         self.controller.submit(Operation.BOOT, self.service.recover)
         if self.theme.load_warning:
             self.log(self.theme.load_warning)
+
+    def _restore_window_size(self):
+        size = self._window_settings.value("normalSize")
+        if not isinstance(size, QSize) or size.isEmpty():
+            return
+        available = self.screen().availableGeometry().size()
+        self.resize(size.boundedTo(available).expandedTo(self.minimumSize()))
+        if self._window_settings.value("maximized", False, type=bool):
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
+
+    def _save_window_size(self):
+        size = self.normalGeometry().size()
+        if self.isVisible() and not size.isEmpty():
+            self._window_settings.setValue("normalSize", size)
+            self._window_settings.setValue("maximized", self.isMaximized())
+            self._window_settings.sync()
 
     def _build(self):
         root = CdwWidget(surface="window", theme=self.theme)
@@ -131,12 +151,15 @@ class MainWindow(CdwMainWindow):
 
     def _completed(self, operation, value):
         if operation == Operation.TASK and not self._closing:
+            self.page(PageId.TASKS).refresh()
             self.log(tr('ui.pages.sql.text.task_done').format(name=value.task_name, seconds=value.elapsed_seconds))
             for output in (value.stdout, value.stderr):
                 if output:
                     self.append_log_details(output)
 
     def _failed(self, operation, error):
+        if operation == Operation.TASK and not self._closing:
+            self.page(PageId.TASKS).refresh()
         self._show_error(error)
 
     def _show_error(self, error: CdwError):
@@ -153,14 +176,37 @@ class MainWindow(CdwMainWindow):
     def append_log_details(self, message):
         self.log_dialog.log_view.appendPlainText(message)
 
+    def _resume_close(self):
+        # A cancelled preview can finish asynchronously. Keep its service alive until then.
+        if not self._closed and self._waiting_for_editors:
+            QTimer.singleShot(0, self, self.close)
+
     def closeEvent(self, event):
         if self._closed:
             event.accept()
             return
         writing = (Operation.SAVE_DATABASE, Operation.SCHEMA_SAVE, Operation.CHANGE, Operation.SHEET)
-        if self.controller.state.operation in writing or not self.page(PageId.SQL).result_tabs.confirm_discard():
+        if self.controller.state.operation in writing:
             event.ignore()
             return
+        pages = (self.page(PageId.TASKS), self.page(PageId.SQL))
+        if not self._waiting_for_editors:
+            if (not self.page(PageId.SQL).result_tabs.confirm_discard()
+                    or not all(e.confirm_discard() for page in pages for e in reversed(page.editors))):
+                event.ignore()
+                return
+            self._waiting_for_editors = True
+            for page in pages:
+                while page.editor:
+                    editor = page.editor
+                    editor.reject()
+                    if page.editor is editor:  # Preview cancellation is asynchronous.
+                        editor.finished.connect(self._resume_close)
+                        break
+        if any(page.editor for page in pages):
+            event.ignore()
+            return
+        self._save_window_size()
         self._closing = True
         self.busy_overlay.finish()
         self.controller.stop_accepting()

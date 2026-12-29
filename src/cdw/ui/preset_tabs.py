@@ -6,6 +6,7 @@ from cdw.config import DEFAULT_CSV_DELIMITER, DEFAULT_ENCODING
 from cdw.domain.contracts import OutputFormat
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
+from cdw.ui.calculations import CalculationList
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
@@ -103,6 +104,9 @@ class ParsingTab(PresetTab):
         self.delimiter_edit.setAccessibleDescription(tr("collection.preset.delimiter_help"))
         self.column_names_edit.setAccessibleDescription(tr("collection.preset.fixed_help"))
         self.form.labelForField(self.column_mode_combo).setAccessibleDescription(tr("collection.preset.parsing_help"))
+        self.calculations = CalculationList(preset.parsing.calculations if preset else (), theme=self.theme)
+        self.form.addRow(tr("plan.calculate"), self.calculations)
+        self.calculations.changed.connect(self._notify_conversion)
         self.preview = PreviewPanel(theme=self.theme)
         self.content.addWidget(self.preview, 1)
         self.content.addStretch()
@@ -111,6 +115,8 @@ class ParsingTab(PresetTab):
         self.delimiter_mode_combo.currentIndexChanged.connect(self._parsing_changed)
         self.infer_types_combo.currentIndexChanged.connect(self._parsing_changed)
         self.column_count_edit.editingFinished.connect(self._sync_column_names)
+        self.column_names_edit.textChanged.connect(self._calculation_columns)
+        self.column_mode_combo.currentIndexChanged.connect(self._calculation_columns)
         self._sync_column_names()
         if preset:
             self._load(preset)
@@ -141,7 +147,7 @@ class ParsingTab(PresetTab):
             column_mode=ColumnCountMode(self.column_mode_combo.currentData()),
             count=self.column_count_edit.text(), names=self.column_names_edit.toPlainText(),
             delimiter_mode=DelimiterMode(self.delimiter_mode_combo.currentData()),
-            delimiter=self.delimiter_edit.text(),
+            delimiter=self.delimiter_edit.text(), calculations=self.calculations.specs,
             rules=self.rules if self.infer_types_combo.currentData() == "rules" else None,
         )
 
@@ -157,7 +163,7 @@ class ParsingTab(PresetTab):
         self.edit_rules_button.setEnabled(self.infer_types_combo.currentData() == "rules")
 
     def _edit_rules(self):
-        columns = self.preview.preview_table.columns
+        columns = self.calculations.columns or self.preview.preview_table.columns
         if self.column_mode_combo.currentData() == ColumnCountMode.FIXED:
             columns = self.column_names_edit.toPlainText().splitlines() or columns
         dialog = RulesDialog(self, self.rules.path, self.rules.min_match_ratio, self.rules.null_on_mismatch,
@@ -180,3 +186,9 @@ class ParsingTab(PresetTab):
         # The domain validates the requested count; this only fills visible names.
         names = names[:count] + list(ParseSpec.generated_names(count)[len(names):])
         self.column_names_edit.setPlainText("\n".join(names))
+
+    def _calculation_columns(self):
+        if self.column_mode_combo.currentData() == ColumnCountMode.FIXED:
+            self.calculations.columns = tuple(self.column_names_edit.toPlainText().splitlines())
+        else:
+            self.calculations.columns = ()

@@ -39,6 +39,7 @@ class TextRole(StrEnum):
     MUTED = "muted"
     HEADING = "heading"
     SECTION_HEADING = "section_heading"
+    EDITOR_TITLE = "editor_title"
     METRIC = "metric"
     BRAND = "brand"
     CAPTION = "caption"
@@ -51,9 +52,21 @@ class TextRole(StrEnum):
 CODE_TEXT_ROLES = frozenset((TextRole.CODE, TextRole.SQL_CODE))
 
 
+class DialogSize(StrEnum):
+    SMALL = "dialog_small_width"
+    MEDIUM = "dialog_medium_width"
+    LARGE = "dialog_large_width"
+
+
 class LayoutRole(StrEnum):
     FLUSH = "flush"
     TOOLBAR = "toolbar"
+    FIND_BAR = "find_bar"
+    EDITOR_BAR = "editor_bar"
+    TOOLBAR_SPACED = "toolbar_spaced"
+    SECTION_HEADER = "section_header"
+    PANE_STACK = "pane_stack"
+    PANE_CONTENT = "pane_content"
     ROW = "row"
     CONTENT = "content"
     PAGE = "page"
@@ -144,6 +157,9 @@ METRICS = MappingProxyType({
     "radius": MetricRule(8, MetricMode.CLAMPED, 6, 12),
     # A lone bottom border stays straight, including integrated field actions.
     "underline_radius": MetricRule(0),
+    "tab_underline": MetricRule(3, MetricMode.SCALED),
+    "editor_name_width": MetricRule(280, MetricMode.SCALED),
+    "editor_bar_inset": MetricRule(16, MetricMode.CLAMPED, 12, 24),
     # Floating windows stay opaque/rectangular on the non-composited X11 target.
     "popup_radius": MetricRule(0),
     "log_padding_y": MetricRule(2),
@@ -163,7 +179,15 @@ METRICS = MappingProxyType({
     "check_size": MetricRule(16, MetricMode.SCALED),
     "check_radius": MetricRule(4, MetricMode.SCALED),
     "icon": MetricRule(18, MetricMode.SCALED),
+    "header_icon": MetricRule(16, MetricMode.SCALED),
+    "row_number_icon": MetricRule(14, MetricMode.SCALED),
+    "header_action": MetricRule(24, MetricMode.SCALED),
+    "pane_action": MetricRule(20, MetricMode.SCALED),
+    "header_padding_y": MetricRule(2, MetricMode.SCALED),
+    "header_gap": MetricRule(4, MetricMode.SCALED),
+    "header_radius": MetricRule(4, MetricMode.CLAMPED, 3, 6),
     "nav_icon": MetricRule(20, MetricMode.SCALED),
+    "required_icon": MetricRule(12, MetricMode.SCALED),
     "spin_icon": MetricRule(12, MetricMode.SCALED),
     "spinner_size": MetricRule(88, MetricMode.SCALED),
     "spinner_stroke": MetricRule(5, MetricMode.SCALED),
@@ -173,14 +197,17 @@ METRICS = MappingProxyType({
     "filter_popup_height": MetricRule(560, MetricMode.SCALED),
     "filter_values_height": MetricRule(200, MetricMode.SCALED),
     "filter_header_button_width": MetricRule(28, MetricMode.SCALED),
-    "result_dialog_height": MetricRule(300, MetricMode.SCALED),
-    "archive_dialog_height": MetricRule(480, MetricMode.SCALED),
+    "dialog_small_width": MetricRule(400, MetricMode.SCALED),
+    "dialog_medium_width": MetricRule(560, MetricMode.SCALED),
+    "dialog_large_width": MetricRule(760, MetricMode.SCALED),
     "catalog_type_width": MetricRule(60, MetricMode.SCALED),
     "catalog_time_width": MetricRule(98, MetricMode.SCALED),
     "table_row": MetricRule(34, MetricMode.SCALED),
     "editor_height": MetricRule(140, MetricMode.SCALED),
     "compact_editor_height": MetricRule(100, MetricMode.SCALED),
     "splitter_handle": MetricRule(4),
+    "log_width": MetricRule(700, MetricMode.SCALED),
+    "log_height": MetricRule(660, MetricMode.SCALED),
     "window_width": MetricRule(1320),
     "window_height": MetricRule(900),
     "window_titlebar_height": MetricRule(44, MetricMode.SCALED),
@@ -189,14 +216,17 @@ METRICS = MappingProxyType({
     "window_control_width": MetricRule(38, MetricMode.SCALED),
     "minimum_width": MetricRule(960),
     "minimum_height": MetricRule(640),
-    "dialog_width": MetricRule(700, MetricMode.SCALED),
-    "rules_dialog_width": MetricRule(760, MetricMode.SCALED),
-    "dialog_height": MetricRule(660, MetricMode.SCALED),
 })
 
 LAYOUTS = MappingProxyType({
     LayoutRole.FLUSH: LayoutRecipe(("zero",) * 4, "zero"),
-    LayoutRole.TOOLBAR: LayoutRecipe(("padding_x", "tool_padding", "gap_small", "tool_padding"), "zero"),
+    LayoutRole.SECTION_HEADER: LayoutRecipe(("zero",) * 4, "header_gap"),
+    LayoutRole.PANE_STACK: LayoutRecipe(("zero", "section_padding") * 2, "zero"),
+    LayoutRole.PANE_CONTENT: LayoutRecipe(("section_padding", "zero") * 2, "gap_small"),
+    LayoutRole.FIND_BAR: LayoutRecipe(("tool_padding", "header_padding_y") * 2, "header_gap"),
+    LayoutRole.EDITOR_BAR: LayoutRecipe(("editor_bar_inset", "gap", "editor_bar_inset", "tool_padding"), "gap_small"),
+    LayoutRole.TOOLBAR_SPACED: LayoutRecipe(("padding_x", "gap_small") * 2, "gap_small"),
+    LayoutRole.TOOLBAR: LayoutRecipe(("padding_x", "gap_small") * 2, "zero"),
     LayoutRole.ROW: LayoutRecipe(("zero",) * 4, "gap_small"),
     LayoutRole.CONTENT: LayoutRecipe(("zero",) * 4, "gap"),
     LayoutRole.PAGE: LayoutRecipe(("page_margin",) * 4, "section_gap"),
@@ -222,6 +252,7 @@ FONT_RULES = MappingProxyType({
     TextRole.MUTED: FontRule(1.0, False, "muted"),
     TextRole.HEADING: FontRule(1.8, True, "text"),
     TextRole.SECTION_HEADING: FontRule(1.05, True, "text"),
+    TextRole.EDITOR_TITLE: FontRule(1.2, True, "text"),
     TextRole.METRIC: FontRule(2.0, True, "text"),
     TextRole.BRAND: FontRule(2.0, True, "text"),
     TextRole.CAPTION: FontRule(0.85, False, "muted"),
@@ -233,13 +264,13 @@ FONT_RULES = MappingProxyType({
 
 LIGHT_COLORS = MappingProxyType({
     "sidebar": "#e7edf5", "window": "#f4f6fa", "text": "#202d40",
-    "secondary_surface": "#e7ebf1",
+    "secondary_surface": "#e7ebf1", "table_header": "#ffffff",
     "error": "#b42332", "error_hover": "#921b28", "on_error": "#ffffff",
     "success": "#137157", "warning": "#8a5700",
 })
 DARK_COLORS = MappingProxyType({
     "sidebar": "#141719", "window": "#202020", "text": "#e8edf5",
-    "secondary_surface": "#292d30",
+    "secondary_surface": "#292d30", "table_header": "#171717",
     "error": "#ff8592", "error_hover": "#ffabb5", "on_error": "#291017",
     "success": "#7dd9b6", "warning": "#f4cb7c",
 })
@@ -249,6 +280,7 @@ DEFAULT_ACCENTS = MappingProxyType({
     ThemeMode.DARK: "#6bd3bc",
 })
 COLOR_BLEND_WEIGHTS = MappingProxyType({
+    "header_disabled": 0.38, "table_line": 0.16,
     "muted": 0.7, "border": 0.23, "control_outline": 0.53, "hover": 0.08,
     "disabled_bg": 0.15, "disabled_border": 0.27, "disabled_text": 0.65,
     "sidebar_hover": 0.08, "selection": 0.22, "accent_hover": 0.12,
@@ -301,6 +333,7 @@ STYLE_SPEC = StyleSpec(METRICS, LAYOUTS, FONT_RULES, BUTTON_RECIPES, FIELD_ICON_
 @dataclass(frozen=True)
 class ResolvedStyle:
     preferences: AppearanceSettings
+    mode: ThemeMode
     colors: Mapping[str, str]
     metrics: Mapping[str, int]
     spec: StyleSpec
@@ -326,20 +359,28 @@ class ResolvedStyle:
         return tuple(self.metric(name) for name in recipe.margins), self.metric(recipe.spacing)
 
 
-def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC) -> ResolvedStyle:
-    colors = dict(LIGHT_COLORS if preferences.mode is ThemeMode.LIGHT else DARK_COLORS)
+def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC, *,
+                  system_mode: ThemeMode = ThemeMode.LIGHT) -> ResolvedStyle:
+    mode = preferences.effective_mode(system_mode)
+    colors = dict(LIGHT_COLORS if mode is ThemeMode.LIGHT else DARK_COLORS)
     colors["log_surface"] = colors["window"]
     colors["scrim"] = "#69000000"
-    custom = preferences.active_colors
+    custom = preferences.colors_for(mode)
     background = custom.background or colors["window"]
     foreground = custom.foreground or colors["text"]
-    accent = custom.accent or DEFAULT_ACCENTS[preferences.mode]
+    accent = custom.accent or DEFAULT_ACCENTS[mode]
     colors.update({role: background for role in BACKGROUND_ROLES})
     secondary = custom.secondary_background or colors["secondary_surface"]
     colors.update(secondary_surface=secondary, subtle=secondary)
     colors.update(text=foreground, tooltip_bg=secondary, tooltip_text=legible_text(foreground, secondary), accent=accent)
-    for role in ("muted", "border", "control_outline", "hover"):
+    for role in ("muted", "border", "control_outline", "hover", "header_disabled"):
         colors[role] = blend(background, foreground, COLOR_BLEND_WEIGHTS[role])
+    header = colors["table_header"]
+    line_weight = COLOR_BLEND_WEIGHTS["table_line"]
+    colors["table_grid"] = blend(secondary, contrasting_text(secondary), line_weight)
+    colors["table_header_line"] = blend(header, contrasting_text(header), line_weight)
+    colors["table_header_text"] = legible_text(colors["muted"], header)
+    colors["table_header_active"] = legible_text(accent, header)
     # Keep disabled surfaces distinct even when the user chooses a low-contrast foreground.
     neutral = contrasting_text(background)
     for role in ("disabled_bg", "disabled_border"):
@@ -353,4 +394,4 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC)
     colors["on_accent"] = contrasting_text(accent)
     colors["accent_hover"] = blend(accent, contrasting_text(colors["on_accent"]), COLOR_BLEND_WEIGHTS["accent_hover"])
     metrics = {name: rule.resolve(preferences.ui_scale) for name, rule in spec.metrics.items()}
-    return ResolvedStyle(preferences, MappingProxyType(colors), MappingProxyType(metrics), spec)
+    return ResolvedStyle(preferences, mode, MappingProxyType(colors), MappingProxyType(metrics), spec)

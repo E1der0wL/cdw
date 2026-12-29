@@ -21,11 +21,6 @@ class ResultTableModel(QAbstractTableModel):
         super().__init__(parent)
         self.result: QueryResult | None = None
         self.theme = theme or ThemeManager.current_manager()
-        self.theme.changed.connect(self._theme_changed)
-
-    def _theme_changed(self, style):
-        if self.rowCount() and self.columnCount():
-            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, self.columnCount() - 1), [Qt.ForegroundRole])
 
     def set_result(self, result: QueryResult | None) -> None:
         self.beginResetModel()

@@ -13,6 +13,7 @@ UNKNOWN_FIELDS = tr('domain.appearance.unknown_fields')
 
 
 class ThemeMode(StrEnum):
+    SYSTEM = "system"
     LIGHT = "light"
     DARK = "dark"
 
@@ -56,7 +57,7 @@ class AppearanceSettings:
     SYSTEM_FONT = ""
     INVALID_SETTINGS = tr('domain.appearance.invalid_settings')
 
-    mode: ThemeMode = ThemeMode.LIGHT
+    mode: ThemeMode = ThemeMode.SYSTEM
     font_family: str = SYSTEM_FONT
     code_font_family: str = SYSTEM_FONT
     font_size: float = DEFAULT_FONT_SIZE
@@ -77,13 +78,19 @@ class AppearanceSettings:
                     or not isfinite(value) or not bounds[0] <= value <= bounds[1]):
                 raise ValueError(AppearanceSettings.INVALID_SETTINGS)
 
+    def effective_mode(self, system_mode: ThemeMode) -> ThemeMode:
+        return system_mode if self.mode is ThemeMode.SYSTEM else self.mode
+
+    def colors_for(self, system_mode: ThemeMode) -> ColorOverrides:
+        return self.dark_colors if self.effective_mode(system_mode) is ThemeMode.DARK else self.light_colors
+
     @property
     def active_colors(self) -> ColorOverrides:
-        return self.dark_colors if self.mode is ThemeMode.DARK else self.light_colors
+        return self.colors_for(ThemeMode.LIGHT)
 
-    def with_active_colors(self, **values) -> "AppearanceSettings":
-        field = "dark_colors" if self.mode is ThemeMode.DARK else "light_colors"
-        return replace(self, **{field: replace(self.active_colors, **values)})
+    def with_active_colors(self, *, system_mode=ThemeMode.LIGHT, **values) -> "AppearanceSettings":
+        field = "dark_colors" if self.effective_mode(system_mode) is ThemeMode.DARK else "light_colors"
+        return replace(self, **{field: replace(self.colors_for(system_mode), **values)})
 
     def to_dict(self) -> dict:
         return {"version": AppearanceSettings.APPEARANCE_VERSION, **asdict(self)}

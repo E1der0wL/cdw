@@ -2,26 +2,26 @@
 from dataclasses import replace
 
 from qtpy.QtCore import QPoint, Qt, QTimer
-from qtpy.QtGui import QColor
+from qtpy.QtGui import QColor, QPainter
 from qtpy.QtWidgets import QLayout, QStyledItemDelegate
 
 from cdw.domain.contracts import CdwError
-from cdw.domain.parameters import CHOICE_KINDS, Parameter, render_arguments, validate_option
+from cdw.domain.parameters import Parameter, render_arguments, validate_option
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.design.icons import IconName, IconVariant
+from cdw.ui.design.spec import LayoutRole
 from cdw.ui.plan_step import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (
-    CdwCheckBox, CdwComboBox, CdwFormLayout, CdwLabel, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
-    CdwScrollArea, CdwVBoxLayout, CdwWidget,
+    CdwCheckBox, CdwComboBox, CdwFormLayout, CdwLabel, CdwSectionHeading, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
+    CdwDialogScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
 LABELS = {
     "text": tr("args.text"), "integer": tr("args.integer"), "float": tr("args.float"),
-    "choice": tr("args.choice"), "mapping": tr("args.mapping"),
-    "checkbox": tr("args.checkbox"), "date": tr("args.date"),
+    "mapping": tr("args.mapping"), "checkbox": tr("args.checkbox"), "date": tr("args.date"),
     "time": tr("args.time"), "datetime": tr("args.datetime"), "file": tr("args.file"),
     "directory": tr("args.directory"),
 }
@@ -58,15 +58,10 @@ class _OptionRows(FieldRows):
         index = self.defaults.currentIndex()
         return self.rows[index - 1][1].text() if index > 0 else ""
 
-    def set_mapping(self, mapping):
-        self.choices[1] = tr("args.actual_option") if mapping else tr("args.value")
-        for _, field in self.rows:
-            field.setPlaceholderText(self.choices[1])
-
 
 class ParameterEdit(ResultActionDialog):
     def __init__(self, parameter, parent, *, option="", existing=()):
-        super().__init__(tr("args.edit") if parameter else tr("args.add"), parent, theme=parent.theme, scrollable=True)
+        super().__init__(tr("args.edit") if parameter else tr("args.add"), parent, theme=parent.theme)
         self.existing = existing
         self.name = CdwLineEdit(parameter.name if parameter else "", theme=self.theme)
         self.name.setPlaceholderText(tr("args.name_hint"))
@@ -106,25 +101,22 @@ class ParameterEdit(ResultActionDialog):
     def _toggle(self):
         kind = self.kind.currentData()
         check = kind == "checkbox"
+        mapping = kind == "mapping"
         for field in (self.initial, self.checked, self.unchecked):
             self.form.setRowVisible(field, check)
-        self.form.setRowVisible(self.default, not check and kind != "mapping")
-        self.form.setRowVisible(self.mapping_default, kind == "mapping")
+        self.form.setRowVisible(self.default, not check and not mapping)
+        self.form.setRowVisible(self.mapping_default, mapping)
         self.form.setRowVisible(self.required, not check)
-        self.form.setRowVisible(self.options, kind in CHOICE_KINDS)
-        if kind in CHOICE_KINDS:
-            self.options.set_mapping(kind == "mapping")
-            height = min(self.theme.current.metric("dialog_height"), self.screen().availableGeometry().height())
-            if height > self.height():
-                self.resize(self.width(), height)
+        self.form.setRowVisible(self.options, mapping)
         self.default.set_path_kind(kind if kind in ("file", "directory") else None)
-        self.default.setPlaceholderText(tr("args.value") if kind == "choice" else HINTS.get(kind, ""))
+        self.default.setPlaceholderText(HINTS.get(kind, ""))
 
     def _submit(self):
         kind = self.kind.currentData()
-        options = self.options.values() if kind in CHOICE_KINDS else ()
+        options = ()
         default = self.default.text()
         if kind == "mapping":
+            options = self.options.values()
             default = self.options.default_value()
         elif kind == "checkbox":
             default = "true" if self.initial.isChecked() else "false"
@@ -149,23 +141,40 @@ class _ParameterLabel(CdwLabel):
 
     def __init__(self, title, required, *, theme):
         self.title = title
-        self.suffix = " *" if required else ""
+        self.required = required
         super().__init__(theme=theme)
-        self.setAccessibleName(title + self.suffix)
+        self.setAccessibleName(title)
+        if required:
+            self.setAccessibleDescription(tr("args.required"))
 
     def apply_style(self, style):
         super().apply_style(style)
         metrics = self.fontMetrics()
         width = metrics.horizontalAdvance("\N{IDEOGRAPHIC SPACE}" * self.MAX_CHARS)
-        self.setFixedWidth(width + metrics.horizontalAdvance(" *"))
+        self.marker_size = style.metric("required_icon")
+        self.marker_gap = style.metric("gap_small") // 2
+        self.setFixedWidth(width + self.marker_gap + self.marker_size)
         title = self.title
         if len(title) > self.MAX_CHARS:
             title = title[:self.MAX_CHARS - 1] + "…"
-        self.setText(metrics.elidedText(title, Qt.ElideRight, width) + self.suffix)
+        self.setText(metrics.elidedText(title, Qt.ElideRight, width))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.required:
+            size = self.marker_size
+            x = self.fontMetrics().horizontalAdvance(self.text()) + self.marker_gap
+            color = self.theme.current.colors["error" if self.isEnabled() else "disabled_text"]
+            icon = self.theme.icons.icon(IconName.REQUIRED, color, IconVariant.SOLID)
+            with QPainter(self) as painter:
+                icon.paint(painter, x, (self.height() - size) // 2, size, size)
+
 
 
 def add_parameter_row(form, title, widget, *, required=False):
     form.setRowWrapPolicy(CdwFormLayout.DontWrapRows)
+    if required:
+        widget.setAccessibleDescription(tr("args.required"))
     form.addRow(_ParameterLabel(title, required, theme=form.theme), widget)
 
 
@@ -185,6 +194,11 @@ class _CommandPreview(CdwPlainTextEdit):
         super().resizeEvent(event)
         self._fit.start()
 
+    def apply_style(self, style):
+        super().apply_style(style)
+        self.setMinimumHeight(2 * self.fontMetrics().lineSpacing() + 2 * style.metric("padding_y")
+                              + 2 * style.metric("border"))
+
     def _fit_lines(self):
         # The last wrapped line can be taller than the code font when Qt uses a fallback font.
         margin = self.viewportMargins().bottom()
@@ -195,7 +209,7 @@ class _CommandPreview(CdwPlainTextEdit):
             self.setViewportMargins(0, 0, 0, trim)
 
 
-class _ChoiceRows(QStyledItemDelegate):
+class _MappingDelegate(QStyledItemDelegate):
     """Separate the omit action without adding an extra keyboard stop."""
 
     def paint(self, painter, option, index):
@@ -207,13 +221,13 @@ class _ChoiceRows(QStyledItemDelegate):
             painter.restore()
 
 
-class _ChoiceInput(CdwComboBox):
+class _MappingInput(CdwComboBox):
     def __init__(self, parameter, value, *, theme):
         super().__init__(theme=theme)
         if parameter.required:
             self.setPlaceholderText(tr("args.choose"))
         else:
-            self.setItemDelegate(_ChoiceRows(self))
+            self.setItemDelegate(_MappingDelegate(self))
             self.addItem(tr("args.omit"), "")
             self._style_omit(theme.current)
         for title, arg in parameter.options:
@@ -250,8 +264,8 @@ class ParameterFields(CdwWidget):
         layout.setSizeConstraint(QLayout.SetMinimumSize)
         self.scroll = None
         if preset.parameters:
-            layout.addWidget(CdwLabel(tr("args.fields"), role=TextRole.SECTION_HEADING, theme=theme))
-            self.scroll = CdwScrollArea(theme=theme)
+            layout.addWidget(CdwSectionHeading(tr("args.fields"), theme=theme))
+            self.scroll = CdwDialogScrollArea(theme=theme, wrap=False)
             self.scroll.setAccessibleName(tr("args.fields"))
             self.scroll.setWidget(self._parameter_rows(values))
             layout.addWidget(self.scroll, 1)
@@ -261,7 +275,7 @@ class ParameterFields(CdwWidget):
         add_parameter_row(extra, tr("args.extra"), self.extra_edit)
         layout.addLayout(extra)
         command = CdwVBoxLayout(role=LayoutRole.SUBSECTION, theme=theme)
-        command.addWidget(CdwLabel(tr("args.command"), role=TextRole.SECTION_HEADING, theme=theme))
+        command.addWidget(CdwSectionHeading(tr("args.command"), theme=theme))
         self.preview = _CommandPreview(theme=theme)
         command.addWidget(self.preview)
         layout.addLayout(command)
@@ -279,8 +293,8 @@ class ParameterFields(CdwWidget):
         form = CdwFormLayout(body, role=LayoutRole.FORM, theme=theme)
         for p in preset.parameters:
             value = values.get(p.id, p.default)
-            if p.kind in CHOICE_KINDS:
-                widget = _ChoiceInput(p, value, theme=theme)
+            if p.kind == "mapping":
+                widget = _MappingInput(p, value, theme=theme)
             elif p.kind == "checkbox":
                 widget = CdwCheckBox(theme=theme)
                 widget.setChecked(value == "true")
@@ -332,8 +346,9 @@ class ParameterFields(CdwWidget):
 
 class ParameterDialog(ResultActionDialog):
     def __init__(self, preset, parent, *, table=None, values=None, extra_arguments=()):
-        super().__init__(preset.name, parent, theme=parent.theme)
+        super().__init__(preset.name, parent, theme=parent.theme, compact_form=True)
         self.table = None
+        self.form_scroll.setVisible(table is not None)
         if table is not None:
             self.table = CdwLineEdit(table or preset.table_name, theme=self.theme)
             add_parameter_row(self.form, tr("ui.preset_dialog.labels.table"), self.table)
@@ -341,11 +356,6 @@ class ParameterDialog(ResultActionDialog):
         self.content.addWidget(self.inputs, 1)
         self.feedback.hide()
         self.finish(tr("ui.pages.sql.text.collect") if self.table else tr("collection.preset.preview"), self._submit)
-        style = self.theme.current
-        height = self.minimumSizeHint().height()
-        if scroll := self.inputs.scroll:
-            height += scroll.widget().sizeHint().height() - scroll.minimumSizeHint().height()
-        self.resize(self.width(), min(height, style.metric("dialog_height")))
 
     def _submit(self):
         try:

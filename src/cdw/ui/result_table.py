@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from cdw.i18n import tr
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from functools import partial
 
-from qtpy.QtCore import QIdentityProxyModel, QPoint, QRect, QAbstractTableModel, QModelIndex, Qt, Signal
+from qtpy.QtCore import QIdentityProxyModel, QPoint, QRect, QSize, QAbstractTableModel, QModelIndex, Qt, Signal
 from qtpy.QtGui import QFontMetrics
 from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader
 
@@ -17,11 +18,11 @@ from cdw.domain.filtering import (
 )
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
-from cdw.ui.filter_values import GroupedValues, VirtualValues
+from cdw.ui.filter_values import GroupedValues, ValueIndex, VirtualValues
 from cdw.ui.models import ResultTableModel
 from cdw.ui.widgets import (
     CdwButton, CdwIconButton, CdwComboBox, CdwDialog, CdwFormLayout, CdwHBoxLayout,
-    CdwLabel, CdwLineEdit, CdwScrollArea, CdwTableView,
+    CdwLabel, CdwSectionHeading, CdwLineEdit, CdwScrollArea, CdwTableView,
     CdwVBoxLayout, CdwWidget, StyledWidgetMixin,
 )
 
@@ -36,6 +37,57 @@ TEXT = {
     "tip": tr('ui.result_table.text.tip'),
     "year": tr('ui.result_table.text.year'), "month": tr('ui.result_table.text.month'), "day": tr('ui.result_table.text.day'),
 }
+
+
+@dataclass(frozen=True)
+class ViewRows:
+    result: QueryResult
+    filters: dict
+    predicates: dict
+    orders: dict
+    keys: dict
+    rows: range | list
+
+
+@dataclass(frozen=True)
+class ViewChoices:
+    result: QueryResult
+    column: int
+    values: tuple
+    index: ValueIndex | None
+
+
+def column_choices(result, column):
+    values = (result.cell(i, column) for i in range(len(result.rows)))
+    kind = result.kinds[column]
+    values = distinct_values(values, kind)
+    limit = 10000 if kind in (ColumnKind.DATE, ColumnKind.DATETIME) else ColumnFilterPopup.TREE_VALUE_LIMIT
+    index = ValueIndex.build(values) if len(values) > limit else None
+    return ViewChoices(result, column, values, index)
+
+
+def ordered_rows(result, filters, predicates, orders, cached):
+    # Inputs are snapshots. Only the GUI thread installs the completed mapping.
+    cell = result.cell
+    offsets = range(len(result.rows))
+    if predicates:
+        rows = [r for r in offsets if all(check(cell(r, c)) for c, check in predicates.items())]
+    else:
+        rows = list(offsets) if orders else offsets
+    keys = {}
+    for col, direction in reversed(orders.items()):
+        if col in cached:
+            values = cached[col]
+        else:
+            kind = result.kinds[col]
+            values = tuple(sort_key(cell(i, col), kind) for i in offsets)
+        keys[col] = values
+        descending = direction == Qt.DescendingOrder
+        rows.sort(key=values.__getitem__, reverse=descending)
+        if descending and rows and values[rows[0]][0]:
+            # Stable sort keeps previous levels intact, including within NULLs.
+            rows.sort(key=lambda row: values[row][0])
+    return ViewRows(result, filters, predicates, orders, keys, rows)
 
 
 class _RowMapping(QAbstractTableModel):
@@ -57,20 +109,7 @@ class _RowMapping(QAbstractTableModel):
         if self.rows:
             self.dataChanged.emit(self.index(0, first.column()), self.index(len(self.rows)-1, last.column()), roles)
 
-    def rebuild(self, predicates, orders, keys):
-        cell = self.source.cell
-        rows = range(self.source.rowCount())
-        if predicates:
-            rows = [r for r in rows if all(check(cell(r, c)) for c, check in predicates.items())]
-        elif orders:
-            rows = list(rows)
-        for col, direction in reversed(orders.items()):
-            values = keys[col]
-            descending = direction == Qt.DescendingOrder
-            rows.sort(key=values.__getitem__, reverse=descending)
-            if descending and rows and values[rows[0]][0]:
-                # Stable sort keeps previous levels intact, including within NULLs.
-                rows.sort(key=lambda row: values[row][0])
+    def install(self, rows):
         self.beginResetModel()
         self.rows = rows
         self.endResetModel()
@@ -111,6 +150,7 @@ class ResultFilterProxyModel(QIdentityProxyModel):
         self._choices = {}
         self._orders = {}
         self._keys = {}
+        self.run_view = None
         self._source = source
         self._mapping = None
         self.setSourceModel(source)
@@ -151,28 +191,33 @@ class ResultFilterProxyModel(QIdentityProxyModel):
     def filter_for(self, column: int) -> ColumnFilter:
         return self._filters.get(column, ColumnFilter())
 
-    def choices(self, column: int):
+    def choice_list(self, column: int):
         if column not in self._choices:
-            self._choices[column] = distinct_values(
-                (self._source.cell(i, column) for i in range(self._source.rowCount())), self.kind(column))
+            self._choices[column] = column_choices(self.result, column)
         return self._choices[column]
+
+    def choices(self, column: int):
+        return self.choice_list(column).values
 
     def apply_filter(self, column: int, specification: ColumnFilter):
         if not 0 <= column < self.sourceModel().columnCount():
             raise IndexError(column)
         predicate = compile_filter(self.kind(column), specification)
+        filters, predicates = self._filters.copy(), self._predicates.copy()
         if specification.active:
-            self._filters[column] = specification
-            self._predicates[column] = predicate
+            filters[column] = specification
+            predicates[column] = predicate
         else:
-            self._filters.pop(column, None)
-            self._predicates.pop(column, None)
-        if self._predicates:
-            self._activate_mapping()
-        self._set_order(self._orders.copy())
+            filters.pop(column, None)
+            predicates.pop(column, None)
+        self._set_order(self._orders.copy(), filters, predicates)
 
     def clear_filter(self, column: int):
         self.apply_filter(column, ColumnFilter())
+
+    @property
+    def filtered(self):
+        return bool(self._filters)
 
     @property
     def has_filters_or_sort(self):
@@ -181,9 +226,7 @@ class ResultFilterProxyModel(QIdentityProxyModel):
     def clear_filters_and_sort(self):
         if not self.has_filters_or_sort:
             return
-        self._filters.clear()
-        self._predicates.clear()
-        self._set_order({})
+        self._set_order({}, {}, {})
 
     @property
     def sort_levels(self):
@@ -203,20 +246,35 @@ class ResultFilterProxyModel(QIdentityProxyModel):
     def sortColumn(self):
         return next(iter(self._orders), -1)
 
-    def _set_order(self, orders):
-        keys = {}
-        for column in orders:
-            if column in self._keys:
-                keys[column] = self._keys[column]
-            else:
-                kind = self.kind(column)
-                keys[column] = tuple(sort_key(self._source.cell(i, column), kind)
-                                     for i in range(self._source.rowCount()))
-        self._orders, self._keys = orders, keys
-        if orders:
+    def prepare_choices(self, column):
+        submit = self.run_view() if self.run_view else None
+        if submit and column not in self._choices:
+            submit(partial(column_choices, self.result, column), size=len(self.result.rows))
+            return True
+        return False
+
+    def _set_order(self, orders, filters=None, predicates=None):
+        if filters is None:
+            filters, predicates = self._filters.copy(), self._predicates.copy()
+        work = partial(ordered_rows, self.result, filters, predicates, orders, self._keys.copy())
+        submit = self.run_view() if self.run_view else None
+        if submit and (orders or filters):
+            submit(work, size=len(self.result.rows))
+        else:
+            self.install(work())
+
+    def install(self, outcome):
+        if self.result is not outcome.result:
+            return
+        if isinstance(outcome, ViewChoices):
+            self._choices[outcome.column] = outcome
+            return
+        self._filters, self._predicates = outcome.filters, outcome.predicates
+        self._orders, self._keys = outcome.orders, outcome.keys
+        if self.has_filters_or_sort:
             self._activate_mapping()
         if self._mapping is not None:
-            self._mapping.rebuild(self._predicates, orders, keys)
+            self._mapping.install(outcome.rows)
         self.changed.emit()
 
     def selection(self) -> tuple[int, ...] | None:
@@ -243,6 +301,14 @@ class ResultFilterProxyModel(QIdentityProxyModel):
         self._choices.clear()
         self._orders.clear()
         self.changed.emit()
+
+
+class _RowNumberHeader(QHeaderView):
+    def sizeHint(self):
+        # Row labels are sequential numbers. Only the final digit count matters.
+        if not self.count():
+            return super().sizeHint()
+        return self.sectionSizeFromContents(self.count() - 1)
 
 
 class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
@@ -274,6 +340,11 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         self.setMinimumSectionSize(minimum)
         self.setMinimumHeight(max(style.metric("control_height"), QFontMetrics(self.font()).height() + 2 * style.metric("padding_y")))
         self.viewport().update()
+
+    def sizeHint(self):
+        # The header paints a single elided line. Its height never depends on
+        # column values, so Qt needn't measure every section on palette changes.
+        return QSize(self.defaultSectionSize(), self.minimumHeight())
 
     def sectionSizeFromContents(self, logical_index):
         size = super().sectionSizeFromContents(logical_index)
@@ -332,7 +403,8 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         text_rect.setTop(rect.top())
         text_rect.setHeight(rect.height())
         painter.setFont(self.font())
-        painter.setPen(style.colors["accent_text" if active else "muted"])
+        color = style.colors["table_header_active" if active else "table_header_text"]
+        painter.setPen(color)
         metrics = QFontMetrics(self.font())
         width = max(0, text_rect.width() - metrics.horizontalAdvance(marker))
         painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter,
@@ -340,7 +412,7 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         icon_size = min(style.metric("icon"), button.width(), button.height())
         icon_rect = QRect(0, 0, icon_size, icon_size)
         icon_rect.moveCenter(button.center())
-        self.theme.icons.icon(IconName.CHEVRON_DOWN, style.colors["accent_text" if active else "muted"]).paint(painter, icon_rect)
+        self.theme.icons.icon(IconName.CHEVRON_DOWN, color).paint(painter, icon_rect)
         painter.restore()
 
     def mouseMoveEvent(self, event):
@@ -381,6 +453,13 @@ class CdwResultTableView(CdwTableView):
     SAMPLE_ROWS = 48
     SAMPLE_CHARACTERS = 80
 
+    def _table_defaults(self, theme):
+        header = _RowNumberHeader(Qt.Vertical, self)
+        header.setSectionsClickable(True)
+        header.setHighlightSections(True)
+        self.setVerticalHeader(header)
+        super()._table_defaults(theme)
+
     def _content_width(self, column):
         # Qt's delegate otherwise measures up to 1,000 cells per column, with
         # several round trips to Python per cell. Sample the snapshot directly.
@@ -410,6 +489,7 @@ class CdwResultTableView(CdwTableView):
 class ColumnFilterPopup(CdwDialog):
     """Edits a pending filter; only Apply changes the result table."""
 
+    DIALOG_SIZE = None  # Anchored to the column header, not a modal window.
     TREE_VALUE_LIMIT = 256
     OPERATOR_LABELS = {
         FilterOperator.ANY: tr('ui.result_table.operator_labels'), FilterOperator.EQUAL: tr('ui.result_table.operator_labels_2'), FilterOperator.NOT_EQUAL: tr('ui.result_table.operator_labels_3'),
@@ -456,10 +536,11 @@ class ColumnFilterPopup(CdwDialog):
         self.column = column
         self.kind = proxy.kind(column)
         self.initial_filter = proxy.filter_for(column)
-        self.values = proxy.choices(column)
+        choices = proxy.choice_list(column)
+        self.values = choices.values
         self.setWindowTitle(TEXT["title"].format(name=proxy.result.columns[column], kind=ColumnFilterPopup.KIND_LABELS[self.kind]))
         outer = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
-        heading = CdwLabel(self.windowTitle(), role=TextRole.SECTION_HEADING, theme=self.theme)
+        heading = CdwSectionHeading(self.windowTitle(), theme=self.theme)
         heading.setWordWrap(True)
         outer.addWidget(heading)
         self.type_label = CdwLabel(TEXT["type"].format(type=proxy.result.types[column]),
@@ -517,8 +598,8 @@ class ColumnFilterPopup(CdwDialog):
         selection.addWidget(self.deselect_button)
         content.addLayout(selection)
         selected = self.initial_filter.selected_keys
-        if len(self.values) > self.TREE_VALUE_LIMIT and self.kind not in (ColumnKind.DATE, ColumnKind.DATETIME):
-            self.values_tree = VirtualValues(self.values, selected, TEXT, self.theme)
+        if choices.index:
+            self.values_tree = VirtualValues(self.values, selected, TEXT, self.theme, choices.index)
         else:
             self.values_tree = GroupedValues(self.values, self.kind, selected, TEXT, self.theme)
             self.value_items = self.values_tree.value_items
@@ -638,6 +719,8 @@ class ResultTablePane(CdwWidget):
     def open_filter(self, column: int):
         if not 0 <= column < self.source_model.columnCount():
             return None
+        if self.proxy.prepare_choices(column):
+            return self.filter_popup
         if self.filter_popup is not None:
             self.filter_popup.close()
             self.filter_popup.deleteLater()

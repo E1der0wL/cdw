@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 from qtpy.QtCore import QEvent, QPoint, QSize, Qt, QTimer
-from qtpy.QtGui import QColor, QFontDatabase, QFontMetrics, QHelpEvent, QPalette
+from qtpy.QtGui import QColor, QFontDatabase, QFontMetrics, QHelpEvent, QImage, QPalette
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QTableWidgetItem, QToolTip
+from qtpy.QtWidgets import QAbstractButton, QApplication, QDialogButtonBox, QLineEdit, QTableWidgetItem, QToolTip
 
 from helpers import make_preset, stop_server
 from cdw.desktop import DesktopService
@@ -20,6 +20,7 @@ from cdw.config import build_config
 from cdw.domain.appearance import AppearanceSettings, ColorOverrides, ThemeMode
 from cdw.domain.value_mappings import ValueMapping
 from cdw.i18n import tr
+from cdw.ui.command_editor import EnvironmentEditor
 from cdw.ui.design.colors import TEXT_CONTRAST, contrast
 from cdw.ui.design.icons import IconName, IconProvider, IconVariant, svg_source
 from cdw.ui.design.manager import ThemeManager
@@ -27,10 +28,10 @@ from cdw.ui.design.spec import ButtonVariant, LayoutRole, MetricMode, MetricRule
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.plan_step import StepDialog
-from cdw.ui.preset_dialog import PresetDialog
+from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.rules_dialog import RulesDialog
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.task_editor import TaskEditor
 from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import (CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwDivider, CdwIconButton,
                             CdwLabel, CdwLineEdit, CdwListTable, CdwSection, CdwTitleArea, CdwVBoxLayout)
@@ -96,7 +97,7 @@ def test_data_views_keep_their_background_when_disabled(application, window):
     wait_idle(application, window)
     wait_motion(application, window)
     tree = window.page(PageId.SQL).schema_tree
-    dialog = TaskDialog(window.service.tasks, parent=window)
+    dialog = TaskEditor(window.service.tasks, theme=window.theme)
     dialog.show()
     editor = dialog.data_editor
     try:
@@ -118,22 +119,195 @@ def test_data_views_keep_their_background_when_disabled(application, window):
         dialog.reject()
 
 
+def test_system_is_default_and_tracks_os_without_overwriting_mode(application, window):
+    window.show_page(PageId.SETTINGS)
+    page = window.page(PageId.SETTINGS)
+    theme = window.theme
+    assert page.mode_combo.currentData() == ThemeMode.SYSTEM.value
+    scheme = application.styleHints().colorSchemeChanged
+    scheme.emit(Qt.ColorScheme.Dark)
+    assert theme.current.mode is ThemeMode.DARK
+    page._change_color("accent", "#94ccff")
+    saved = window.service.load_appearance()
+    assert saved.mode is ThemeMode.SYSTEM and saved.dark_colors.accent == "#94ccff"
+    scheme.emit(Qt.ColorScheme.Light)
+    assert theme.current.mode is ThemeMode.LIGHT
+    assert page.color_edits["accent"].text() == ""
+    assert window.service.load_appearance() == saved
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData(ThemeMode.LIGHT.value))
+    scheme.emit(Qt.ColorScheme.Dark)
+    assert theme.current.mode is ThemeMode.LIGHT
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData(ThemeMode.SYSTEM.value))
+    assert theme.current.mode is ThemeMode.DARK
+    assert theme.current.colors["accent"] == "#94ccff"
+    scheme.emit(Qt.ColorScheme.Unknown)
+    assert theme.current.mode is ThemeMode.LIGHT
+
+
+def test_section_titles_use_visible_text_center(application, window):
+    from cdw.ui.widgets import CdwSectionHeading
+
+    window.show_page(PageId.SQL)
+    wait_idle(application, window)
+    page = window.page(PageId.SQL)
+    for scale in (1, 1.25, 1.5):
+        window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, ui_scale=scale))
+        application.processEvents()
+        for title in (page.sql_panel.heading, page.results.toolbar.heading, page.catalog.heading):
+            assert isinstance(title, CdwSectionHeading)
+            image = title.grab().toImage()
+            # Inspect rendered glyphs, independent of the label's font line box.
+            rows = [y for y in range(image.height())
+                    if any(image.pixelColor(x, y).alpha() > 100 and image.pixelColor(x, y).lightness() > 110
+                           for x in range(image.width()))]
+            assert rows and abs(rows[0] - (image.height() - 1 - rows[-1])) <= 2, title.text()
+    for key in (PageId.HOME, PageId.SCHEDULER, PageId.TASKS, PageId.SETTINGS):
+        for section in window.page(key).findChildren(CdwSection):
+            assert isinstance(section.heading, CdwSectionHeading)
+
+
+def test_toolbar_titles_balance_visible_space_before_divider(application, window):
+    window.show_page(PageId.SQL)
+    wait_idle(application, window)
+    page = window.page(PageId.SQL)
+    environment = EnvironmentEditor(theme=window.theme)
+    environment.resize(900, 250)
+    environment.show()
+    try:
+        for scale, padding in ((1, 12), (1.25, 15), (1.5, 18)):
+            window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, ui_scale=scale))
+            application.processEvents()
+            for bar in (page.results.toolbar, page.sql_panel.toolbar, environment.toolbar):
+                assert bar.heading.x() == padding
+                image = bar.grab().toImage()
+                ratio = image.devicePixelRatio()
+                limit = round(bar.title_divider.x() * ratio)
+                mid = image.height() // 2
+                bg = image.pixelColor(round(4 * ratio), mid).lightness()
+                divider = next(x for x in range(limit, image.width())
+                               if image.pixelColor(x, mid).lightness() != bg)
+                last = next(x for x in reversed(range(limit))
+                            if any(image.pixelColor(x, y).lightness() > bg + 30
+                                   for y in range(2, image.height() - 2)))
+                assert abs((divider - last - 1) / ratio - padding) <= 1, bar.heading.text()
+    finally:
+        environment.close()
+
+
+def test_find_options_and_replace_alignment_on_first_open(application, window):
+    for mode in (ThemeMode.LIGHT, ThemeMode.DARK):
+        window.theme.set_preferences(AppearanceSettings(mode=mode))
+        editor = EnvironmentEditor(theme=window.theme)
+        try:
+            editor.resize(800, 280)
+            editor.show()
+            editor.find_button.click()
+            editor.table.setFocus()
+            application.processEvents()
+            bar = editor.find_bar
+            query = bar.query
+            assert bar.toggle.geometry().center().y() == query.geometry().center().y()
+            for button in (query.case, query.word, query.regex):
+                button.setAttribute(Qt.WA_UnderMouse, False)
+            image = query.grab().toImage()
+            ratio = image.devicePixelRatio()
+
+            def background(button):
+                point = button.mapTo(query, QPoint(3, 6)) * ratio
+                return image.pixelColor(point)
+
+            surface = image.pixelColor(query.rect().center() * ratio)
+            assert all(background(button) == surface for button in (query.case, query.word, query.regex))
+            query.case.click()
+            image = query.grab().toImage()
+            assert background(query.case) != surface
+            bar.toggle.click()
+            application.processEvents()
+            for button, icon, label in ((bar.replace_one, IconName.REPLACE, tr("find.replace")),
+                                        (bar.replace_all, IconName.REPLACE_ALL, tr("sheet.replace_all"))):
+                assert not button.text() and button.icon_name == icon and not button.icon().isNull()
+                assert button.toolTip() == button.accessibleName() == label
+                assert button.size() == bar.next.size()
+                assert button.geometry().center().y() == bar.replacement.geometry().center().y()
+            inputs = query.geometry().united(bar.replacement.geometry())
+            assert query.geometry().left() == bar.replacement.geometry().left()
+            assert query.size() == bar.replacement.size()
+            assert bar.toggle.geometry().center().y() == inputs.center().y()
+        finally:
+            editor.close()
+
+
+def test_internal_x_icons_match_window_close_at_each_scale(application, window):
+    from cdw.ui.result_tabs import ResultCloseButton
+
+    close = window.findChild(CdwButton, "window_close")
+    env = EnvironmentEditor(theme=window.theme)
+    tab = ResultCloseButton(theme=window.theme)
+    detach = window.page(PageId.SQL).detach_action
+    try:
+        for scale in (1, 1.25, 1.5):
+            window.theme.set_preferences(AppearanceSettings(ui_scale=scale))
+            application.processEvents()
+            size = close.iconSize()
+            expected = close.icon().pixmap(size).toImage().convertToFormat(QImage.Format_Alpha8)
+            for button in (tab, env.find_bar.dismiss, window.log_dialog.close_button):
+                assert button.iconSize() == size
+                assert button.icon().pixmap(size).toImage().convertToFormat(QImage.Format_Alpha8) == expected
+            assert env.find_bar.dismiss.size() == env.find_bar.previous.size()
+            assert detach.icon().pixmap(size).toImage().convertToFormat(QImage.Format_Alpha8) == expected
+    finally:
+        env.close()
+        tab.close()
+
+
 def test_narrow_panel_actions_and_preset_section(window):
     page = window.page(PageId.SQL)
+    assert page.catalog.header.spacing() == 4
     assert not page.findChildren(CdwDivider)
     assert page.collect_button.text() and page.query_button.text()
     assert page.query_button.variant == ButtonVariant.TOOL and page.query_button.icon_name == IconName.PLAY
-    dialog = TaskDialog(window.service.tasks, parent=window)
+    dialog = TaskEditor(window.service.tasks, theme=window.theme)
     try:
         buttons = dialog.data_editor.sidebar.findChildren(CdwButton)
         assert any(button.icon_name == IconName.ADD for button in buttons)
-        for button in (*buttons, page.new_button, page.edit_button, page.attach_button, page.drop_button,
-                       page.refresh_tables_button, page.detach_button):
+        for button in (*buttons, page.new_button, page.edit_button, page.db_menu_button, page.drop_button,
+                       page.refresh_tables_button):
             assert isinstance(button, CdwIconButton) and not button.text() and not button.icon().isNull()
             assert button.toolTip() and button.toolTip() == button.accessibleName()
-        assert not page.refresh_tables_button.isHidden() and not page.detach_button.isHidden()
+            assert button.property("cdwHeaderAction")
+            metric = "nav_icon" if button.icon_name is IconName.CLOSE else "header_icon"
+            assert button.iconSize().width() == window.theme.current.metric(metric)
+            assert button.width() == button.height() < page.collect_button.minimumHeight()
+        assert not page.collect_button.property("cdwHeaderAction")
+        header = page.catalog.header
+        assert header.count() == 5 and header.more_button is None
+        assert [header.itemAt(i).widget() for i in range(5)] == [
+            page.new_button, page.edit_button, page.refresh_tables_button, page.drop_button, page.db_menu_button]
+        assert page.db_menu.actions() == [page.attach_action, page.detach_action, page.schema_action]
+        assert dialog.data_editor.sidebar.steps.header.more_button is None
     finally:
         dialog.reject()
+
+
+def test_section_header_overflows_only_after_five_buttons(application, window):
+    section = CdwSection("Example", theme=window.theme)
+    header = section.header
+    buttons = [CdwButton(str(i), theme=window.theme) for i in range(1, 7)]
+    try:
+        for button in buttons[:5]:
+            header.addWidget(button)
+        section.show()
+        application.processEvents()
+        assert header.more_button is None and all(button.isVisible() for button in buttons[:5])
+        header.addWidget(buttons[5])
+        application.processEvents()
+        assert header.count() == 6  # Heading and five action slots.
+        assert header.more_button.isVisible() and all(button.isHidden() for button in buttons[4:])
+        header.more_button.click()
+        assert [action.text() for action in header.menu.actions()] == ["5", "6"]
+        header.menu.hide()
+    finally:
+        section.close()
 
 
 def test_sql_editor_keeps_neutral_border_on_focus(application, window):
@@ -319,6 +493,67 @@ def test_list_tables_use_available_width_after_refresh_and_resize(application, w
     assert table.horizontalHeader().length() == table.viewport().width()
 
 
+@pytest.mark.parametrize("mode, expected", [(ThemeMode.LIGHT, "#ffffff"), (ThemeMode.DARK, "#171717")])
+def test_table_headers_are_distinct_and_legible(mode, expected):
+    colors = resolve_style(AppearanceSettings(mode=mode)).colors
+    header = colors["table_header"]
+    assert header == expected
+    assert resolve_style(AppearanceSettings(), system_mode=mode).colors["table_header"] == expected
+    assert header not in (colors["surface"], colors["subtle"])
+    assert colors["table_grid"] not in (colors["surface"], colors["subtle"])
+    assert colors["table_header_line"] != header
+    for role in ("table_header_text", "table_header_active"):
+        assert contrast(colors[role], header) >= TEXT_CONTRAST
+
+
+def test_header_divider_aligns_with_grid_on_both_row_colors(application):
+    table = CdwListTable(("Name", "Value"))
+    table.setRowCount(2)
+    table.resize(400, 200)
+    table.show()
+    try:
+        application.processEvents()
+        colors = table.theme.current.colors
+        header = table.horizontalHeader().viewport().grab().toImage()
+        body = table.viewport().grab().toImage()
+        scale = body.devicePixelRatio()
+        x = round(table.columnViewportPosition(1) * scale) - 1
+        assert header.pixelColor(x, header.height() // 2).name() == colors["table_header_line"]
+        for row in (0, 1):
+            y = round((table.rowViewportPosition(row) + table.rowHeight(row) // 2) * scale)
+            assert body.pixelColor(x, y).name() == colors["table_grid"]
+    finally:
+        table.close()
+
+
+def test_row_number_marker_follows_headers_and_keeps_select_all(application):
+    table = CdwListTable(("Name", "Value"), multiple=True)
+    table.setRowCount(2)
+    table.show()
+    try:
+        corner = table.findChild(QAbstractButton, options=Qt.FindDirectChildrenOnly)
+        assert not corner.isVisible()
+        table.verticalHeader().show()
+        application.processEvents()
+        assert corner.isVisible()
+        image = corner.grab().toImage()
+        background = table.theme.current.colors["table_header"]
+        # A hash has two strokes either side of the open center on both axes.
+        x, y = image.width() // 2, image.height() // 2
+        assert image.pixelColor(x, y).name() == background
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            assert any(image.pixelColor(x + dx * i, y + dy * i).name() != background
+                       for i in range(1, min(x, y) - 1))
+        assert corner.childAt(corner.rect().center()) is None
+        QTest.mouseClick(corner, Qt.LeftButton)
+        assert len(table.selectionModel().selectedIndexes()) == 4
+        table.horizontalHeader().hide()
+        application.processEvents()
+        assert not corner.isVisible()
+    finally:
+        table.close()
+
+
 def test_table_accommodates_scrollbars_and_long_values(application):
     table = CdwListTable(("Name", "Value"))
     table.resize(540, 200)
@@ -348,7 +583,7 @@ def test_settings_change_existing_and_new_widgets_and_survive_restart(applicatio
     window.show_page(PageId.SETTINGS)
     page = window.page(PageId.SETTINGS)
     # Open a real preset form before changing the global appearance.
-    dialog = PresetDialog(window.service, parent=window)
+    dialog = PresetEditor(window.service, theme=window.theme)
     dialog.show()
     initial_icon = window.nav_buttons[PageId.SQL].icon().cacheKey()
     initial_spacing = dialog.layout().spacing()
@@ -363,6 +598,7 @@ def test_settings_change_existing_and_new_widgets_and_survive_restart(applicatio
                                   font_family=family, font_size=12, ui_scale=1.25)
     assert window.theme.preferences == expected
     assert window.service.load_appearance() == expected
+    assert dialog.cwd_edit.font().pointSizeF() == 15
     assert dialog.name_edit.font().pointSizeF() == 15
     assert window.page(PageId.SQL).sql_editor.font().pointSizeF() == 18
     assert window.page(PageId.SQL).sql_editor.document().defaultFont().pointSizeF() == 18
@@ -498,7 +734,7 @@ def test_custom_colors_apply_globally_and_survive_mode_switch_and_restart(applic
     window.show_page(PageId.SETTINGS)
     page = window.page(PageId.SETTINGS)
     page.mode_combo.setCurrentIndex(page.mode_combo.findData(ThemeMode.DARK.value))
-    dialog = PresetDialog(window.service, parent=window)
+    dialog = PresetEditor(window.service, theme=window.theme)
     original_icon = window.page(PageId.SQL).collect_button.icon().cacheKey()
     expected = ColorOverrides(accent="#ef946c", background="#30363b", foreground="#eeeeee", secondary_background="#454b50")
     for name, value in (("accent", "#EF946C"), ("background", "#30363B"),

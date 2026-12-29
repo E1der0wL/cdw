@@ -7,7 +7,6 @@ from cdw.ui.pages.home import HomePage
 from cdw.ui.pages.pivot import PivotPage
 from cdw.ui.pages.profile import ProfilePage
 from cdw.ui.pages.scheduler import SchedulerPage
-from cdw.ui.pages.schema import SchemaPage
 from cdw.ui.pages.settings import SettingsPage
 from cdw.ui.pages.sql import SqlPage
 from cdw.ui.pages.tasks import TasksPage
@@ -22,15 +21,13 @@ class PageRegistration:
 def build_pages(service, task_service, controller, theme):
     home = HomePage(service, controller, theme=theme)
     sql = SqlPage(service, task_service, controller, theme=theme)
-    tasks = TasksPage(task_service, controller=controller, theme=theme)
+    tasks = TasksPage(task_service, controller=controller, schema_sources=sql.schema_sources, theme=theme)
     sql.presets_changed.connect(home.refresh)
     controller.state_changed.connect(lambda state: tasks.set_busy(state.busy))
     return (
         PageRegistration(home),
         PageRegistration(sql),
         PageRegistration(PivotPage(theme=theme)),
-        PageRegistration(SchemaPage(service, controller, sql.result_tabs.current_pane,
-                                    lambda: sql.schema_tree.tables, theme=theme)),
         PageRegistration(SchedulerPage(service.schedules, service, task_service, theme=theme)),
         PageRegistration(tasks),
         PageRegistration(SettingsPage(theme=theme), bottom=True),

@@ -1,9 +1,9 @@
 """Themed building blocks shared by window frames and application widgets."""
 
-from qtpy.QtCore import QEvent, QRectF, QSize, Qt
+from qtpy.QtCore import QEvent, QPoint, QRectF, QSize, Qt
 from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
-    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QRadioButton, QSizePolicy, QStyle,
+    QCheckBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QPushButton, QRadioButton, QSizePolicy, QStyle,
     QStyleOptionButton, QVBoxLayout, QWidget,
 )
 
@@ -60,6 +60,28 @@ class CdwLabel(StyledWidgetMixin, QLabel):
         if self._padding_role is not None:
             margins, _ = style.layout(self._padding_role)
             self.setContentsMargins(*margins)
+
+
+class CdwSectionHeading(CdwLabel):
+    """Center the visible glyphs without changing the title's layout or hit area."""
+
+    def __init__(self, text, *, theme):
+        super().__init__(text, role=TextRole.SECTION_HEADING, theme=theme)
+
+    def paintEvent(self, event):
+        text = self.text()
+        rect = self.contentsRect()
+        metrics = self.fontMetrics()
+        width = metrics.horizontalAdvance(text)
+        if not text or "\n" in text or (self.wordWrap() and width > rect.width()):
+            return super().paintEvent(event)
+        ink = metrics.tightBoundingRect(text)
+        baseline = rect.top() + (rect.height() - ink.height()) // 2 - ink.top()
+        x = QStyle.alignedRect(self.layoutDirection(), self.alignment(), QSize(width, rect.height()), rect).x()
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(QPoint(x, baseline), text)
+        painter.end()
 
 
 def paint_check(painter, rect, check, style, *, enabled, hover=False, focus=False):
@@ -122,9 +144,11 @@ class CdwCheckBox(StyledWidgetMixin, QCheckBox):
 
 class CdwButton(StyledWidgetMixin, QPushButton):
     CONTROL = True
+    ICON_METRIC = "icon"
 
     def __init__(self, text="", parent=None, *, variant=ButtonVariant.SECONDARY, icon=None, icon_rotation=0, theme=None):
         super().__init__(text, parent)
+        self._header_action = False
         self.variant = ButtonVariant(variant)
         self.icon_name = IconName(icon) if icon else None
         self.icon_rotation = icon_rotation
@@ -143,18 +167,40 @@ class CdwButton(StyledWidgetMixin, QPushButton):
             return VisualState.SELECTED_HOVER if self.underMouse() else VisualState.SELECTED
         return VisualState.HOVER if self.underMouse() else VisualState.NORMAL
 
+    def set_header_action(self):
+        self._header_action = True
+        self.setProperty("cdwHeaderAction", True)
+        self.apply_style(self.theme.current)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def apply_style(self, style):
         super().apply_style(style)
-        metric = "nav_icon" if self.variant is ButtonVariant.NAVIGATION else "icon"
-        self.setIconSize(QSize(style.metric(metric), style.metric(metric)))
+        metric = "nav_icon" if self.variant is ButtonVariant.NAVIGATION else self.ICON_METRIC
+        if self._header_action:
+            metric = "header_icon"
+            self.setMinimumHeight(max(style.metric("header_action"), self.fontMetrics().height()
+                                      + 2 * style.metric("header_padding_y")))
+        self.setIconSize(self.theme.icons.button_size(self.icon_name, style, metric))
         self._refresh_icon()
 
     def _refresh_icon(self, *_):
         if self.icon_name is None:
             return
-        color = self.theme.current.button_colors(self.variant, self.visual_state)[1]
+        style = self.theme.current
+        if self._header_action:
+            color = style.colors["accent_text" if self.variant is ButtonVariant.PRIMARY else "text"]
+            if not self.isEnabled():
+                color = style.colors["header_disabled"]
+        else:
+            color = style.button_colors(self.variant, self.visual_state)[1]
         variant = IconVariant.SOLID if self.isChecked() else IconVariant.OUTLINE
         self.setIcon(self.theme.icons.icon(self.icon_name, color, variant, rotation=self.icon_rotation))
+
+    def set_icon(self, icon):
+        if self.icon_name != icon:
+            self.icon_name = IconName(icon)
+            self.apply_style(self.theme.current)
 
     def set_icon_rotation(self, rotation):
         self.icon_rotation = rotation
@@ -210,6 +256,12 @@ class StyledLayoutMixin:
         self.setContentsMargins(*margins)
         self.setSpacing(spacing)
         self.invalidate()
+
+
+class CdwGridLayout(StyledLayoutMixin, QGridLayout):
+    def __init__(self, *args, role=LayoutRole.CONTENT, theme=None):
+        super().__init__(*args)
+        self._bind_layout(role, theme)
 
 
 class CdwVBoxLayout(StyledLayoutMixin, QVBoxLayout):

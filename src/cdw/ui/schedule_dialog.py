@@ -11,7 +11,7 @@ from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.schedule_presentation import SchedulePresentation
 from cdw.ui.widgets import (
     CdwButton, CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwDoubleSpinBox,
-    CdwFormLayout, CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwScrollArea,
+    CdwFormLayout, CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwDialogScrollArea,
     CdwSection, CdwSectionGroup, CdwVBoxLayout, CdwWidget,
 )
 
@@ -34,7 +34,7 @@ class ScheduleDialog(CdwDialog):
         self.original_workflow = service.get_workflow(entry.definition.workflow_id) if entry else None
         self.setWindowTitle(tr("schedule.dialog.edit_title") if entry else tr("schedule.dialog.title"))
         layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
-        scroll = CdwScrollArea(theme=self.theme)
+        scroll = CdwDialogScrollArea(theme=self.theme)
         body = CdwWidget(theme=self.theme)
         content = CdwVBoxLayout(body, role=LayoutRole.FLUSH, theme=self.theme)
         sections = CdwSectionGroup(theme=self.theme)

@@ -11,7 +11,7 @@ import pytest
 from qtpy.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, Qt
 from qtpy.QtGui import QColor, QFontDatabase, QMouseEvent
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QToolButton
+from qtpy.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QToolButton, QTreeView
 
 from cdw.domain.appearance import AppearanceSettings, ThemeMode
 from cdw.i18n import tr
@@ -172,6 +172,7 @@ def test_modal_button_roles_and_implicit_ok_use_shared_icons(application, chrome
         assert ok.icon().cacheKey() == theme.icons.icon(IconName.CHECK, theme.current.colors["text"]).cacheKey()
         if host is color:
             cancel = box.button(QDialogButtonBox.Cancel)
+            assert cancel.iconSize().width() == theme.current.metric("nav_icon")
             assert cancel.icon().cacheKey() == theme.icons.icon(IconName.CLOSE, theme.current.colors["text"]).cacheKey()
             QTest.mouseClick(cancel, Qt.LeftButton)
             assert color.result() == CdwColorDialog.Rejected
@@ -209,7 +210,9 @@ def test_file_dialog_uses_themed_actions_without_changing_selection(application,
             state = VisualState.NORMAL if button.isEnabled() else VisualState.DISABLED
             if button.isEnabled() and button.underMouse():
                 state = VisualState.HOVER
-            icon = theme.icons.icon(name, theme.current.field_icon_color(state), rotation=rotation)
+            color = (theme.current.colors["header_disabled"] if state == VisualState.DISABLED
+                     else theme.current.field_icon_color(state))
+            icon = theme.icons.icon(name, color, rotation=rotation)
             assert button.icon().cacheKey() == icon.cacheKey()
     for action, view in (("listModeButton", QFileDialog.List), ("detailModeButton", QFileDialog.Detail)):
         QTest.mouseClick(dialog.findChild(QToolButton, action), Qt.LeftButton)
@@ -220,6 +223,31 @@ def test_file_dialog_uses_themed_actions_without_changing_selection(application,
     assert box.button(QDialogButtonBox.Cancel).findChild(DialogButtonIcon).name is IconName.CLOSE
     QTest.mouseClick(submit, Qt.LeftButton)
     assert dialog.result() == QFileDialog.Accepted and Path(dialog.selectedFiles()[0]) == path
+
+
+def test_file_dialog_detail_header_fills_empty_directory_and_resize(application, chrome_hosts, tmp_path):
+    theme, own = chrome_hosts
+    dialog = own(CdwFileDialog(None, "Select", str(tmp_path), theme=theme))
+    dialog.setViewMode(QFileDialog.Detail)
+    dialog.show()
+    view = dialog.findChild(QTreeView, "treeView")
+    header = view.header()
+    wait_for(application, lambda: view.isVisible() and header.length() == view.viewport().width())
+    width = header.sectionSize(0)
+    dialog.resize(dialog.width() + 220, dialog.height())
+    wait_for(application, lambda: header.sectionSize(0) > width and header.length() == view.viewport().width())
+    for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+        theme.set_preferences(replace(theme.preferences, mode=mode))
+        application.processEvents()
+        assert header.length() == view.viewport().width()
+        disabled = dialog.findChild(QToolButton, "forwardButton")
+        assert not disabled.isEnabled()
+        image = dialog.grab().toImage()
+        scale = image.devicePixelRatio()
+        def color_at(x, y):
+            point = disabled.mapTo(dialog, QPoint(x, y))
+            return image.pixelColor(round(point.x() * scale), round(point.y() * scale))
+        assert color_at(4, disabled.height() // 2) == color_at(-2, disabled.height() // 2)
 
 
 def test_dialog_tab_arrows_scroll_after_resize(application, chrome_hosts):

@@ -1,5 +1,6 @@
 """Commands for one result tab. Send immutable data, never Qt models, to the worker."""
 from dataclasses import dataclass, replace
+from weakref import WeakMethod
 
 from qtpy.QtCore import QEvent, QObject, Qt
 from qtpy.QtGui import QKeySequence
@@ -9,8 +10,11 @@ from cdw.domain.contracts import CdwError
 from cdw.domain.schema import SCALAR_TYPES
 from cdw.domain.sheets import Grid, column_label, copy_cells, invalid, parse_clipboard
 from cdw.i18n import tr
+from cdw.ui.calculations import CalculationDialog
 from cdw.ui.controller import Operation
+from cdw.ui.design.spec import DialogSize
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.result_table import ViewChoices, ViewRows
 from cdw.ui.sheet_handle import FillHandle
 from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwMenu
 
@@ -19,7 +23,7 @@ from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwMenu
 class Outcome:
     grid: Grid | None = None
     clipboard: str | None = None
-    match: tuple | None = None
+    focus_view: bool = True
 
 
 class SheetActions(QObject):
@@ -29,11 +33,6 @@ class SheetActions(QObject):
         "name": tr("sheet.name"),
         "dtype": tr("sheet.dtype"),
         "expression": tr("sheet.expression"),
-        "find": tr("sheet.find"),
-        "replace": tr("sheet.replace"),
-        "scope": tr("sheet.scope"),
-        "apply": tr("sheet.apply"),
-        "search": tr("sheet.search"),
         "fill": tr("sheet.fill"),
         "type": tr("sheet.type"),
         "calc": tr("sheet.calc"),
@@ -48,9 +47,9 @@ class SheetActions(QObject):
         self.section = section
         self.view = pane.view
         self.proxy = pane.proxy
+        self.proxy.run_view = WeakMethod(self.run)
         self.model = pane.source_model
         self.theme = pane.theme
-        self.last_find = ""
         self.view.installEventFilter(self)
         if self.model.editable:
             self.view.itemDelegate().fillRequested.connect(self.fill)
@@ -81,8 +80,15 @@ class SheetActions(QObject):
             if event.key() in (Qt.Key_Enter, Qt.Key_Return):
                 self.ask_fill()
                 return True
-        if event.key() == Qt.Key_F3 and self.last_find:
-            self.find(self.last_find)
+        bar = self.section.find_bar
+        if event.key() == Qt.Key_F3 and bar.query.text():
+            if bar.isHidden():
+                bar.open_find()
+            else:
+                bar.move_match(-1 if event.modifiers() & Qt.ShiftModifier else 1)
+            return True
+        if event.key() == Qt.Key_Escape and not bar.isHidden():
+            bar.close_find()
             return True
         return False
 
@@ -100,19 +106,20 @@ class SheetActions(QObject):
                 self.section.error.emit(exc)
 
     def complete(self, outcome):
+        if isinstance(outcome, (ViewChoices, ViewRows)):
+            if self.proxy.result is outcome.result:
+                self.proxy.install(outcome)
+                if isinstance(outcome, ViewChoices):
+                    self.pane.open_filter(outcome.column)
+            return
         if outcome.clipboard is not None:
             QApplication.clipboard().setText(outcome.clipboard)
-        if outcome.match is not None:
-            if not outcome.match:
-                self.section.log.emit(tr("sheet.none"))
-            else:
-                self.view.setCurrentIndex(self.proxy.index(*outcome.match))
-                self.view.setFocus()
         grid = outcome.grid
         if grid is None or grid is self.model.grid:
             return
         self.model.apply(grid)
-        self.view.setFocus()
+        if outcome.focus_view:
+            self.view.setFocus()
 
     def change(self, work, *, size=0):
         grid = self.model.grid
@@ -303,7 +310,17 @@ class SheetActions(QObject):
         self.change(lambda g: g.deduplicate(rows, cols), size=len(self.model.grid)*len(cols))
 
     def ask(self, title, fields):
-        dialog = ResultActionDialog(self.LABELS[title], self.pane, theme=self.theme)
+        if title == "calc":
+            dialog = CalculationDialog(self.pane, self.model.result.columns)
+            try:
+                if dialog.exec():
+                    spec = dialog.spec
+                    return {"name": spec.name, "dtype": spec.dtype, "calculation": spec}
+                return None
+            finally:
+                dialog.deleteLater()
+        size = DialogSize.SMALL
+        dialog = ResultActionDialog(self.LABELS[title], self.pane, theme=self.theme, dialog_size=size)
         widgets = {}
         for key, default, choices in fields:
             if choices:
@@ -317,8 +334,6 @@ class SheetActions(QObject):
                 widget = CdwLineEdit(theme=self.theme)
                 widget.setText(default)
                 widget.selectAll()
-                if key == "expression":
-                    widget.setPlaceholderText(tr("sheet.example"))
             dialog.form.addRow(self.LABELS[key], widget)
             widgets[key] = widget
         dialog.finish(tr("sheet.apply"), dialog.accept)
@@ -336,16 +351,14 @@ class SheetActions(QObject):
         grid = self.model.grid
         f = grid.fields[col]
         fields = []
-        if command != "type":
+        if command not in ("type", "calc"):
             index = len(grid.fields)
             names = {field.name.casefold() for field in grid.fields}
             while column_label(index).casefold() in names:
                 index += 1
             fields.append(("name", f.name if command == "rename" else column_label(index), None))
-        if command == "calc":
-            fields.append(("expression", "", None))
-        if command != "rename":
-            default = f.dtype if command == "type" else ("DOUBLE" if command == "calc" else "VARCHAR")
+        if command not in ("rename", "calc"):
+            default = f.dtype if command == "type" else "VARCHAR"
             fields.append(("dtype", default, tuple(dict.fromkeys((*SCALAR_TYPES, default)))))
         result = self.ask(command, fields)
         if not result:
@@ -357,51 +370,21 @@ class SheetActions(QObject):
             self.change(lambda g: g.rename(col, name))
             return
         service = self.section.controller.service
+        title = self.pane.snapshot.title
+
         def transform(g):
             output = service.transform_sheet(g, name=name, dtype=result["dtype"],
                                              col=col if command == "type" else None,
-                                             expression=result.get("expression"))
+                                             expression=result.get("expression"), title=title,
+                                             calculation=result.get("calculation"))
             if command.startswith("add"):
                 return output.move(len(g.fields), col + int(command == "add_right"))
             return output
         self.change(transform, size=self.ASYNC_CELLS)
 
-    def search(self, replace_all=False):
-        choices = (tr("sheet.next"), tr("sheet.replace_all"))
-        result = self.ask("search", [
-            ("find", self.last_find, None), ("replace", "", None),
-            ("scope", tr("sheet.all"), (tr("sheet.all"), tr("sheet.selection"))),
-            ("apply", choices[int(replace_all)], choices)])
-        if not result or not result["find"]:
-            return
-        self.last_find = result["find"]
-        if result["scope"] == tr("sheet.selection"):
-            area = self.rectangle()
-            if not area:
-                return
-        else:
-            area = range(self.proxy.rowCount()), range(self.model.columnCount())
-        if result["apply"] == choices[0]:
-            self.find(self.last_find, area)
-        else:
-            rows, cols = self.visible(area[0]), area[1]
-            self.change(lambda g: g.substitute(rows, cols, result["find"], result["replace"]),
-                        size=len(rows)*len(cols))
+    def search(self, replace=False):
+        self.section.find_bar.open_find(replace)
 
-    def find(self, needle, area=None):
-        view_rows, cols = area or (range(self.proxy.rowCount()), range(self.model.columnCount()))
-        rows = self.visible(view_rows)
-        current = self.view.currentIndex()
-        start = 0
-        if current.row() in view_rows and current.column() in cols:
-            start = view_rows.index(current.row())*len(cols) + cols.index(current.column()) + 1
-        grid = self.model.grid
-        size = len(rows)*len(cols)
-        def work():
-            for offset in range(size):
-                r, c = divmod((start+offset) % size, len(cols))
-                value = grid.cell(rows[r], cols[c])
-                if value is not None and needle in str(value):
-                    return Outcome(match=(view_rows[r], cols[c]))
-            return Outcome(match=())
-        self.run(work, size=size)
+    def find(self, needle):
+        self.search()
+        self.section.find_bar.query.setText(needle)

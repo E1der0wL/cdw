@@ -48,7 +48,10 @@ class DialogButtonIcon(QObject):
             state = (VisualState.DISABLED if not button.isEnabled() else
                      VisualState.SELECTED if button.isChecked() else
                      VisualState.HOVER if button.underMouse() else VisualState.NORMAL)
-            color = style.field_icon_color(state)
+            if state == VisualState.DISABLED and isinstance(button.window(), QFileDialog):
+                color = style.colors["header_disabled"]
+            else:
+                color = style.field_icon_color(state)
         else:
             color = style.colors["text" if button.isEnabled() else "disabled_text"]
         variant = IconVariant.SOLID if button.isChecked() else IconVariant.OUTLINE
@@ -56,8 +59,7 @@ class DialogButtonIcon(QObject):
 
     def refresh(self, *_):
         button = self.parent()
-        size = self.theme.current.metric("icon")
-        button.setIconSize(QSize(size, size))
+        button.setIconSize(self.theme.icons.button_size(self.name, self.theme.current))
         button.setIcon(self._icon(button, self.rotation))
 
     def eventFilter(self, button, event):

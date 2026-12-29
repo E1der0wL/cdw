@@ -3,7 +3,7 @@ import threading
 
 import duckdb
 import pytest
-from qtpy.QtCore import Qt
+from qtpy.QtCore import QRect, QSize, Qt
 from qtpy.QtTest import QTest
 
 from cdw.application.sql_assist import SqlCatalog
@@ -107,9 +107,9 @@ def test_live_editor_completes_diagnoses_and_detaches_without_querying(applicati
 
 @pytest.mark.parametrize("task", [False, True])
 def test_compact_popup_for_both_sql_editors(application, window, task):
-    from cdw.ui.task_dialog import TaskDialog
+    from cdw.ui.task_editor import TaskEditor
 
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS)) if task else None
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme) if task else None
     if dialog:
         dialog.show()
     editor = dialog.data_editor.sql if task else window.page(PageId.SQL).sql_editor
@@ -122,6 +122,9 @@ def test_compact_popup_for_both_sql_editors(application, window, task):
     application.processEvents()
     popup = editor.completer.popup()
     assert popup.isVisible() and popup.font().pointSizeF() < editor.font().pointSizeF()
+    line = editor.cursorRect()
+    line.moveTopLeft(editor.viewport().mapToGlobal(line.topLeft()))
+    assert popup.geometry().top() > line.bottom() or popup.geometry().bottom() < line.top()
     assert popup.width() >= 400 and editor.completer.maxVisibleItems() >= 12
     assert popup.height() >= popup.sizeHintForRow(0) * 12
     assert not popup.grab().isNull()
@@ -131,6 +134,19 @@ def test_compact_popup_for_both_sql_editors(application, window, task):
     assert editor.toPlainText() == "SELECT * FROM " + expected
     if dialog:
         dialog.reject()
+
+
+@pytest.mark.parametrize("line_y,expected_y,expected_height", [
+    (20, 60, 320), (540, 220, 320), (280, 320, 280), (290, 0, 290),
+])
+def test_completion_keeps_line_clear_on_small_and_offset_screens(line_y, expected_y, expected_height):
+    from cdw.ui.query_assist import AssistedQueryEditor
+
+    available = QRect(-800, 0, 800, 600)
+    line = QRect(-100, line_y, 1, 40)
+    popup = AssistedQueryEditor._popup_rect(line, available, QSize(420, 320))
+    assert popup == QRect(-420, expected_y, 420, expected_height)
+    assert available.contains(popup) and not popup.intersects(line)
 
 
 def test_slow_diagnostic_cannot_replace_newer_draft(application, window, monkeypatch):

@@ -7,15 +7,15 @@ from qtpy.QtTest import QTest
 
 from cdw.domain.parameters import Parameter
 from cdw.ui.parameters import ParameterEdit
-from cdw.ui.preset_dialog import PresetDialog
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.preset_editor import PresetEditor
+from cdw.ui.task_editor import TaskEditor
 from cdw.ui.widgets import CdwFileDialog
 from test_ui import application, desktop_service
 
 
 @pytest.mark.parametrize("task", [False, True])
 def test_workspace_picker_uses_current_path_and_preserves_input_on_cancel(application, desktop_service, tmp_path, task):
-    editor = TaskDialog(desktop_service.tasks) if task else PresetDialog(desktop_service)
+    editor = TaskEditor(desktop_service.tasks) if task else PresetEditor(desktop_service)
     if task:
         editor.tabs.setCurrentIndex(1)
     editor.show()
@@ -56,7 +56,7 @@ def test_workspace_picker_uses_current_path_and_preserves_input_on_cancel(applic
 
 
 def test_parameter_default_switches_picker_and_restores_text_width(application, desktop_service, monkeypatch, tmp_path):
-    parent = PresetDialog(desktop_service)
+    parent = PresetEditor(desktop_service)
     editor = ParameterEdit(Parameter("input", kind="file"), parent)
     editor.show()
     application.processEvents()

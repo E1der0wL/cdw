@@ -8,11 +8,13 @@ from cdw.i18n import tr
 from cdw.ui.models import ResultTableModel
 from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS, TAB_LITERAL
 from cdw.ui.result_actions import ResultActionDialog
-from cdw.ui.design.spec import LayoutRole
+from cdw.ui.design.spec import DialogSize, LayoutRole
 from cdw.ui.widgets import CdwCheckBox, CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwMenu, CdwTableWidget, CdwWidget
 
 
 class ListOptionsDialog(ResultActionDialog):
+    DIALOG_SIZE = DialogSize.SMALL
+
     def __init__(self, parent, spec: ListSpec | None = None):
         super().__init__(tr("list.title"), parent, theme=parent.theme)
         self.spec = spec
@@ -36,7 +38,6 @@ class ListOptionsDialog(ResultActionDialog):
         row.addStretch()
         self.form.addRow(None, options)
         self.finish(tr("plan.apply"), self._submit)
-        self.adjustSize()
         self.separator.setFocus()
 
     def _submit(self):
@@ -52,6 +53,8 @@ class ListOptionsDialog(ResultActionDialog):
 
 class PreviewTable(CdwTableWidget):
     column_type_selected = Signal(str, object)
+    calculation_selected = Signal(int)
+    calculated = ()
     TYPE_LABELS = COLUMN_TYPE_LABELS
     PREVIEW_TYPES = {"String": "string", "Int64": "integer", "Float64": "float",
                      "Date": "date", "Datetime": "datetime", "Time": "time"}
@@ -84,7 +87,7 @@ class PreviewTable(CdwTableWidget):
 
     def _populate(self, result):
         header = self.horizontalHeader()
-        header.setSectionsClickable(bool(result.categories))
+        header.setSectionsClickable(bool(result.categories or self.calculated))
         header.setAccessibleDescription(tr("units.menu_hint") if result.categories else "")
         self.setColumnCount(len(result.columns))
         self.setRowCount(len(result.rows))
@@ -123,9 +126,14 @@ class PreviewTable(CdwTableWidget):
 
     def _choose_column_type(self, index):
         result = self._result
-        if not result or not result.categories or not 0 <= index < len(result.columns):
+        if not result or not 0 <= index < len(result.columns):
             return
         name = result.columns[index]
+        if name in self.calculated:
+            self.calculation_selected.emit(self.calculated.index(name))
+            return
+        if not result.categories:
+            return
         current = self._column_types.get(name, "auto")
         menu = CdwMenu(self, theme=self.theme)
 

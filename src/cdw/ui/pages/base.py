@@ -16,7 +16,6 @@ class PageId(StrEnum):
     HOME = "home"
     SQL = "sql"
     PIVOT = "pivot"
-    SCHEMA = "schema"
     SCHEDULER = "scheduler"
     TASKS = "tasks"
     SETTINGS = "settings"

@@ -1,7 +1,17 @@
 """Column pickers for a single transformation, shared by tasks and result pivots."""
+from dataclasses import asdict
+
+from qtpy.QtCore import Qt
+from qtpy.QtGui import QPalette
+from qtpy.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
+
+from cdw.domain.calculations import RUNTIME_MODES
+from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
+from cdw.ui.calculations import CalculationFields
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.design.icons import IconName
+from cdw.ui.design.spec import DialogSize
 from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwWidget
@@ -27,6 +37,28 @@ JOINS = {"LEFT": tr("plan.left"), "INNER": tr("plan.inner"), "RIGHT": tr("plan.r
 OPS = {op: op for op in ("=", "<>", ">", "<", ">=", "<=")}
 OPS.update(contains=tr("plan.contains"), starts_with=tr("plan.starts"), ends_with=tr("plan.ends"),
            empty=tr("plan.empty"), filled=tr("plan.filled"))
+
+
+class _JoinDelegate(QStyledItemDelegate):
+    """Keep the SQL name aligned in both the popup and the closed field."""
+
+    def paint(self, painter, option, index):
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        style = item.widget.style()
+        rect = style.subElementRect(QStyle.SE_ItemViewItemText, item, item.widget)
+        key = index.data(Qt.UserRole)
+        sql = f"{key} JOIN"
+        gap = self.parent().theme.current.metric("gap_small")
+        width = rect.width() - item.fontMetrics.horizontalAdvance(sql) - gap
+        item.text = item.fontMetrics.elidedText(JOINS[key], Qt.ElideRight, max(0, width))
+        style.drawControl(QStyle.CE_ItemViewItem, item, painter, item.widget)
+        role = QPalette.HighlightedText if item.state & QStyle.State_Selected else QPalette.Text
+        painter.save()
+        painter.setFont(item.font)
+        painter.setPen(item.palette.color(role))
+        painter.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, sql)
+        painter.restore()
 
 
 def combo(theme, options, value=None):
@@ -94,9 +126,9 @@ class FieldRows(RowEditor):
 
 class StepDialog(ResultActionDialog):
     def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False, labels=None, register=False):
-        super().__init__(KINDS[kind], parent, theme=parent.theme, scrollable=True)
-        if kind != "list":
-            self.resize(max(self.width(), parent.width() * 3 // 4), self.height())
+        wide = kind in ("join", "merge", "group", "pivot", "calculate")
+        super().__init__(KINDS[kind], parent, theme=parent.theme,
+                         dialog_size=DialogSize.LARGE if wide else DialogSize.MEDIUM)
         self.kind, self.schemas, self.initial = kind, schemas, initial
         self.fields = {}
         self.step = None
@@ -115,6 +147,7 @@ class StepDialog(ResultActionDialog):
             self.form.addRow(tr("plan.target"), self.right)
             self.right.currentIndexChanged.connect(self._rebuild)
         self.base.currentIndexChanged.connect(self._rebuild)
+        self.runtime = register or not preparing
         self._fixed_rows = self.form.rowCount()
         self._rebuild()
         self.register = register
@@ -123,19 +156,11 @@ class StepDialog(ResultActionDialog):
         if register:
             self.sql_button = buttons.add_action(tr("plan.prepare"), buttons.ButtonRole.ActionRole, icon=IconName.ADD)
             self.sql_button.clicked.connect(self._prepare_sql)
+        if kind == "calculate" and register:
+            self._calculation_mode()
         if kind == "list":
             self.base.currentIndexChanged.connect(self._list_availability)
             self._list_availability()
-        # Allow space for one additional condition on first open.
-        style = self.theme.current
-        height = self.sizeHint().height() + style.metric("control_height") + style.metric("gap_small")
-        maximum = min(style.metric("dialog_height"), self.screen().availableGeometry().height())
-        if kind == "list":
-            width = max(self.minimumSizeHint().width(), style.metric("dialog_width") * 2 // 3)
-            height = style.metric("result_dialog_height") + 3 * style.metric("control_height")
-            self.resize(width, min(maximum, height))
-        else:
-            self.resize(self.width(), min(maximum, max(self.height(), height)))
 
     def _field(self, key, label, options=None, *, multi=False, rows=False):
         saved = self.initial.get(key)
@@ -157,6 +182,9 @@ class StepDialog(ResultActionDialog):
         return field
 
     def _rebuild(self):
+        if self.kind == "calculate" and hasattr(self, "calculation"):
+            self.calculation.set_columns(self.schemas.get(self.base.currentData(), {}))
+            return
         while self.form.rowCount() > self._fixed_rows:
             self.form.removeRow(self._fixed_rows)
         self.fields = {}
@@ -165,7 +193,10 @@ class StepDialog(ResultActionDialog):
         cols = tuple(schema)
         other = tuple(self.schemas.get(self.right.currentData(), ())) if self.right else ()
         if kind == "join":
-            mode = add("mode", tr("plan.join"), JOINS)
+            labels = {key: f"{label} {key} JOIN" for key, label in JOINS.items()}
+            mode = add("mode", tr("plan.join"), labels)
+            mode.setItemDelegate(_JoinDelegate(mode))
+            mode.setLabelDrawingMode(CdwComboBox.LabelDrawingMode.UseDelegate)
             pairs = add("pairs", tr("plan.on"), [cols, other], rows=True)
             if not self.initial.get("pairs") and pairs.rows:
                 common = next((key for key in cols if key in other), None)
@@ -252,10 +283,14 @@ class StepDialog(ResultActionDialog):
                 add("old", tr("plan.before"))
             add("value", tr("plan.after"))
         elif kind == "calculate":
-            add("left", tr("plan.axes"), cols)
-            add("operator", tr("plan.expr"), ("+", "-", "*", "/", "||"))
-            add("operand", tr("plan.axes"), cols)
-            add("label", tr("plan.output"))
+            self.calculation = CalculationFields(self.form, cols, self.theme, self.initial.get("calculation"),
+                                                 runtime=self.runtime)
+            self.calculation.mode.currentIndexChanged.connect(self._calculation_mode)
+            self._calculation_mode()
+
+    def _calculation_mode(self):
+        if hasattr(self, "sql_button"):
+            self.sql_button.setVisible(self.calculation.mode.currentData() not in RUNTIME_MODES)
 
     def _list_availability(self):
         available = self.fields["column"].count() > 0
@@ -288,6 +323,8 @@ class StepDialog(ResultActionDialog):
             for key, field in self.fields.items():
                 if self.form.isRowVisible(field):
                     step[key] = list(field.values()) if hasattr(field, "values") else field_value(field)
+            if self.kind == "calculate":
+                step["calculation"] = asdict(self.calculation.value())
             if self.kind == "list":
                 if "label" in step:
                     step["label"] = step["label"].strip() or self.fields["label"].placeholderText()
@@ -320,7 +357,7 @@ class StepDialog(ResultActionDialog):
             if self.kind == "rename" and any(not name for _, name in step["pairs"]):
                 raise ValueError(tr("plan.invalid"))
             self.step = step
-        except (ValueError, KeyError) as error:
-            self.feedback.setText(str(error))
+        except (CdwError, ValueError, KeyError) as error:
+            self.feedback.setText(getattr(error, "details", "") or str(error))
             return
         self.accept()

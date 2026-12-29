@@ -12,10 +12,11 @@ from cdw.config import build_config
 from cdw.desktop import DesktopService
 from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyMatch, UniqueKey, WriteMode
 from cdw.domain.plans import Destination, PlanSource, TaskPlan
-from cdw.domain.schema import Column, TableSchema
+from cdw.domain.schema import AUTO_TYPES, TIME_TYPES, Column, DefaultKind, TableSchema
 from cdw.ui.database_dialogs import SaveDatabaseDialog
 from cdw.ui.pages.base import PageId
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.schema_defaults import SequenceDialog
+from cdw.ui.task_editor import TaskEditor
 from cdw.ui.widgets import CdwFileDialog, CdwMenu, CdwMessageBox, CdwTableWidget
 from helpers import make_preset
 from test_result_workflow_ui import application, idle, query, window
@@ -49,16 +50,18 @@ def definition(match=KeyMatch.ALL):
                        UniqueKey(("id", "tag"), match), ("val",))
 
 
-def test_schema_page_create_import_reopen_update(application, window, tmp_path, monkeypatch):
+def test_data_schema_create_import_reopen_update(application, window, tmp_path, monkeypatch):
     path = tmp_path / "new.duckdb"
     query(application, window, "SELECT 1 AS id, 'one' AS tag, 10 AS val")
-    window.nav_buttons[PageId.SCHEMA].click()
-    page = window.page(PageId.SCHEMA)
+    data = window.page(PageId.SQL)
+    data.schema_action.trigger()
+    page = data.editor
     monkeypatch.setattr(CdwFileDialog, "getSaveFileName", lambda *a, **k: (str(path), ""))
     page.create_button.click()
     idle(application, window)
     assert path.exists() and page.table_combo.count() == 1
     page.name_edit.setText("items")
+    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[1])
     page.import_button.click()
     assert [c.name for c in page.grid.columns()] == ["id", "tag", "val"]
     assert not hasattr(page, "conflict_combo") and not page.match_combo.isEnabled()
@@ -71,6 +74,12 @@ def test_schema_page_create_import_reopen_update(application, window, tmp_path, 
     page.match_combo.setCurrentIndex(1)
     page.save_button.click()
     idle(application, window)
+    assert data.editor is None and data.overview.isVisible()
+    assert data.schema_tree.selected_file() == str(path)
+    table = next(t for t in data.schema_tree.tables if t.storage_key == str(path))
+    data.schema_tree.schema_requested.emit(table)
+    idle(application, window)
+    page = data.editor
     assert page.original.keys == definition(match=KeyMatch.ANY).keys
     assert page.original.indexes == ("val",)
     assert page.table_combo.currentData() == "items"
@@ -87,6 +96,36 @@ def test_schema_page_create_import_reopen_update(application, window, tmp_path, 
     assert window.service.table_schema(path, "items").indexes == ()
 
 
+def test_schema_editors_keep_independent_drafts_and_guard_discard(application, window, tmp_path, monkeypatch):
+    data = window.page(PageId.SQL)
+    data.sql_editor.setPlainText("SELECT 42")
+    data.schema_action.trigger()
+    draft = data.editor
+    draft.name_edit.setText("unsaved")
+    window.show_page(PageId.TASKS)
+    tasks = window.page(PageId.TASKS)
+    tasks.new_button.click()
+    task = tasks.editor
+    task.tabs.setCurrentIndex(1)
+    task.action_combo.setCurrentIndex(1)
+    task.destination.create_button.click()
+    tasks.editor.load_file(str(tmp_path / "nested.duckdb"), create=True)
+    idle(application, window)
+    assert not draft.path_edit.text()
+    tasks.editor.name_edit.setText("nested")
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.No)
+    tasks.editor.back_button.click()
+    assert tasks.editor.name_edit.text() == "nested"
+    assert not window.close()
+    tasks.editor.reject()
+    assert task.destination.table_combo.currentData() is None
+    task.reject()
+    window.show_page(PageId.SQL)
+    assert data.editor is draft and draft.name_edit.text() == "unsaved"
+    draft.reject()
+    assert data.sql_editor.toPlainText() == "SELECT 42"
+
+
 def test_schema_imports_live_catalog_without_query(application, window, tmp_path, monkeypatch):
     service = window.service
     source = service.create_database(tmp_path / "origin.duckdb")
@@ -96,8 +135,9 @@ def test_schema_imports_live_catalog_without_query(application, window, tmp_path
     service.collect(preset.id)
     window.controller.attach_database(source)
     idle(application, window)
-    window.show_page(PageId.SCHEMA)
-    page = window.page(PageId.SCHEMA)
+    data = window.page(PageId.SQL)
+    data.schema_action.trigger()
+    page = data.editor
     target = tmp_path / "target.duckdb"
     page.load_file(str(target), create=True)
     idle(application, window)
@@ -109,7 +149,7 @@ def test_schema_imports_live_catalog_without_query(application, window, tmp_path
 
     selected = preset.table_name
     monkeypatch.setattr(CdwMenu, "exec", choose)
-    page.table_import_button.click()
+    page._import_table()
     idle(application, window)
     assert set(choices) == {preset.table_name, "items"}
     assert page.name_edit.text() == preset.table_name
@@ -117,11 +157,11 @@ def test_schema_imports_live_catalog_without_query(application, window, tmp_path
     selected = "items"
     page.name_edit.setText("items_copy")
     monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.No)
-    page.table_import_button.click()
+    page._import_table()
     idle(application, window)
     assert page.grid.columns()[0].name == choices[preset.table_name].columns[0][0]
     monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.Yes)
-    page.table_import_button.click()
+    page._import_table()
     idle(application, window)
     assert page.original is None and page.name_edit.text() == "items_copy"
     assert page.grid.columns() == original.columns
@@ -132,7 +172,9 @@ def test_schema_imports_live_catalog_without_query(application, window, tmp_path
     assert not page.grid.item(0, 2).flags() & Qt.ItemIsUserCheckable
     page.save_button.click()
     idle(application, window)
-    assert page.original.keys == original.keys and page.original.index_id != original.index_id
+    saved = service.table_schema(target, "items_copy")
+    assert saved.keys == original.keys and saved.index_id != original.index_id
+    service.detach_database(str(target))
     with duckdb.connect(target, read_only=True) as db:
         assert db.execute("SELECT count(*) FROM items_copy").fetchone() == (0,)
 
@@ -148,12 +190,13 @@ def test_schema_import_before_picking_destination(application, window, tmp_path,
         service.save_schema(target, definition())
     window.controller.attach_database(source)
     idle(application, window)
-    window.show_page(PageId.SCHEMA)
-    page = window.page(PageId.SCHEMA)
+    data = window.page(PageId.SQL)
+    data.schema_action.trigger()
+    page = data.editor
     assert not page.path_edit.text() and not page.save_button.isEnabled()
-    assert page.table_import_button.isEnabled() and page.current_pane() is None
+    assert page.import_button.isEnabled() and data.result_tabs.current_pane() is None
     monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
-    page.table_import_button.click()
+    page._import_table()
     idle(application, window)
     assert page.name_edit.text() == original.name and page.grid.columns() == original.columns
     assert not page.save_button.isEnabled()
@@ -177,7 +220,7 @@ def test_schema_import_before_picking_destination(application, window, tmp_path,
     saved = service.table_schema(target, "copy_items")
     assert saved.columns == draft and saved.keys == original.keys and saved.indexes == ("amount",)
     assert service.table_schema(source, original.name) == original
-    assert page.table_import_button.isHidden()
+    assert data.editor is None
 
 
 def test_schema_import_distinguishes_native_tables_in_different_schemas(service, tmp_path):
@@ -191,8 +234,8 @@ def test_schema_import_distinguishes_native_tables_in_different_schemas(service,
     tables = {t.schema_name: t for t in service.workspace_tables()}
     assert service.workspace_definition(tables["main"])[1] == UniqueKey(("first_id", "second_id"), KeyMatch.ANY)
     assert service.workspace_definition(tables["extra"]) == (
-        (Column("id", "INTEGER", True), Column("price USD", "DECIMAL(10,2)", True)),
-        UniqueKey(("id",)), ("price USD",),
+        (Column("id", "INTEGER", primary_key=True), Column("price USD", "DECIMAL(10,2)", True)),
+        UniqueKey(), ("price USD",),
     )
     service.detach_database(str(path))
     with pytest.raises(CdwError):
@@ -200,8 +243,9 @@ def test_schema_import_distinguishes_native_tables_in_different_schemas(service,
 
 
 def test_schema_cells_use_centered_mouse_targets(application, window, tmp_path):
-    window.show_page(PageId.SCHEMA)
-    page = window.page(PageId.SCHEMA)
+    data = window.page(PageId.SQL)
+    data.schema_action.trigger()
+    page = data.editor
     page.load_file(str(tmp_path / "center.duckdb"), create=True)
     idle(application, window)
     grid = page.grid
@@ -213,6 +257,7 @@ def test_schema_cells_use_centered_mouse_targets(application, window, tmp_path):
     grid.setCurrentCell(0, 3)
     QTest.keyClick(grid, Qt.Key_Space)
     assert not grid.checked(3) and not grid.checked(2)
+    page.reject()
 
 
 def test_standalone_cell_buttons_center_and_keep_exclusivity(application, window):
@@ -261,7 +306,7 @@ def test_task_editor_restores_policy_and_resets_when_target_changes(application,
     source = PlanSource("src", path=path, schema="main", table="items")
     target = Destination(path, "items", DuplicatePolicy.UPDATE, WriteMode.REPLACE)
     task = service.tasks.save_task(save_task(TaskPlan((source,), destination=target)))
-    dialog = TaskDialog(service.tasks, service.tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(service.tasks, service.tasks.get_task(task.id), theme=window.page(PageId.TASKS).theme)
     dialog.show()
     try:
         wait_for(lambda: not dialog.data_editor.preview_busy)
@@ -305,7 +350,7 @@ def test_replace_requires_confirmation_and_does_not_change_table_settings(applic
     upload(service, target, "SELECT 1 id")
     source = PlanSource("src", path=path, schema="main", table="items")
     task = service.tasks.save_task(save_task(TaskPlan((source,), destination=target)))
-    editor = TaskDialog(service.tasks, task, parent=window.page(PageId.TASKS))
+    editor = TaskEditor(service.tasks, task, theme=window.page(PageId.TASKS).theme)
     dialog = SaveDatabaseDialog(service, parent=window)
     try:
         editor.show()
@@ -320,12 +365,17 @@ def test_replace_requires_confirmation_and_does_not_change_table_settings(applic
             fields.mode_combo.setCurrentIndex(fields.mode_combo.findData(WriteMode.REPLACE))
             monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
             form._save()
-            assert form.result() == 0
             if form is editor:
+                assert editor.saved_task is None
                 assert service.tasks.get_task(task.id).plan.destination == target
+            else:
+                assert not dialog.result()
             monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
             form._save()
-            assert form.result() == 1, form.feedback.text()
+            if form is editor:
+                assert editor.saved_task is not None, editor.feedback.text()
+            else:
+                assert dialog.result(), dialog.feedback.text()
         assert service.tasks.get_task(task.id).plan.destination.mode == WriteMode.REPLACE
         assert rows(path) == [(1,)]
         upload(service, dialog.target, "SELECT 2 id")
@@ -451,3 +501,283 @@ def test_key_changes_reject_existing_duplicates(service, tmp_path):
         Column("bad", "BIGINT); DROP TABLE items; --")
     with pytest.raises(CdwError):
         TableSchema("bad", (Column("name", "VARCHAR"), Column("Name", "VARCHAR")))
+
+
+def auto_definition(match=KeyMatch.ALL):
+    return TableSchema("items", (
+        Column("id", "BIGINT", primary_key=True, default_kind=DefaultKind.AUTO, start=10, increment=5),
+        Column("tag", "VARCHAR"), Column("code", "INTEGER"), Column("val", "INTEGER"),
+        Column("stamp", "TIMESTAMP", default_kind=DefaultKind.CURRENT_TIME),
+        Column("comment", "VARCHAR", default_kind=DefaultKind.FIXED, default_value="O'Brien"),
+    ), UniqueKey(("tag", "code"), match))
+
+
+@pytest.mark.parametrize("match", list(KeyMatch))
+def test_generated_columns_preserve_identity_on_update_and_reopen(service, tmp_path, match):
+    path = service.create_database(tmp_path / "generated.duckdb")
+    saved = service.save_schema(path, auto_definition(match))
+    target = Destination(path, "items", DuplicatePolicy.UPDATE)
+    upload(service, target, "SELECT 1 code, 'first' tag, 10 val, 'keep' AS comment")
+    first = rows(path)[0]
+    assert first[0] == 10 and first[4] is not None and first[5] == "keep"
+    upload(service, target, "SELECT 'first' tag, 1 code, 20 val UNION ALL SELECT 'second', 2, 25")
+    old, new = rows(path)
+    assert old == (*first[:3], 20, *first[4:])
+    assert new[0] == 15 and new[4] is not None and new[5] == "O'Brien"
+    upload(service, replace(target, duplicate_policy=DuplicatePolicy.IGNORE),
+           "SELECT 'first' tag, 1 code, 30 val")
+    assert rows(path) == [old, new]
+    upload(service, target, "SELECT 'second' tag, 2 code, 35 val, NULL::VARCHAR AS comment")
+    assert rows(path)[1] == (*new[:3], 35, new[4], None)
+    stored = service.save_schema(path, replace(saved, indexes=("val",)), saved)
+    assert service.table_schema(path, "items") == stored
+    upload(service, replace(target, mode=WriteMode.REPLACE), "SELECT 'third' tag, 3 code, 1 val")
+    assert rows(path)[0][:4] == (20, "third", 3, 1)
+    with duckdb.connect(path) as db:
+        assert db.execute("DESCRIBE items").fetchone()[3] == "PRI"
+        db.execute("INSERT INTO items(tag,code,val) VALUES ('fourth',4,1)")
+        assert db.execute("SELECT max(id) FROM items").fetchone() == (25,)
+
+
+def test_any_key_chain_keeps_original_generated_values(service, tmp_path):
+    path = service.create_database(tmp_path / "any_defaults.duckdb")
+    service.save_schema(path, auto_definition(KeyMatch.ANY))
+    target = Destination(path, "items", DuplicatePolicy.UPDATE)
+    upload(service, target, "SELECT 'a' tag, 1 code, 1 val")
+    first = rows(path)[0]
+    upload(service, target, "SELECT * FROM (VALUES ('a',2,2), ('b',2,3), ('a',1,4)) t(tag,code,val)")
+    old, new = rows(path)
+    assert old == (10, "b", 2, 3, *first[4:])
+    assert new[:4] == (15, "a", 1, 4)
+    with pytest.raises(CdwError):
+        upload(service, target, "SELECT 'b' tag, 1 code, 5 val")
+    assert rows(path) == [old, new]
+
+
+def test_schema_defaults_task_upload_and_copy(service, tmp_path):
+    path = service.create_database(tmp_path / "task_defaults.duckdb")
+    definition = TableSchema("items", (
+        Column("id", "BIGINT", primary_key=True, default_kind=DefaultKind.AUTO),
+        Column("tag", "VARCHAR", required=True),
+        Column("count", "INTEGER", default_kind=DefaultKind.FIXED, default_value="42"),
+        Column("created", "DATE", default_kind=DefaultKind.CURRENT_TIME),
+        Column("note", "VARCHAR", default_kind=DefaultKind.FIXED, default_value="'); DROP TABLE items; --"),
+    ))
+    stored = service.save_schema(path, definition)
+    with duckdb.connect(path) as db:
+        db.execute("CREATE TABLE incoming AS SELECT 'task' tag")
+    service.attach_database(path)
+    table = next(t for t in service.workspace_tables() if t.display_name == "items")
+    columns, keys, indexes = service.workspace_definition(table)
+    assert columns == definition.columns and not keys.unique_columns
+    copied = service.save_schema(path, TableSchema("copy_items", columns, keys, indexes))
+    assert copied.sequence_id != stored.sequence_id
+    target = Destination(path, "items")
+    source = PlanSource("incoming", path=path, schema="main", table="incoming")
+    task = service.tasks.save_task(save_task(TaskPlan((source,), destination=target)))
+    service.tasks.run_task(task.id)
+    upload(service, target, "SELECT 'upload' tag")
+    upload(service, replace(target, table="copy_items"), "SELECT 'copy' tag")
+    service.detach_database(path)
+    result = rows(path)
+    assert [row[:3] for row in result] == [(1, "task", 42), (2, "upload", 42)]
+    assert all(row[3] is not None and row[4] == "'); DROP TABLE items; --" for row in result)
+    with duckdb.connect(path, read_only=True) as db:
+        assert db.execute("SELECT id FROM copy_items").fetchall() == [(1,)]
+
+
+def test_all_integer_and_temporal_default_types(service, tmp_path):
+    path = service.create_database(tmp_path / "types.duckdb")
+    numbers = [Column(f"id_{i}", dtype, default_kind=DefaultKind.AUTO)
+               for i, dtype in enumerate(sorted(AUTO_TYPES))]
+    stamps = [Column(f"ts_{i}", dtype, default_kind=DefaultKind.CURRENT_TIME)
+              for i, dtype in enumerate(sorted(TIME_TYPES))]
+    schema = TableSchema("items", (Column("id", "INTEGER"), *numbers, *stamps))
+    saved = service.save_schema(path, schema)
+    upload(service, Destination(path, "items"), "SELECT 1 id UNION ALL SELECT 2")
+    assert service.table_schema(path, "items") == saved
+    for i, row in enumerate(rows(path), 1):
+        assert row[:1 + len(numbers)] == (i,) * (1 + len(numbers))
+        assert all(value is not None for value in row[-len(stamps):])
+
+
+def test_generated_defaults_reject_invalid_inputs_and_drift(service, tmp_path):
+    path = service.create_database(tmp_path / "invalid.duckdb")
+    for invalid in (dict(default_kind=DefaultKind.AUTO, increment=0),
+                    dict(default_kind=DefaultKind.CURRENT_TIME), dict(default_kind=DefaultKind.AUTO, start=-1)):
+        with pytest.raises(CdwError):
+            Column("id", "INTEGER", **invalid)
+    with pytest.raises(CdwError):
+        Column("id", "VARCHAR", default_kind=DefaultKind.AUTO)
+    with pytest.raises(CdwError):
+        replace(auto_definition(), keys=UniqueKey(("id",)))
+    with pytest.raises(CdwError):
+        service.save_schema(path, TableSchema("items", (auto_definition().columns[0],
+            Column("n", "INTEGER", default_kind=DefaultKind.FIXED, default_value="bad"))))
+    with duckdb.connect(path) as db:
+        assert not db.execute("SELECT * FROM duckdb_sequences()").fetchall()
+    service.save_schema(path, auto_definition())
+    target = Destination(path, "items", mode=WriteMode.REPLACE)
+    upload(service, target, "SELECT 'a' tag, 1 code, 10 val")
+    before = rows(path)
+    for extra in (", 99 id", ", 'x' unknown_field", ", NULL::INTEGER wrong_name"):
+        with pytest.raises(CdwError):
+            upload(service, target, "SELECT 'b' tag, 2 code, 20 val" + extra)
+    with pytest.raises(CdwError):
+        upload(service, target, "SELECT 'b' tag, 2 code")
+    assert rows(path) == before
+    service.save_schema(path, TableSchema("plain", (auto_definition().columns[-1],)))
+    with duckdb.connect(path) as db:
+        db.execute("ALTER TABLE plain ALTER COLUMN comment SET DEFAULT 'changed'")
+    with pytest.raises(CdwError):
+        service.table_schema(path, "plain")
+
+
+def test_compound_primary_key_and_fixed_match_key(service, tmp_path):
+    path = service.create_database(tmp_path / "compound.duckdb")
+    schema = TableSchema("items", (Column("id", "INTEGER", primary_key=True),
+                                   Column("tag", "VARCHAR", primary_key=True,
+                                          default_kind=DefaultKind.FIXED, default_value="main"),
+                                   Column("val", "INTEGER")), UniqueKey(("id", "tag")))
+    service.save_schema(path, schema)
+    target = Destination(path, "items")
+    upload(service, target, "SELECT 1 id, 10 val UNION ALL SELECT 2, 20")
+    upload(service, replace(target, duplicate_policy=DuplicatePolicy.UPDATE), "SELECT 1 id, 11 val")
+    assert rows(path) == [(1, "main", 11), (2, "main", 20)]
+    with duckdb.connect(path) as db:
+        assert db.execute("SELECT constraint_column_names FROM duckdb_constraints() "
+                          "WHERE constraint_type='PRIMARY KEY'").fetchone()[0] == ["id", "tag"]
+        with pytest.raises(duckdb.ConstraintException):
+            db.execute("INSERT INTO items VALUES (1,'main',12)")
+        with pytest.raises(duckdb.ConstraintException):
+            db.execute("INSERT INTO items VALUES (1,NULL,12)")
+
+
+def test_schema_keeps_headers_and_scrollbars_inside_the_rounded_frame(application, window):
+    page = window.page(PageId.SQL)
+    page.schema_action.trigger()
+    editor = page.editor
+    grid = editor.grid
+    style = window.theme.current
+    radius = style.metric("radius")
+    inset = radius + style.metric("border")
+
+    def check_frame():
+        application.processEvents()
+        bounds = grid.rect().adjusted(inset, radius, -inset, -inset)
+        assert grid.verticalHeader().x() == bounds.left()
+        assert grid.horizontalHeader().y() == bounds.top()
+        for child in (grid.viewport(), grid.horizontalHeader(), grid.verticalHeader(),
+                      grid.verticalScrollBar().parentWidget(), grid.horizontalScrollBar().parentWidget()):
+            if child.isVisible():
+                assert bounds.contains(child.geometry())
+
+    window.resize(1370, 780)
+    idle(application, window)
+    check_frame()
+    grid.load([Column(f"field_{i}", "VARCHAR") for i in range(32)])
+    grid.selectRow(grid.rowCount() - 1)
+    grid.scrollToBottom()
+    check_frame()
+    assert grid.verticalScrollBar().isVisible()
+    window.resize(960, 680)
+    check_frame()
+    assert grid.horizontalScrollBar().isVisible()
+    editor.reject()
+
+
+def test_schema_toolbars_and_cell_backgrounds(application, window):
+    window.resize(1350, 800)
+    data = window.page(PageId.SQL)
+    data.schema_action.trigger()
+    editor = data.editor
+    grid = editor.grid
+    columns = (Column("id", "BIGINT", default_kind=DefaultKind.AUTO),
+               Column("tag", "VARCHAR"), Column("state", "VARCHAR"))
+    grid.load(columns)
+    editor.name_edit.setFocus()
+    QTest.mouseMove(editor.name_edit, editor.name_edit.rect().center())
+    idle(application, window)
+    assert editor.toolbar.x() == editor.tools.x() == grid.x()
+    assert editor.toolbar.width() == editor.tools.width() == grid.width()
+    assert editor.back_button.x() == editor.tools.heading.x()
+    assert editor.save_button.geometry().right() == editor.match_combo.geometry().right()
+
+    def check_rows():
+        grid.clearSelection()
+        application.processEvents()
+        image = grid.viewport().grab().toImage()
+        scale = image.devicePixelRatio()
+        colors = []
+        for row in range(2):
+            y = round((grid.rowViewportPosition(row) + 5) * scale)
+            samples = {image.pixelColor(round((grid.columnViewportPosition(col) + 4) * scale), y).name()
+                       for col in (grid.NAME, grid.TYPE, grid.DEFAULT, grid.REQUIRED, grid.REMOVE)
+                       if not grid.isColumnHidden(col)}
+            assert len(samples) == 1
+            colors.append(samples.pop())
+        assert colors[0] != colors[1]
+
+    check_rows()
+    default = grid.cellWidget(0, grid.DEFAULT)
+    button = default.options
+    assert button.property("cdwCell")
+    assert button.height() == default.kind.height() == default.height()
+    assert button.geometry().right() == default.rect().right()
+    assert default.kind.geometry().right() + 1 == button.x()
+    grid.cellWidget(1, grid.REMOVE).click()
+    check_rows()
+    grid.load(columns, locked=True)
+    check_rows()
+    editor.reject()
+
+
+def test_schema_grid_default_options_and_primary_key(application, window, tmp_path, monkeypatch):
+    data = window.page(PageId.SQL)
+    data.schema_action.trigger()
+    editor = data.editor
+    path = str(tmp_path / "grid.duckdb")
+    editor.load_file(path, create=True)
+    idle(application, window)
+    editor.name_edit.setText("items")
+    grid = editor.grid
+    grid.cellWidget(0, grid.NAME).setText("id")
+    default = grid.cellWidget(0, grid.DEFAULT)
+    auto = default.kind.findData(DefaultKind.AUTO)
+    assert not default.kind.model().item(auto).isEnabled()
+    grid.cellWidget(0, grid.TYPE).setCurrentText("BIGINT")
+    assert default.kind.model().item(auto).isEnabled()
+    default.kind.setCurrentIndex(auto)
+    assert default.options.isVisible() and grid.checked(grid.REQUIRED) == ("id",)
+    assert not grid.item(0, grid.UNIQUE).flags() & Qt.ItemIsUserCheckable
+
+    def configure(dialog):
+        dialog.start.setText("10")
+        dialog.increment.setText("0")
+        dialog._submit()
+        assert dialog.feedback.text() and not dialog.result()
+        dialog.increment.setText("5")
+        dialog._submit()
+        return dialog.result()
+
+    monkeypatch.setattr(SequenceDialog, "exec", configure)
+    default.options.click()
+    grid.item(0, grid.PRIMARY).setCheckState(Qt.Checked)
+    editor.add_button.click()
+    grid.cellWidget(1, grid.NAME).setText("tag")
+    fixed = grid.cellWidget(1, grid.DEFAULT)
+    fixed.kind.setCurrentIndex(fixed.kind.findData(DefaultKind.FIXED))
+    fixed.value.setText("RUN")
+    assert fixed.value.isVisible()
+    editor.save_button.click()
+    idle(application, window)
+    assert data.editor is None
+    data.open_schema(path, "items")
+    idle(application, window)
+    grid = data.editor.grid
+    assert grid.columns() == (Column("id", "BIGINT", primary_key=True, default_kind=DefaultKind.AUTO,
+                                     start=10, increment=5),
+                              Column("tag", "VARCHAR", default_kind=DefaultKind.FIXED, default_value="RUN"))
+    assert not grid.cellWidget(0, grid.DEFAULT).kind.isEnabled()
+    assert not grid.item(0, grid.PRIMARY).flags() & Qt.ItemIsUserCheckable
+    data.editor.back_button.click()

@@ -11,12 +11,13 @@ from typing import Protocol
 from cdw.config import AppConfig
 from cdw.domain.contracts import CdwError, ErrorCode, Progress, QueryResult, RunState
 from cdw.domain.tasks import TaskDefinition, TaskInputContext, TaskInputFormat, TaskRunResult
+from cdw.infrastructure.task_history import TaskHistory
 from cdw.infrastructure.task_repository import TaskRepository
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.task_runner import TableTaskRunner
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.infrastructure.plan_engine import PlanEngine, private_files
-from cdw.infrastructure.plan_references import rename_relation
+from cdw.infrastructure.plan_references import rename_relation, unused_sources
 from cdw.infrastructure.plan_sql import plan_sql, standalone_step_sql
 from cdw.i18n import tr
 
@@ -39,6 +40,7 @@ class TaskRunner(Protocol):
 class TaskService:
     plan_sql = staticmethod(plan_sql)
     rename_relation = staticmethod(rename_relation)
+    unused_sources = staticmethod(unused_sources)
 
     @staticmethod
     def editable_step_sql(step):
@@ -49,6 +51,7 @@ class TaskService:
         self.config = config
         if database is None and (repository is None or metadata is None):
             database = MetadataDatabase(config.metadata_database)
+        self.history = TaskHistory(database)
         self._repository = repository if repository is not None else TaskRepository(database)
         self.metadata = metadata if metadata is not None else MetadataRepository(database)
         self._runner = runner if runner is not None else TableTaskRunner()
@@ -130,14 +133,17 @@ class TaskService:
     def run_task(self, task_id: str, result: QueryResult | None = None,
                  cancel: threading.Event | None = None, *, context: TaskInputContext | None = None,
                  progress=None) -> TaskRunResult:
-        task = self.get_task(task_id)
-        if task.plan:
-            if result is not None:
-                raise CdwError(ErrorCode.INVALID_QUERY)
-            return self.run_plan(task, cancel, progress)
-        return self.run_definition(task, result, cancel, context=context)
+        with self.history.record(task_id) as run:
+            task = self.get_task(task_id)
+            if task.plan:
+                if result is not None:
+                    raise CdwError(ErrorCode.INVALID_QUERY)
+                return self.run_plan(task, cancel, progress, run=run)
+            if result is not None and task.requires_input:
+                run.rows = len(result.rows)
+            return self.run_definition(task, result, cancel, context=context)
 
-    def run_plan(self, task, cancel=None, progress=None, run_id=None):
+    def run_plan(self, task, cancel=None, progress=None, run_id=None, *, run):
         cancel = cancel or threading.Event()
         started = time.monotonic()
         run_id = run_id or str(uuid4())
@@ -146,17 +152,24 @@ class TaskService:
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.already_running"))
             self._active.add(task.id)
         try:
-            inputs = self._plans.capture(task.plan.sources, cancel)
-            def saving():
+            clock = datetime.now()
+            inputs = self._plans.capture(task.plan.sources, cancel, run_id=run_id, started=clock.isoformat())
+
+            def saving(rows):
+                run.rows = rows
                 if progress:
                     progress(Progress(run_id, RunState.SAVING, task.name))
+
+            def write_database(path):
+                run.rows = self._plans.evaluate(task.plan, inputs, cancel, database=path, run_id=run_id, clock=clock)
+
             context = TaskInputContext(run_id, task.name, datetime.now(timezone.utc).isoformat())
             if task.input_format is TaskInputFormat.DUCKDB:
-                return self.run_database(task, lambda path: self._plans.evaluate(
-                    task.plan, inputs, cancel, database=path), cancel, context=context)
-            data = self._plans.evaluate(task.plan, inputs, cancel, saving=saving)
+                return self.run_database(task, write_database, cancel, context=context)
+            data = self._plans.evaluate(task.plan, inputs, cancel, saving=saving, run_id=run_id, clock=clock)
             if task.plan.destination:
                 return TaskRunResult(task.id, task.name, data, "", time.monotonic() - started, 0)
+            run.rows = len(data.rows)
             return self.run_definition(task, data, cancel, context=context)
         finally:
             with self._lock:

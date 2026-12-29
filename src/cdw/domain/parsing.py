@@ -7,6 +7,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar
 
+from cdw.domain.calculations import Calculation
 from cdw.domain.value_mappings import VALUE_TYPES, ValueMapping, normalize_mappings
 from cdw.i18n import tr
 
@@ -77,12 +78,18 @@ class ParseSpec:
     min_match_ratio: float | None = None
     column_types: Mapping[str, str | ListSpec] = field(default_factory=dict)
     value_mappings: tuple[ValueMapping, ...] = ()
+    calculations: tuple[Calculation, ...] = ()
 
     def __post_init__(self):
         if any(type(flag) is not bool for flag in (self.has_header, self.null_on_mismatch, self.default_rules)):
             raise ValueError(tr("collection.parse.invalid_flags"))
         self._normalize_rules()
         self._validate_columns()
+        if not isinstance(self.calculations, (list, tuple)):
+            raise ValueError(tr("calc.invalid"))
+        calculations = tuple(Calculation.read(item) for item in self.calculations)
+        validate_column_names((*self.column_names, *(spec.name for spec in calculations)))
+        object.__setattr__(self, "calculations", calculations)
 
     def _normalize_rules(self):
         if self.default_rules and self.unit_rules_path is not None:
@@ -146,6 +153,7 @@ class ParseSpec:
                 "default_rules": self.default_rules, "min_match_ratio": self.min_match_ratio,
                 "column_types": {name: {"type": "list", **asdict(kind)} if isinstance(kind, ListSpec) else kind
                                  for name, kind in self.column_types.items()},
+                "calculations": [asdict(spec) for spec in self.calculations],
                 "value_mappings": [rule.to_dict() for rule in self.value_mappings]}
 
     @classmethod

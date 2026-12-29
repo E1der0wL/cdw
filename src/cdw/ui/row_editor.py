@@ -46,5 +46,5 @@ class RowEditor(CdwWidget):
 
 
 class RowDeleteButton(CdwIconButton):
-    def __init__(self, *, theme, fill_cell=False):
-        super().__init__(tr("common.delete"), icon=IconName.DELETE, theme=theme, fill_cell=fill_cell)
+    def __init__(self, parent=None, *, theme, fill_cell=False):
+        super().__init__(tr("common.delete"), parent, icon=IconName.DELETE, theme=theme, fill_cell=fill_cell)

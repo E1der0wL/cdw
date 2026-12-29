@@ -13,13 +13,16 @@ from cdw.ui.database_dialogs import TaskSourceDialog
 from cdw.ui.parameters import add_parameter_row
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
+from cdw.ui.panels import PaneIconButton
+from cdw.ui.plan_sidebar import PlanSidebar
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.sql_editor import SqlEditorPanel, change_reference, unique_name
 from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import CdwResultTableView
 from cdw.ui.background import ServerAction
-from cdw.ui.widgets import (CdwActionLineEdit, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit,
-                            CdwListTable, CdwMessageBox, CdwSectionSplitter,
+from cdw.ui.workspace_toolbar import ToolbarActionEdit
+from cdw.ui.widgets import (CdwIconButton, CdwLabel, CdwLineEdit,
+                            CdwMessageBox, CdwSectionSplitter,
                             CdwVBoxLayout, CdwWidget)
 
 
@@ -60,9 +63,25 @@ class _StepEdit:
     original_sql: str
 
 
+class _StepNameEdit(ToolbarActionEdit):
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(max(size.width(), self.fontMetrics().horizontalAdvance("M" * 18)))
+        return size
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        style = self.theme.current
+        text = self.fontMetrics().horizontalAdvance(tr("plan.new_step_name"))
+        inset = 3 * style.metric("gap_small")
+        size.setWidth(text + style.metric("field_button_width") + inset)
+        return size
+
+
 class PlanEditor(CdwWidget):
     busyChanged = Signal(bool)
     INITIAL_SPLIT = (172, 270)
+    SIDEBAR_SPLIT = (360, 720)
 
     def __init__(self, service, plan, theme):
         super().__init__(theme=theme)
@@ -75,30 +94,29 @@ class PlanEditor(CdwWidget):
         self._validated = None
         self._schema_plan = None
         self._displayed_plan = None
+        self._unused = ()
         self._pending = None
         self._refresh_steps = False
         self.cancel = threading.Event()
         self._used = False
         self._build()
         self._refresh()
+        self.theme.changed.connect(self._source_icons)
 
     def _build(self):
-        layout = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=self.theme)
-        content = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        layout.addLayout(content, 1)
-        self.sidebar = CdwWidget(theme=self.theme)
-        left = CdwVBoxLayout(self.sidebar, role=LayoutRole.SECTIONS, theme=self.theme)
-        content.addWidget(self.sidebar, 2)
-        sources, self.source_table = self._group(left, tr("plan.sources"), tr("plan.alias"), tr("dbfile.source"))
+        layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
+        self.sidebar = PlanSidebar(theme=self.theme)
+        sources = self.sidebar.sources.header
+        self.source_table = self.sidebar.sources.table
         self.load_button = self._icon(sources, IconName.REFRESH, tr("plan.load"),
                                       lambda: self.run_preview(refresh=True))
         self._icon(sources, IconName.ADD, tr("common.add"), lambda: self.source())
-        self._icon(sources, IconName.EDIT, tr("common.edit"), lambda: self.source(True))
-        self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
+        self.edit_source_button = self._icon(sources, IconName.EDIT, tr("common.edit"), lambda: self.source(True))
+        self.delete_source_button = self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
+        self.source_table.currentCellChanged.connect(self._source_controls)
         self.source_table.cellDoubleClicked.connect(lambda *_: self.source(True))
-        steps, self.step_table = self._group(
-            left, tr("plan.steps"), tr("plan.apply"), tr("plan.one_step"), tr("common.name")
-        )
+        steps = self.sidebar.steps.header
+        self.step_table = self.sidebar.steps.table
         for column in (0, 1):
             self.step_table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         self.add_step_button = self._icon(steps, IconName.ADD, tr("plan.add_step"), self.add_step)
@@ -116,9 +134,6 @@ class PlanEditor(CdwWidget):
         self.step_table.cellClicked.connect(self._queue_step)
         self.source_table.cellClicked.connect(self._queue_inspection)
 
-        self.body = CdwWidget(theme=self.theme)
-        workspace = CdwVBoxLayout(self.body, role=LayoutRole.FLUSH, theme=self.theme)
-        content.addWidget(self.body, 5)
         self.sql_panel = SqlEditorPanel(theme=self.theme)
         self.sql_panel.requested.connect(self.configure)
         self.toolbar = self.sql_panel.toolbar
@@ -130,8 +145,8 @@ class PlanEditor(CdwWidget):
         self.reload_step_button.clicked.connect(self._reload_step)
         self.reload_step_button.hide()
         self.toolbar.row.addWidget(self.reload_step_button)
-        self.step_name = CdwActionLineEdit(action_text=tr("plan.register"), action_icon=IconName.CHECK,
-                                           theme=self.theme)
+        self.step_name = _StepNameEdit(action_text=tr("plan.register"), action_icon=IconName.CHECK,
+                                       theme=self.theme)
         self.step_name.setPlaceholderText(tr("plan.new_step_name"))
         self.step_name.setAccessibleName(tr("plan.step_name"))
         self.step_name.setObjectName("plan_step_name")
@@ -145,29 +160,25 @@ class PlanEditor(CdwWidget):
         self.sql.textChanged.connect(self._sql_changed)
         self.preview = CdwResultTableView(theme=self.theme)
         self.preview.setModel(ResultTableModel(self.preview, theme=self.theme))
-        self.split = CdwSectionSplitter(Qt.Vertical, theme=self.theme, inset=False)
-        self.split.setObjectName("plan_query_split")
-        self.split.addWidget(self.sql_panel)
-        self.split.addWidget(self.preview)
-        self.sql_panel.bind_splitter(self.split, self.INITIAL_SPLIT)
-        workspace.addWidget(self.split, 1)
+        results = CdwWidget(theme=self.theme)
+        preview_layout = CdwVBoxLayout(results, role=LayoutRole.SECTION, theme=self.theme)
+        preview_layout.addWidget(self.preview, 1)
+        self.split = self.sql_panel.split_with(results, self.INITIAL_SPLIT, "plan_query_split")
+        self.workspace_split = CdwSectionSplitter(Qt.Horizontal, self.sidebar, self.split,
+                                                  self.SIDEBAR_SPLIT, theme=self.theme)
+        layout.addWidget(self.workspace_split, 1)
         self.status = CdwLabel(tr("plan.hint") if self.sources else "", theme=self.theme)
         self.status.setWordWrap(True)
+        self.status.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.status)
 
-    def _group(self, sidebar, title, *labels):
-        layout = CdwVBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        sidebar.addLayout(layout, 1)
-        bar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        bar.addWidget(CdwLabel(title, theme=self.theme))
-        bar.addStretch()
-        layout.addLayout(bar)
-        table = CdwListTable(labels, theme=self.theme)
-        layout.addWidget(table, 1)
-        return bar, table
+    def _source_controls(self, *_):
+        selected = 0 <= self.source_table.currentRow() < len(self.sources)
+        self.edit_source_button.setEnabled(selected)
+        self.delete_source_button.setEnabled(selected)
 
     def _icon(self, layout, icon, label, callback, *, rotation=0):
-        button = CdwIconButton(label, icon=icon, icon_rotation=rotation, theme=self.theme)
+        button = PaneIconButton(label, icon=icon, icon_rotation=rotation, theme=self.theme)
         button.clicked.connect(callback)
         layout.addWidget(button)
         return button
@@ -200,10 +211,14 @@ class PlanEditor(CdwWidget):
         index = self.step_table.currentRow()
         selected = 0 <= index < len(self.steps)
         self.add_step_button.setEnabled(bool(self.sources))
+        if not self.steps and self.step_table.hasFocus():
+            self.source_table.setFocus()
         self.step_table.setEnabled(bool(self.steps))
         movable = selected and self._editing is None
         for button, enabled in zip(self.step_buttons, (selected, movable, movable and index > 0,
                                                        movable and index+1 < len(self.steps))):
+            if not enabled and button.hasFocus():
+                (self.step_table if self.steps else self.source_table).setFocus()
             button.setEnabled(enabled)
 
     def _toggle_step(self, item):
@@ -285,6 +300,7 @@ class PlanEditor(CdwWidget):
 
         def accept():
             self.steps = steps
+            self.sidebar.steps.set_expanded(True)
             if applying:
                 self._finish_edit()
             self._refresh()
@@ -303,6 +319,12 @@ class PlanEditor(CdwWidget):
         names.extend(s["name"] for s in self.steps[:stop] if s.get("enabled", True))
         self.sql.set_catalog({(name,): tuple(self.schemas.get(name, ())) for name in names})
 
+    def _source_icons(self):
+        color = self.theme.current.colors["muted"]
+        for row, source in enumerate(self.sources):
+            icon = IconName.TERMINAL if source.preset_id else IconName.DATABASE
+            self.source_table.item(row, 0).setIcon(self.theme.icons.icon(icon, color))
+
     def _refresh(self):
         self._update_catalog()
         for table, rows in (
@@ -318,11 +340,14 @@ class PlanEditor(CdwWidget):
                         elif table is self.step_table and j == 1:
                             item.setTextAlignment(Qt.AlignCenter)
                         table.setItem(i, j, item)
+            if table is self.source_table:
+                self._source_icons()
             table.fit_columns(fill_column=2 if table is self.step_table else None)
         self.actions.setEnabled(bool(self.schemas))
         self._step_controls()
         self._sql_controls()
         self.load_button.setEnabled(bool(self.sources))
+        self._source_controls()
 
     def _commit(self, sources, steps, *, source_index=None):
         self.inspect_timer.stop()
@@ -434,6 +459,11 @@ class PlanEditor(CdwWidget):
             self._preview_through(index)
             return
         step = self.steps[index]
+        if step["kind"] == "calculate":
+            if self._confirm_switch(tr("plan.discard_for_edit").format(name=step["name"])):
+                self._finish_edit()
+                self.configure("calculate", index)
+            return
         try:
             text = self.service.editable_step_sql(step)
         except (CdwError, ValueError, KeyError) as error:
@@ -563,6 +593,12 @@ class PlanEditor(CdwWidget):
     def validated(self):
         return not self.sources or self._validated == (tuple(self.sources), tuple(self.steps))
 
+    def output_columns(self):
+        """Use the final validated relation, even while inspecting an earlier step."""
+        if not self.validated or not self.sources:
+            return ()
+        return tuple(self.schemas.get(self._base_name(), {}).items())
+
     def plan(self, destination=None):
         if not self.sources:
             return None
@@ -624,8 +660,16 @@ class PlanEditor(CdwWidget):
         if not schema_only and then is None:
             self.status.clear()
             self.preview.model().set_result(None)
-        self.worker = ServerAction(lambda: self.service.preview_plan(plan, refresh, cancel=self.cancel,
-                                                                    source_index=source, schema_only=schema_only))
+        service = self.service
+        validating = self._validating
+        cancel = self.cancel
+
+        def preview_work():
+            value = service.preview_plan(plan, refresh, cancel=cancel, source_index=source, schema_only=schema_only)
+            unused = service.unused_sources(plan) if validating and not cancel.is_set() else ()
+            return value, unused
+
+        self.worker = ServerAction(preview_work)
         self.worker.signals.completed.connect(self._completed, Qt.QueuedConnection)
         self.busyChanged.emit(True)
         QThreadPool.globalInstance().start(self.worker)
@@ -655,8 +699,9 @@ class PlanEditor(CdwWidget):
         if error:
             self.status.setText(getattr(error, "details", "") or str(error))
             return
-        result, schemas, _, warnings = value
+        (result, schemas, _, warnings), unused = value
         if self._validating:
+            self._unused = unused
             self._validated = self._running_plan.sources, self._running_plan.steps
         self._schema_plan = self._running_plan
         self.schemas.update(schemas)
@@ -678,6 +723,14 @@ class PlanEditor(CdwWidget):
         status = title + "   ·   " + label.format(rows=len(result.rows), cols=len(result.columns))
         if self._warnings:
             status += "   ·   " + ", ".join(self._warnings) + "   " + tr("plan.check_join")
+        if self.validated and self.sources:
+            final = tr("plan.final_name").format(name=self._base_name())
+            if title == tr("plan.all_steps"):
+                status = final + status[len(title):]
+            else:
+                status += "   ·   " + final
+            if self._unused:
+                status += "   ·   " + tr("plan.unused").format(names=", ".join(self._unused))
         self.status.setText(status)
 
     def dispose(self):

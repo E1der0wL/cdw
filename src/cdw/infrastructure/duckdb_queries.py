@@ -135,7 +135,8 @@ class SnapshotStore:
                 connection.execute(f"DROP VIEW IF EXISTS {view}")
             cursor = connection.execute(f"SELECT * EXCLUDE ({index}) FROM {table} ORDER BY {index}")
             result = fetch_result(cursor, started, cancel, paged=True)
-            snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "", path)
+            snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "", path,
+                                     main_table=target.name if path and target.schema == "main" else "")
             self._snapshots[snapshot_id] = _SnapshotState(snapshot, table, index_column, target)
             return snapshot
         finally:
@@ -188,7 +189,7 @@ class SnapshotStore:
         self._snapshots[snapshot.id] = _SnapshotState(snapshot, table, index)
         return snapshot.id
 
-    def save_grid(self, snapshot, grid):
+    def save_grid(self, snapshot, grid, *, upload=None):
         started = time.monotonic()
         db = self._session.connection(MEMORY_TARGET, create=False)
         state = self._snapshots.get(snapshot.id)
@@ -200,7 +201,7 @@ class SnapshotStore:
         else:
             if not state or not state.target:
                 raise CdwError(ErrorCode.INVALID_QUERY, tr("data.read_only"))
-            if not grid.structural and grid.base is state.snapshot.result:
+            if upload is None and not grid.structural and grid.base is state.snapshot.result:
                 count = sum(len(page) for f in grid.fields for page in f.pages.values())
                 if count == 1:
                     edits = [(r, c, None if v is None else str(v)) for c, f in enumerate(grid.fields) for r, v in f.edits()]
@@ -215,7 +216,11 @@ class SnapshotStore:
                     if state:
                         db.execute(f"DROP TABLE {state.table}")
                 else:
-                    apply_rows(db, state, grid)
+                    sequences = {}
+                    if upload:
+                        from cdw.infrastructure.table_schema import check_changes
+                        sequences = check_changes(db, state, grid, upload)
+                    apply_rows(db, state, grid, sequences)
                 cursor = db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {table} ORDER BY {ordinal}")
                 result = fetch_result(cursor, started, None, paged=True)
         except duckdb.Error as exc:

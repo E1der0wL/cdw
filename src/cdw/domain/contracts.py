@@ -364,6 +364,7 @@ class CollectionPreview:
     parse_error: str = ""
     units: tuple[ColumnUnit, ...] = ()
     categories: tuple[tuple[str, str], ...] = ()
+    return_code: int = 0
 
 
 @dataclass(frozen=True)

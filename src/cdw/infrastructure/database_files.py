@@ -15,7 +15,7 @@ from cdw.infrastructure.duckdb_session import (
     INTERNAL_SCHEMA, MAIN_SCHEMA, MEMORY_TARGET, RESULT_SCHEMA, qualified, quote_identifier, quote_literal, transaction,
 )
 from cdw.infrastructure.unique_keys import write_archive_rows
-from cdw.infrastructure.table_schema import collect_rows, define_table, read_schema, registered_tables
+from cdw.infrastructure.table_schema import collect_rows, define_table, read_schema, registered_tables, row_count
 
 
 class DatabaseFiles:
@@ -90,10 +90,14 @@ class DatabaseFiles:
             with transaction(db):
                 return define_table(db, catalog, schema, previous)
 
-    def collect(self, target, sql, parameters, protected, revision=None):
+    def table_count(self, path, name):
+        with self._open(path) as (db, catalog, _):
+            return row_count(db, catalog, name)
+
+    def collect(self, target, sql, parameters, protected, revision=None, *, upload=None):
         with self._open(target.path, writing=True, existing=True, protected=protected) as (db, catalog, destination):
             with transaction(db):
-                collect_rows(db, catalog, target, sql, parameters, revision)
+                collect_rows(db, catalog, target, sql, parameters, revision, upload=upload)
             if self.session.linked_catalog(destination):
                 self.session.record_change(catalog, MAIN_SCHEMA, target.table)
             return str(destination)

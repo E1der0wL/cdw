@@ -13,16 +13,19 @@ from cdw.ui.controller import Operation
 from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.sql_editor import SqlEditorPanel, unique_name
 from cdw.ui.parameters import ParameterDialog
-from cdw.ui.preset_dialog import PresetDialog
+from cdw.ui.panels import Panel, PaneIconButton
+from cdw.ui.preset_editor import PresetEditor
+from cdw.ui.schema_editor import SchemaEditor, SchemaSources
+from cdw.ui.workspace_editor import EditablePage
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
-from cdw.ui.widgets import (CdwButton, CdwFileDialog, CdwHBoxLayout, CdwIconButton, CdwMessageBox,
-                            CdwSection, CdwSectionSplitter, CdwVBoxLayout)
+from cdw.ui.widgets import (CdwButton, CdwFileDialog, CdwHBoxLayout, CdwHeaderMenu, CdwIconButton,
+                            CdwMessageBox, CdwSectionSplitter)
 
-from cdw.ui.pages.base import BasePage, PageId, PageSpec
+from cdw.ui.pages.base import PageId, PageSpec
 
 
-class SqlPage(BasePage):
+class SqlPage(EditablePage):
 
     SCHEMA_SPLIT_SIZES = (360, 720)
     QUERY_SPLIT_SIZES = (220, 380)
@@ -56,6 +59,7 @@ class SqlPage(BasePage):
         self._select_preset = None
         self._collecting = None
         self._attached_path = None
+        self._saved_table = None
         super().__init__(parent, theme=theme)
         self.build_content()
         self.controller.completed.connect(self._completed)
@@ -71,14 +75,19 @@ class SqlPage(BasePage):
         return items[0].data(0, self.schema_tree.PRESET_ROLE) if items else None
 
     def build_content(self):
-        split = CdwSectionSplitter(Qt.Horizontal)
-        catalog = CdwSection(SqlPage.TEXT["tables"])
-        self.attach_button = CdwIconButton(tr("dbfile.attach"), icon=IconName.DATABASE)
-        self.attach_button.clicked.connect(self.attach_database)
-        self.new_button = CdwIconButton(SqlPage.TEXT["new"], icon=IconName.ADD)
+        self.catalog = catalog = Panel(SqlPage.TEXT["tables"], side=True, theme=self.theme)
+        catalog.sideInsetChanged.connect(self._catalog_inset)
+        self.db_menu_button = PaneIconButton(theme=self.theme, label=tr("dbfile.manage"), icon=IconName.DATABASE)
+        self.db_menu = CdwHeaderMenu(self.db_menu_button, theme=self.theme)
+        self.db_menu_button.clicked.connect(self.db_menu.open_below)
+        self.attach_action = self.db_menu.add_command(tr("dbfile.attach"), IconName.DATABASE, self.attach_database)
+        self.detach_action = self.db_menu.add_command(tr("dbfile.detach"), IconName.CLOSE, self.detach_database)
+        self.schema_action = self.db_menu.add_command(tr("schema.new"), IconName.DATABASE_ADD,
+                                                      lambda: self.open_schema())
+        self.new_button = PaneIconButton(theme=self.theme, label=SqlPage.TEXT["new"], icon=IconName.ADD)
         self.new_button.setObjectName("new_preset")
         self.new_button.clicked.connect(self.create_preset)
-        self.edit_button = CdwIconButton(SqlPage.TEXT["edit"], icon=IconName.EDIT)
+        self.edit_button = PaneIconButton(theme=self.theme, label=SqlPage.TEXT["edit"], icon=IconName.EDIT)
         self.edit_button.clicked.connect(self.edit_preset)
         self.collect_button = CdwButton(SqlPage.TEXT["collect"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY)
         self.collect_button.setObjectName("collect")
@@ -88,33 +97,28 @@ class SqlPage(BasePage):
                                                     icon=IconName.CHEVRON_DOWN)
         self.collect_options_button.setProperty("cdwSplit", "options")
         self.collect_options_button.clicked.connect(lambda: self.collect(configure=True))
-        for button in (self.new_button, self.edit_button, self.attach_button):
-            catalog.header.addWidget(button)
-        self.detach_button = CdwIconButton(tr("dbfile.detach"), icon=IconName.CLOSE)
-        self.detach_button.clicked.connect(self.detach_database)
-        self.refresh_tables_button = CdwIconButton(tr("ui.pages.sql.text.refresh_catalog"), icon=IconName.REFRESH)
+        self.refresh_tables_button = PaneIconButton(theme=self.theme, label=tr("ui.pages.sql.text.refresh_catalog"), icon=IconName.REFRESH)
         self.refresh_tables_button.clicked.connect(self.refresh_tables)
-        self.drop_button = CdwIconButton(tr("data.drop"), icon=IconName.DELETE)
+        self.drop_button = PaneIconButton(theme=self.theme, label=tr("data.drop"), icon=IconName.DELETE)
         self.drop_button.clicked.connect(self.drop_table)
-        catalog.header.addWidget(self.refresh_tables_button)
-        catalog.header.addWidget(self.detach_button)
-        catalog.header.addWidget(self.drop_button)
+        for button in (self.new_button, self.edit_button, self.refresh_tables_button,
+                       self.drop_button, self.db_menu_button):
+            catalog.header.addWidget(button)
         self.schema_tree = CatalogTree(theme=self.theme)
         self.schema_tree.refresh_requested.connect(self.refresh_tables)
         self.schema_tree.detach_requested.connect(self.detach_database)
         self.schema_tree.itemDoubleClicked.connect(self._open_table)
         self.schema_tree.open_requested.connect(self._open_table)
         self.schema_tree.sql_requested.connect(self._open_sql)
+        self.schema_tree.new_table_requested.connect(self.open_schema)
+        self.schema_tree.schema_requested.connect(self._table_schema)
         self.schema_tree.itemSelectionChanged.connect(self._set_busy)
         catalog.content.addWidget(self.schema_tree, 1)
         collect_row = CdwHBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
         collect_row.addWidget(self.collect_button, 1)
         collect_row.addWidget(self.collect_options_button)
         catalog.content.addLayout(collect_row)
-        split.addWidget(catalog)
-        self.query_split = query_split = CdwSectionSplitter(Qt.Vertical)
-        query_split.setObjectName("query_split")
-        self.sql_panel = SqlEditorPanel(theme=self.theme, inset=True)
+        self.sql_panel = SqlEditorPanel(theme=self.theme)
         self.fold_button = self.sql_panel.fold_button
         self.sql_panel.requested.connect(self._configure_helper)
         self.sql_editor = self.sql_panel.editor
@@ -126,24 +130,23 @@ class SqlPage(BasePage):
         self.query_button.setObjectName("query")
         self.query_button.clicked.connect(self.run_query)
         self.sql_panel.toolbar.row.addWidget(self.query_button)
-        query_split.addWidget(self.sql_panel)
         self.results = QueryResultsSection(self.controller, self.task_service,
                                            self.service.config.data_directory, theme=self.theme)
         self.results.log.connect(self.log)
         self.results.error.connect(self.error_requested)
         self.results.tasks_requested.connect(lambda: self.navigate_requested.emit(PageId.TASKS))
         self.result_tabs = self.results.result_tabs
+        self.schema_sources = SchemaSources(self.result_tabs.current_pane, lambda: self.schema_tree.tables)
+        self.results.schema_requested.connect(lambda: self.open_schema(sheet=True))
         self.share_button = self.results.share_button
         self.task_button = self.results.task_button
         self.undo_button = self.results.undo_button
         self.redo_button = self.results.redo_button
         self.database_button = self.results.database_button
-        query_split.addWidget(self.results)
-        self.sql_panel.bind_splitter(query_split, self.QUERY_SPLIT_SIZES)
-        split.addWidget(query_split)
-        split.setStretchFactor(1, 1)
-        split.setSizes(SqlPage.SCHEMA_SPLIT_SIZES)
-        self.content.addWidget(split, 1)
+        self.query_split = self.sql_panel.split_with(self.results, self.QUERY_SPLIT_SIZES, "query_split")
+        self.workspace_split = CdwSectionSplitter(Qt.Horizontal, catalog, self.query_split,
+                                                  self.SCHEMA_SPLIT_SIZES, theme=self.theme)
+        self.overview_layout.addWidget(self.workspace_split, 1)
 
     def refresh_presets(self, selected_id: str | None = None) -> None:
         self.schema_tree.presets = self.service.preset_choices()
@@ -165,6 +168,10 @@ class SqlPage(BasePage):
             item = next((tree.linked_items[t.name] for t in tree.tables
                          if t.storage_key == self._attached_path), None)
             self._attached_path = None
+        if self._saved_table:
+            item = next((tree.linked_items[t.name] for t in tree.tables
+                         if (t.storage_key, t.schema_name, t.display_name) == self._saved_table), item)
+            self._saved_table = None
         if not item and not tree.selectedItems():
             item = next(iter(tree.preset_items.values()), None)
         if item:
@@ -174,7 +181,7 @@ class SqlPage(BasePage):
         self._set_busy()
 
     def create_preset(self) -> None:
-        self._open_preset_dialog()
+        self._open_preset_editor()
 
     def edit_preset(self) -> None:
         preset_id = self.selected_preset_id
@@ -185,16 +192,52 @@ class SqlPage(BasePage):
         except CdwError as error:
             self.error_requested.emit(error)
             return
-        self._open_preset_dialog(preset)
+        self._open_preset_editor(preset)
 
-    def _open_preset_dialog(self, preset=None) -> None:
-        if self.controller.busy:
+    def _catalog_inset(self, inset):
+        (left, top, right, bottom), _ = self.theme.current.layout(LayoutRole.PAGE)
+        self.content.setContentsMargins(left - (0 if self.editor else inset), top, right, bottom)
+
+    def _open_preset_editor(self, preset=None) -> None:
+        if not self.controller.busy and self.editor is None:
+            self.open_editor(PresetEditor(self.service, preset, theme=self.theme))
+            self._catalog_inset(0)
+
+    def _table_schema(self, table):
+        if self.schema_tree.can_edit_schema(table):
+            self.open_schema(table.storage_key, table.display_name)
+        else:
+            self.open_schema(source=table)
+
+    def open_schema(self, path=None, name=None, *, source=None, sheet=False):
+        if self.controller.busy or self.editor is not None:
             return
-        dialog = PresetDialog(self.service, preset, self)
-        if dialog.exec() and dialog.saved_preset:
-            self.log(SqlPage.TEXT["saved"].format(name=dialog.saved_preset.name))
-            self.refresh_presets(dialog.saved_preset.id)
-        dialog.deleteLater()
+        editor = SchemaEditor(self.controller, self.schema_sources, theme=self.theme)
+        editor.error_requested.connect(self.error_requested)
+        self.open_editor(editor)
+        self._catalog_inset(0)
+        if name:
+            editor.load_file(path, name)
+        elif source:
+            editor.import_table(source)
+        else:
+            editor.start_new(path, sheet=sheet)
+
+    def editor_closed(self, editor, saved):
+        self._catalog_inset(self.catalog.side_inset)
+        self.schema_tree.setFocus()
+        if saved and isinstance(editor, SchemaEditor):
+            path, name = editor.path_edit.text(), editor.original.name
+            self.log(tr("schema.saved").format(name=name))
+            self._saved_table = (path, "main", name)
+            if path in self.schema_tree.linked_files:
+                self.controller.context()
+            else:
+                self.controller.attach_database(path)
+        elif saved:
+            preset = editor.saved_preset
+            self.log(SqlPage.TEXT["saved"].format(name=preset.name))
+            self.refresh_presets(preset.id)
 
     def collect(self, *, configure=False) -> None:
         identifier = self.selected_preset_id
@@ -314,7 +357,7 @@ class SqlPage(BasePage):
     def _drop_state(self):
         selected = self.schema_tree.selectedItems()
         path = self.schema_tree.selected_file()
-        self.detach_button.setEnabled(bool(path and not self.controller.busy))
+        self.detach_action.setEnabled(bool(path and not self.controller.busy))
         writable = not self.schema_tree.linked_files.get(path, False)
         self.drop_button.setEnabled(bool(selected and selected[0].data(0, Qt.UserRole)
                                          and writable and not self.controller.busy))
@@ -348,8 +391,15 @@ class SqlPage(BasePage):
 
     def _set_busy(self, *_args) -> None:
         busy = self.controller.busy
+        # Disabling a focused catalog control would advance Qt's tab chain into SQL.
+        focus = self.window().focusWidget()
         selected = bool(self.selected_preset_id)
-        self.new_button.setEnabled(not busy)
+        if focus is not None and self.catalog.isAncestorOf(focus):
+            if busy:
+                self.catalog.setFocus()
+            elif not selected and focus in (self.edit_button, self.collect_button, self.collect_options_button):
+                self.schema_tree.setFocus()
+        self.catalog.actions.setEnabled(not busy)
         self.edit_button.setEnabled(selected and not busy)
         linked = bool(self.schema_tree.selected_file())
         icon = IconName.CHECK if linked else IconName.PLAY
@@ -366,9 +416,9 @@ class SqlPage(BasePage):
         self.sql_editor.setReadOnly(busy)
         self._update_helpers()
         self.schema_tree.setEnabled(not busy)
-        self.attach_button.setEnabled(not busy)
-        self.refresh_tables_button.setEnabled(not busy)
         self._drop_state()
+        if not busy and self.window().focusWidget() is self.catalog:
+            self.schema_tree.setFocus()
 
     def _open_table(self, item, column=0):
         table = item.data(0, Qt.UserRole)
@@ -417,8 +467,7 @@ class SqlPage(BasePage):
                 self._open_table(item)
             if result.stderr:
                 self.log_details_requested.emit(result.stderr)
-        elif operation in (Operation.CHANGE, Operation.TASK,
-                           Operation.SCHEMA_SAVE, Operation.SAVE_DATABASE):
+        elif operation in (Operation.CHANGE, Operation.TASK, Operation.SAVE_DATABASE):
             if operation == Operation.CHANGE:
                 self.log(tr("data.dropped") if value is None else tr("data.changed").format(count=value))
             self.controller.context()

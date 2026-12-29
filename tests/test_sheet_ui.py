@@ -15,6 +15,104 @@ def select(pane, top, left, bottom, right):
                                       QItemSelectionModel.ClearAndSelect)
 
 
+def test_toolbar_find_replace_tracks_visible_order_selection_and_history(application, window):
+    page = window.page(PageId.SQL)
+    bar = page.results.find_bar
+    assert not page.results.toolbar.find_button.isEnabled()
+    pane = query(application, window, "SELECT i, 'Host host' AS label FROM range(4) t(i)")
+    model = pane.source_model
+    pane.proxy.apply_filter(0, ColumnFilter(FilterOperator.GREATER, "0"))
+    pane.proxy.sort(0, Qt.DescendingOrder)
+    pane.view.setFocus()
+    select(pane, 0, 1, 1, 1)
+    QTest.keyClick(pane.view, Qt.Key_F, Qt.ControlModifier)
+    assert bar.isVisible() and bar.query.hasFocus() and bar.replacement.isHidden()
+    bar.query.setText("host")
+    assert bar.count.text() == "1/6"
+    bar.query.case.click()
+    assert bar.count.text() == "1/3"
+    bar.selection.click()
+    assert bar.count.text() == "1/2"
+    QTest.keyClick(bar.query, Qt.Key_F3, Qt.ShiftModifier)
+    assert bar.count.text() == "2/2" and pane.view.currentIndex().row() == 1
+    assert len(pane.view.selectedIndexes()) == 2
+    QTest.keyClick(bar.query, Qt.Key_H, Qt.ControlModifier)
+    assert bar.replacement.isVisible()
+    bar.replacement.setText("node")
+    bar.replace_one.click()
+    assert model.grid[3][1] == "Host node"
+    assert bar.count.text() == "1/1"
+    page.undo_button.click()
+    bar.query.case.click()
+    bar.replace_all.click()
+    assert [model.grid[i][1] for i in range(4)] == ["Host host"] * 2 + ["node node"] * 2
+    assert not bar.replace_one.isEnabled() and not bar.hits
+    page.undo_button.click()
+    assert not pane.dirty and bar.count.text() == "1/4"
+    page.redo_button.click()
+    assert model.grid[2][1] == "node node"
+    bar.selection.click()
+    assert bar.count.text() == "1/2"
+    pane.proxy.clear_filters_and_sort()
+    assert bar.count.text() == "1/4"
+    bar.dismiss.click()
+    assert not pane.view.itemDelegate().matches and bar.isHidden()
+
+
+def test_toolbar_regex_replacement_and_tab_switch(application, window):
+    page = window.page(PageId.SQL)
+    first = query(application, window, "SELECT '😀job1/job2' AS label, 1 AS n")
+    second = query(application, window, "SELECT 'job7' AS label, NULL::VARCHAR AS note")
+    bar = page.results.find_bar
+    page.results.toolbar.find_button.click()
+    bar.toggle.click()
+    bar.query.regex.click()
+    bar.query.setText("[")
+    assert not bar.replace_all.isEnabled()
+    bar.query.setText(r"job(\d)")
+    assert bar.count.text() == "1/1"
+    page.result_tabs.setCurrentWidget(first)
+    assert bar.count.text() == "1/2" and not second.view.itemDelegate().matches
+    bar.replacement.setText("task$1")
+    bar.replace_one.click()
+    assert first.source_model.grid[0][0] == "😀task1/job2"
+    bar.replace_all.click()
+    assert first.source_model.grid[0][0] == "😀task1/task2"
+    assert second.source_model.grid[0][0] == "job7"
+    bar.query.setText("1")
+    bar.replacement.setText("bad")
+    original = first.source_model.grid
+    bar.replace_all.click()
+    assert first.source_model.grid is original
+    bar.query.setFocus()
+    QTest.keyClick(bar.query, Qt.Key_Escape)
+    assert bar.isHidden() and not page.results.toolbar.find_button.isChecked()
+
+
+def test_large_sheet_search_and_atomic_bulk_replace(application, window):
+    from test_task_plans import wait_for
+
+    page = window.page(PageId.SQL)
+    pane = query(application, window, "SELECT 'host-' || i AS label FROM range(12000) t(i)")
+    bar = page.results.find_bar
+    bar.open_find(True)
+    bar.query.setText("missing")
+    bar.query.setText("host")
+    assert not bar.replace_all.isEnabled()
+    wait_for(lambda: bar.count.text() == "1/12000")
+    bar.replacement.setText("node")
+    bar.replace_all.click()
+    idle(application, window)
+    assert pane.source_model.grid[11999] == ("node-11999",)
+    wait_for(lambda: not bar.hits and bar.count.text() != "…")
+    page.undo_button.click()
+    wait_for(lambda: bar.count.text() == "1/12000")
+    assert not pane.dirty and pane.source_model.grid[0] == ("host-0",)
+    bar.query.setText("abc")
+    bar.close_find()
+    assert not bar.timer.isActive() and not bar.hits
+
+
 def test_new_sheet_paste_history_and_share(application, window, monkeypatch):
     page = window.page(PageId.SQL)
     page.results.toolbar.new_button.click()
@@ -143,9 +241,10 @@ def test_sheet_schema_and_direct_upload(application, window, tmp_path):
     pane = page.result_tabs.new_sheet()
     application.clipboard().setText("name\tcity\nBob\tParis\nAlice\tSeoul")
     pane.sheet_actions.paste(headers=True)
-    schema = window.page(PageId.SCHEMA)
-    schema._import_columns()
-    columns = schema.grid.columns()
+    page.results.schema_requested.emit()
+    columns = page.editor.grid.columns()
+    page.editor.reject()
+    assert page.result_tabs.current_pane() is pane
     assert [c.name for c in columns] == ["name", "city"]
     path = tmp_path / "target.duckdb"
     window.service.create_database(path)

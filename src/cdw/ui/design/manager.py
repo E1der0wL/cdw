@@ -9,7 +9,7 @@ from qtpy.QtCore import QObject, Signal, QThread, Qt
 from qtpy.QtGui import QFont, QFontDatabase, QPalette
 from qtpy.QtWidgets import QApplication, QToolTip
 
-from cdw.domain.appearance import AppearanceSettings
+from cdw.domain.appearance import AppearanceSettings, ThemeMode
 from cdw.domain.contracts import CdwError
 from cdw.ui.design.icons import IconProvider
 from cdw.ui.design.popups import install_popup_style
@@ -50,7 +50,8 @@ class ThemeManager(QObject):
         super().__init__(app)
         self._save = save
         self.icons = IconProvider()
-        self.current = resolve_style(preferences or AppearanceSettings())
+        self._system_mode = self._mode_for_scheme(app.styleHints().colorScheme())
+        self.current = resolve_style(preferences or AppearanceSettings(), system_mode=self._system_mode)
         self.load_warning = ""
         self._fallback_font = app.font().family()
         self._available_fonts = frozenset(QFontDatabase.families())
@@ -81,8 +82,28 @@ class ThemeManager(QObject):
         manager.activate()
         return manager
 
+    @staticmethod
+    def _mode_for_scheme(scheme):
+        return ThemeMode.DARK if scheme == Qt.ColorScheme.Dark else ThemeMode.LIGHT
+
+    def _scheme_changed(self, scheme):
+        self._system_mode = self._mode_for_scheme(scheme)
+        if self.preferences.mode is ThemeMode.SYSTEM and self.current.mode is not self._system_mode:
+            self.current = resolve_style(self.preferences, system_mode=self._system_mode)
+            self._apply()
+
     def activate(self):
-        setattr(QApplication.instance(), ThemeManager.APP_THEME_ATTRIBUTE, self)
+        app = QApplication.instance()
+        previous = getattr(app, self.APP_THEME_ATTRIBUTE, None)
+        if previous is not self:
+            if previous is not None:
+                app.styleHints().colorSchemeChanged.disconnect(previous._scheme_changed)
+            app.styleHints().colorSchemeChanged.connect(self._scheme_changed)
+            setattr(app, self.APP_THEME_ATTRIBUTE, self)
+        # Qt wraps the base style once a stylesheet is set. Replacing it on every
+        # color change forces every open table to measure its headers again.
+        if previous is None and app.style().objectName().lower() != self.QT_STYLE.lower():
+            app.setStyle(self.QT_STYLE)
         install_popup_style(QApplication.instance())
         for effect in ThemeManager.DISABLED_UI_EFFECTS:
             QApplication.setEffectEnabled(effect, False)
@@ -91,13 +112,12 @@ class ThemeManager(QObject):
     def set_preferences(self, preferences: AppearanceSettings):
         if QThread.currentThread() != self.thread():
             raise RuntimeError(ThemeManager.THREAD_ERROR)
-        resolved = resolve_style(preferences)
+        resolved = resolve_style(preferences, system_mode=self._system_mode)
         # A rejected save must not change either the running UI or its source.
         if self._save is not None:
             self._save(preferences)
         self.current = resolved
         self.load_warning = ""
-        self.icons.clear()
         self._apply()
 
     def font(self, role: TextRole = TextRole.BODY, style: ResolvedStyle | None = None) -> QFont:
@@ -121,10 +141,14 @@ class ThemeManager(QObject):
             palette.setColor(role, QColor(self.current.colors[token]))
         for role, token in ThemeManager.DISABLED_ROLES.items():
             palette.setColor(QPalette.Disabled, role, QColor(self.current.colors[token]))
-        app.setStyle(ThemeManager.QT_STYLE) if app.style().objectName().lower() != ThemeManager.QT_STYLE.lower() else None
-        app.setPalette(palette)
-        app.setFont(self.font())
+        if app.palette() != palette:
+            app.setPalette(palette)
+        font = self.font()
+        if app.font() != font:
+            app.setFont(font)
         QToolTip.setPalette(palette)
-        QToolTip.setFont(self.font())
-        app.setStyleSheet(build_stylesheet(self.current))
+        QToolTip.setFont(font)
+        stylesheet = build_stylesheet(self.current)
+        if app.styleSheet() != stylesheet:
+            app.setStyleSheet(stylesheet)
         self.changed.emit(self.current)

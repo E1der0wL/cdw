@@ -6,7 +6,7 @@ from functools import lru_cache
 from importlib.resources import files
 from math import ceil
 
-from qtpy.QtCore import QByteArray, QRectF, Qt
+from qtpy.QtCore import QByteArray, QRectF, QSize, Qt
 from qtpy.QtGui import QColor, QIcon, QIconEngine, QPainter, QPixmap
 from qtpy.QtSvg import QSvgRenderer
 
@@ -17,6 +17,7 @@ ASSET_CACHE_SIZE = 128
 class IconName(StrEnum):
     HOME = "home"
     DATABASE = "circle-stack"
+    DATABASE_ADD = "database-add"
     MEMORY = "cpu-chip"
     SCHEDULE = "calendar-days"
     TASKS = "queue-list"
@@ -24,9 +25,13 @@ class IconName(StrEnum):
     PROFILE = "user-circle"
     TERMINAL = "command-line"
     TABLE = "table-cells"
+    HASH = "hash"
     PLAY = "play"
+    PAUSE = "pause"
+    RESUME = "resume"
     STOP = "stop"
     OMIT = "omit"
+    REQUIRED = "required"
     ADD = "plus"
     EDIT = "pencil-square"
     DELETE = "trash"
@@ -55,6 +60,14 @@ class IconName(StrEnum):
     SUCCESS = "check-circle"
     WARNING = "exclamation-triangle"
     INFO = "information-circle"
+    SEARCH = "search"
+    MATCH_CASE = "match-case"
+    MATCH_WORD = "match-word"
+    MATCH_REGEX = "match-regex"
+    FIND_SELECTION = "find-selection"
+    FIND_NEXT = "find-next"
+    REPLACE = "replace"
+    REPLACE_ALL = "replace-all"
     CHEVRON_DOWN = "chevron-down"
 
 
@@ -65,6 +78,23 @@ class IconVariant(StrEnum):
 
 # Original CDW paths use the same 24-unit grid as the bundled icons.
 WORKSPACE_PATHS = {
+    IconName.HASH: "M10 3 6 21M18 3l-4 18M4 9h17M3 15h17",
+    IconName.DATABASE_ADD: ("M2 6a8 3.5 0 1 0 16 0 8 3.5 0 1 0-16 0M2 6v11c0 2 3 3.5 8 3.5"
+                            "M2 11.5c0 2 3 3.5 9 3.5M18 6v4M17 13v9m-4.5-4.5h9"),
+    IconName.SEARCH: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
+    IconName.MATCH_CASE: ("M2 18 7 5l5 13M4 13h6M15 10q6-3 6 2v6m0-5q-7-1-7 3 0 4 7 1"),
+    IconName.MATCH_WORD: ("M10 8v8m0-4a3 4 0 1 0-6 0 3 4 0 1 0 6 0M14 4v12m0-4a3 4 0 1 0 6 0 3 4 0 1 0-6 0"
+                         "M2 18v3h20v-3"),
+    IconName.MATCH_REGEX: "M16 3v12M11 6l10 6M11 12l10-6M7 18a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+    IconName.FIND_SELECTION: "M4 6h16M4 12h10M4 18h16",
+    IconName.FIND_NEXT: "M12 3v18m-7-7 7 7 7-7",
+    IconName.REPLACE: ("M10 6H4v12h6m-3-3 3 3-3 3M20 3v6m0-3a3 3 0 1 0-6 0 3 3 0 1 0 6 0"
+                       "M14 12v9m0-3a3 3 0 1 0 6 0 3 3 0 1 0-6 0"),
+    IconName.REPLACE_ALL: ("M8 6H3v11h5m-3-3 3 3-3 3M11 3h8v5h-8zM15 11h7V6"
+                           "M11 14h8v5h-8zM15 22h7v-5"),
+    IconName.PAUSE: "M6 4h3v16H6zM15 4h3v16h-3z",
+    IconName.RESUME: "M5 4v16M10 4l11 8-11 8z",
+    IconName.REQUIRED: "M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9",
     IconName.OMIT: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M5.65 5.65l12.7 12.7",
     IconName.MERGE: "M3 4h3c4 0 4 8 8 8h7M3 20h3c4 0 4-8 8-8M17 8l4 4-4 4",
     IconName.JOIN: ("M15.5 12a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0"
@@ -142,6 +172,12 @@ class IconProvider:
 
     def __init__(self):
         self._cache: dict[tuple, QIcon] = {}
+
+    @staticmethod
+    def button_size(name, style, metric="icon"):
+        # Keep the close glyph's stroke and footprint identical to the window X.
+        extent = style.metric("nav_icon" if name == IconName.CLOSE else metric)
+        return QSize(extent, extent)
 
     def icon(self, name: IconName, color: str, variant: IconVariant = IconVariant.OUTLINE, *, rotation: int = 0) -> QIcon:
         name, variant = IconName(name), IconVariant(variant)

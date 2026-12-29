@@ -12,6 +12,8 @@ class PreviewReader:
         self._limit = limit
 
     def reinterpret(self, preset: Preset, previous: CollectionPreview) -> CollectionPreview:
+        if previous.return_code:
+            return previous
         started = time.monotonic()
         rules = self._parser.load_rules(preset)
         return self.render(preset, previous.stdout, previous.stdout, previous.stderr, rules, started)

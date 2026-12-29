@@ -455,9 +455,10 @@ def test_confirm_sql_and_drop_table(application, window, monkeypatch):
     assert query(application, window, "SELECT DISTINCT status FROM source.host_inventory").current_result().rows == (("new",),)
     root = page.schema_tree.topLevelItem(0)
     page.schema_tree.setCurrentItem(root)
-    assert not page.drop_button.isEnabled() and not page.detach_button.isEnabled()
+    assert not page.drop_button.isEnabled() and not page.detach_action.isEnabled()
     page.schema_tree.setCurrentItem(root.child(0))
     assert page.drop_button.isEnabled()
+    assert page.drop_button.isVisible()
     QTest.mouseClick(page.drop_button, Qt.LeftButton)
     idle(application, window)
     assert len(confirmations) == 2 and "host_inventory" in confirmations[-1]
@@ -549,7 +550,7 @@ def test_workspace_shortcuts_for_edits_do_not_capture_sql_undo(application, wind
     pane.proxy.setData(pane.proxy.index(0, 1), None)
     page.undo_button.click()
     assert page.redo_button.isEnabled()
-    page.detach_button.click()
+    page.detach_action.trigger()
     idle(application, window)
     assert page.redo_button.isEnabled() and pane.source_model.editable
 

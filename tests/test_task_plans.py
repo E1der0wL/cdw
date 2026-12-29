@@ -23,7 +23,7 @@ from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.ui.pages.base import PageId
 from cdw.ui.plan_step import KINDS, StepDialog
 from cdw.ui.schedule_dialog import ScheduleDialog
-from cdw.ui.task_dialog import TaskDialog
+from cdw.ui.task_editor import TaskEditor
 from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwMenu, CdwMessageBox
 from cdw.i18n import tr
 from helpers import make_preset
@@ -138,17 +138,22 @@ def test_fresh_preset_inputs_and_external_program(window, tmp_path):
         str(tmp_path), dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(10, 65536), plan=plan)
     tasks.save_task(task)
     assert TaskDefinition.from_dict(json.loads(json.dumps(task.to_dict()))) == task
-    editor = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    window.show_page(PageId.TASKS)
+    page = window.page(PageId.TASKS)
+    page.table.selectRow(0)
     assert marker.read_text() == "2"
-    editor.show()
+    page.edit_button.click()
+    editor = page.editor
+    assert editor.window() is window
     wait_for(lambda: not editor.data_editor.preview_busy)
     assert str(editor.data_editor.preview.model().result.rows[0][0]) == "3"
     editor.tabs.setCurrentIndex(1)
     editor.tabs.setCurrentIndex(0)
-    editor.hide()
-    editor.show()
-    assert not editor.data_editor.preview_busy and marker.read_text() == "3"
-    editor.reject()
+    window.show_page(PageId.SQL)
+    window.show_page(PageId.TASKS)
+    assert page.editor is editor and not editor.data_editor.preview_busy and marker.read_text() == "3"
+    editor.back_button.click()
+    assert page.editor is None
     assert str(json.loads(tasks.run_task(task.id).stdout)["rows"][0][0]) == "4"
     assert not service.workspace_tables()
     assert not tasks.result_task_choices()
@@ -161,7 +166,7 @@ def test_editor_only_runs_new_presets_until_explicit_refresh(application, window
                "print('[{\"id\": 1}]')")
     presets = [service.save_preset(replace(make_preset(service.config, memory=True),
                name=name, table_name=name, arguments=("-c", command, str(log), name))) for name in ("a", "b")]
-    dialog = TaskDialog(service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     preview = ed.preview
@@ -224,7 +229,7 @@ def configure_helper(ed, kind, fill, monkeypatch):
 
 def test_manual_sql_and_buttons_share_one_editable_query(application, window, sources, tmp_path, monkeypatch):
     service = window.service.tasks
-    dialog = TaskDialog(service, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(service, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     ed._commit([sources[0]], [], source_index=0)
@@ -267,7 +272,7 @@ def test_manual_sql_and_buttons_share_one_editable_query(application, window, so
     assert ed.worker is None and ed.preview.model().result is previous
     assert service.preview_plan(ed.plan())[0].rows == ((2, 44, "한글;"),)
     dialog.reject()
-    reopened = TaskDialog(service, service.get_task(task.id), parent=window.page(PageId.TASKS))
+    reopened = TaskEditor(service, service.get_task(task.id), theme=window.page(PageId.TASKS).theme)
     assert not reopened.data_editor.sql.toPlainText()
     assert reopened.data_editor.steps == list(task.plan.steps)
     reopened.reject()
@@ -278,7 +283,7 @@ def test_manual_sql_and_buttons_share_one_editable_query(application, window, so
 
 def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources, tmp_path):
     tasks = window.service.tasks
-    dialog = TaskDialog(tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     steps = [dict(kind="sql", name="high cpu", input="jobs", sql="SELECT * FROM jobs WHERE cpu > 10"),
@@ -307,7 +312,7 @@ def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources,
     tasks.run_task(task.id)
     with duckdb.connect(target.path) as db:
         assert db.execute("SELECT * FROM saved").fetchall() == [(40,)]
-    reopened = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    reopened = TaskEditor(tasks, tasks.get_task(task.id), theme=window.page(PageId.TASKS).theme)
     reopened.show()
     ed = reopened.data_editor
     table = ed.step_table
@@ -333,7 +338,7 @@ def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources,
 
 
 def test_multiple_helpers_register_the_exact_editor_text_as_one_step(application, window, sources, monkeypatch):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     ed._commit(list(sources[:2]), [], source_index=1)
@@ -357,7 +362,7 @@ def test_multiple_helpers_register_the_exact_editor_text_as_one_step(application
 
 
 def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sources, monkeypatch):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     ed._commit([sources[0]], [], source_index=0)
@@ -406,7 +411,7 @@ def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sou
 
 
 def test_double_click_edits_step_in_place_and_preserves_following_steps(application, window, sources, monkeypatch):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     first = dict(kind="sql", name="filtered", input="jobs", sql="SELECT * FROM jobs WHERE cpu > 10; -- keep")
@@ -457,7 +462,7 @@ def test_double_click_edits_step_in_place_and_preserves_following_steps(applicat
 
 
 def test_switch_step_confirms_only_unsaved_input(window, sources, monkeypatch):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     steps = [dict(kind="sql", name="first", input="jobs", sql="SELECT * FROM jobs"),
@@ -495,7 +500,7 @@ def test_switch_step_confirms_only_unsaved_input(window, sources, monkeypatch):
 
 
 def test_add_step_starts_a_draft_without_changing_preview(application, window, sources, monkeypatch):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     button = ed.add_step_button
@@ -536,7 +541,7 @@ def test_add_step_switches_from_saved_edit_to_last_checked_step(window, sources,
     task = TaskDefinition("saved", "Stats", sys.executable, ("{input}",), None, {}, TaskInputFormat.CDW_JSON,
                           ",", ExecutionPolicy(10, 65536), plan=TaskPlan(sources[:1], (first, skipped)))
     tasks.save_task(task)
-    dialog = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(tasks, tasks.get_task(task.id), theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     wait_for(lambda: not ed.preview_busy and ed.preview.model().result is not None)
@@ -574,7 +579,7 @@ def test_add_step_switches_from_saved_edit_to_last_checked_step(window, sources,
 
 
 def test_inline_edit_reload_and_unchecked_sql_step(window, sources):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     step = dict(kind="sql", name="first", input="jobs", sql='SELECT * FROM "jobs" LIMIT 2', enabled=False)
@@ -608,7 +613,7 @@ def test_inline_edit_reload_and_unchecked_sql_step(window, sources):
 
 def test_edit_structured_steps_without_running_the_sql_draft(application, window, sources):
     from test_result_workflow_ui import modal
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     ed._commit([sources[0]], [dict(kind="limit", name="first", input="jobs", count="2"),
@@ -631,7 +636,7 @@ def test_edit_structured_steps_without_running_the_sql_draft(application, window
 
 
 def test_inline_step_name_is_required_and_unique(window, sources):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     ed._commit([sources[0]], [dict(kind="limit", name="recent", input="jobs", count="2")], source_index=0)
@@ -654,7 +659,7 @@ def test_inline_step_name_is_required_and_unique(window, sources):
 def test_task_table_shows_last_row_for_source_sql_and_step(window, sources):
     with duckdb.connect(sources[0].path) as db:
         db.execute("CREATE OR REPLACE TABLE jobs AS SELECT i AS id FROM range(2501) r(i)")
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     ed._commit([sources[0]], [], source_index=0)
@@ -687,7 +692,7 @@ def test_task_loading_overlay_guards_the_dialog(window, sources, monkeypatch, ac
         return preview(*args, **kwargs)
 
     monkeypatch.setattr(tasks, "preview_plan", gated)
-    dialog = TaskDialog(tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     overlay = dialog.busy_overlay
@@ -743,17 +748,23 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     page.refresh_presets(preset.id)
     idle(application, window)
     tree = page.schema_tree
-    assert tree.parentWidget().heading.text() == "테이블"
-    assert page.attach_button.toolTip() == "DB 연결"
+    assert page.catalog.isAncestorOf(tree) and page.catalog.heading.text() == "테이블"
+    assert page.attach_action.text() == "DB 연결"
     assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
     assert tree.preset_items[preset.id].text(2) == "미수집"
     monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: ("", ""))
-    page.attach_button.click()
+    page.attach_action.trigger()
     assert not tree.linked_items and page.selected_preset_id == preset.id
+    page.db_menu_button.click()
+    menu = page.db_menu
+    assert [action.text() for action in menu.actions()] == ["DB 연결", "DB 연결 해제", "스키마 만들기"]
+    assert [action.isEnabled() for action in menu.actions()] == [True, False, True]
+    QTest.keyClick(menu, Qt.Key_Escape)
     path = sources[0].path
     monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
     page.sql_editor.setPlainText("SELECT 42")
-    page.attach_button.click()
+    page.db_menu_button.click()
+    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(page.attach_action).center())
     idle(application, window)
     assert page.sql_editor.toPlainText() == "SELECT 42"
     assert len(tree.linked_items) == 3
@@ -776,7 +787,11 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     page.refresh_tables_button.click()
     idle(application, window)
     assert tree.currentItem().text(1) == "people"
-    page.detach_button.click()
+    page.db_menu_button.click()
+    assert all(action.isEnabled() and not action.icon().isNull() for action in menu.actions())
+    detach = menu.actions()[1]
+    assert detach is page.detach_action
+    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(detach).center())
     idle(application, window)
     assert not tree.linked_items and page.selected_preset_id == preset.id
     assert page.collect_button.isEnabled() and page.edit_button.isEnabled()
@@ -795,7 +810,7 @@ def test_same_named_tables_remain_distinct_and_keep_manual_sql(application, wind
         with duckdb.connect(path) as db:
             db.execute(f'CREATE TABLE "job hosts" AS SELECT {index} AS id')
         monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
-        page.attach_button.click()
+        page.attach_action.trigger()
         idle(application, window)
     # Catalog aliases are hashed. Follow the file order shown in the tree.
     first, second = (tree.topLevelItem(i).child(0) for i in range(2))
@@ -806,7 +821,7 @@ def test_same_named_tables_remain_distinct_and_keep_manual_sql(application, wind
         idle(application, window)
         assert page.result_tabs.current_pane().current_result().rows == ((i,),)
         assert page.sql_editor.toPlainText() == "SELECT 42"
-    page.detach_button.click()
+    page.detach_action.trigger()
     idle(application, window)
     assert len(tree.linked_items) == 1 and page.sql_editor.toPlainText() == "SELECT 42"
 
@@ -835,14 +850,14 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     tree.setCurrentItem(root.child(0))
     tree.itemDoubleClicked.emit(root.child(0), 1)
     idle(application, window)
-    assert page.selected_preset_id == preset.id and not page.detach_button.isEnabled()
+    assert page.selected_preset_id == preset.id and not page.detach_action.isEnabled()
     assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
     for path in files:
         service.save_schema(path, TableSchema("added", (Column("value", "INTEGER"),)))
     second.setExpanded(False)
     first.child(0).setExpanded(True)
     tree.setCurrentItem(first)
-    assert page.detach_button.isEnabled() and not page.drop_button.isEnabled()
+    assert page.detach_action.isEnabled() and not page.drop_button.isEnabled()
     page.refresh_tables_button.click()
     idle(application, window)
     assert tree.currentItem() is first
@@ -852,11 +867,20 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     assert len(tree.linked_items) == 3
     assert first.child(1).text(1) == first_label
     assert not page.selected_preset_id and not page.sql_editor.toPlainText()
-    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
+    def choose(menu, pos):
+        return next(action for action in menu.actions() if action.text() == selected)
+
+    monkeypatch.setattr(CdwMenu, "exec", choose)
+    selected = tr("schema.new_table")
+    tree.customContextMenuRequested.emit(tree.visualItemRect(second).center())
+    idle(application, window)
+    assert page.editor.path_edit.text() == files[1] and page.editor.original is None
+    page.editor.back_button.click()
+    selected = tr("common.refresh")
     tree.customContextMenuRequested.emit(tree.visualItemRect(second).center())
     idle(application, window)
     assert second.childCount() == 2 and tree.selected_file() == files[1]
-    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[1])
+    selected = tr("dbfile.detach")
     tree.customContextMenuRequested.emit(tree.visualItemRect(first).center())
     idle(application, window)
     assert set(tree.linked_files) == {files[1]}
@@ -877,7 +901,7 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     idle(application, window)
     monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
     for _ in range(2):
-        page.attach_button.click()
+        page.attach_action.trigger()
         idle(application, window)
         assert page.schema_tree.topLevelItemCount() == 1
         assert len(page.schema_tree.linked_items) == 1 and page.schema_tree.currentItem().text(1) == "people"
@@ -886,7 +910,7 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     file = page.schema_tree.topLevelItem(0)
     assert file.text(1) == path.name and file.childCount() == 1
     page.schema_tree.setCurrentItem(file)
-    assert page.detach_button.isEnabled() and not page.drop_button.isEnabled()
+    assert page.detach_action.isEnabled() and not page.drop_button.isEnabled()
     item = file.child(0)
     page.schema_tree.setCurrentItem(item)
     assert item.text(1) == "people" and page.drop_button.isEnabled()
@@ -905,7 +929,7 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     page.query_button.click()
     idle(application, window)
     page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
-    page.detach_button.click()
+    page.detach_action.trigger()
     idle(application, window)
     assert not page.schema_tree.topLevelItemCount() and pane.source_model.editable
     assert pane.proxy.index(0, 1).data() == "edited"
@@ -913,7 +937,7 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     with duckdb.connect(str(path)) as db:
         assert db.execute("SELECT username FROM people WHERE id=?", [changed_id]).fetchone() == (original,)
         assert db.execute("SELECT username FROM people WHERE id=3").fetchone() == ("new",)
-    page.attach_button.click()
+    page.attach_action.trigger()
     idle(application, window)
     with pytest.raises(CdwError):
         service.save_edits(pane.snapshot.id, [(0, 1, "stale")])
@@ -921,7 +945,8 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
 
 
 def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
+    dialog.resize(1150, 780)  # Keep every helper on the toolbar while testing vertical collapse.
     dialog.show()
     ed = dialog.data_editor
     QTest.qWait(100)
@@ -938,20 +963,24 @@ def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window
     assert ed.actions.geometry().right() < ed.step_name.x()
     assert ed.apply_button.parentWidget() is ed.step_name
     assert ed.step_name.rect().contains(ed.apply_button.geometry())
-    assert ed.apply_button.geometry().right() == ed.step_name.rect().right()
+    assert ed.apply_button.geometry().right() == ed.step_name.rect().right() - window.theme.current.metric("border")
     assert ed.step_name.textMargins().right() >= ed.apply_button.width() >= ed.apply_button.sizeHint().width()
     assert ed.step_name.placeholderText() == "새 단계 이름"
-    assert ed.load_button.parentWidget() is ed.step_buttons[0].parentWidget() is ed.sidebar
-    assert ed.load_button.y() < ed.source_table.y() < ed.step_buttons[0].y() < ed.step_table.y()
+    def top(widget):
+        return widget.mapTo(ed.sidebar, widget.rect().topLeft()).y()
+    assert top(ed.load_button) < top(ed.source_table) < top(ed.step_buttons[0]) < top(ed.step_table)
     headers = [ed.step_table.horizontalHeaderItem(i).text() for i in range(ed.step_table.columnCount())]
     assert headers == ["적용", "단계", "이름"]
     assert not hasattr(ed, "run_button") and not hasattr(ed, "sql_preview_button")
-    assert handle.width() == ed.preview.width() == ed.sql.width()
+    padding = window.theme.current.metric("section_padding")
+    assert handle.width() - 2 * padding == ed.preview.width() == ed.sql.width()
     image = handle.grab().toImage()
     y = round(handle.rect().center().y() * image.devicePixelRatio())
     line = image.pixelColor(image.width() // 2, y)
     assert line != image.pixelColor(image.width() // 2, 0)
-    assert image.pixelColor(0, y) == line == image.pixelColor(image.width() - 1, y)
+    edge = round(padding * image.devicePixelRatio())
+    assert image.pixelColor(0, y) != line != image.pixelColor(image.width() - 1, y)
+    assert image.pixelColor(edge, y) == line == image.pixelColor(image.width() - 1 - edge, y)
 
     def drag(dy):
         center = handle.rect().center()
@@ -975,7 +1004,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     target = tmp_path / "stats.duckdb"
     page = window.page(PageId.TASKS)
     service = window.service
-    dialog = TaskDialog(service.tasks, parent=page)
+    dialog = TaskEditor(service.tasks, theme=page.theme)
     dialog.show()
     ed = dialog.data_editor
     dialog.name_edit.setText("Scheduled summaries")
@@ -1062,6 +1091,8 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     assert record.state == WorkflowRunState.SUCCEEDED, record.details
     with duckdb.connect(str(target)) as db:
         assert db.execute("SELECT count(*) FROM summary").fetchone() == (4,)
+    history = service.tasks.history.recent(task.id)
+    assert [(row["scheduled"], row["rows"]) for row in history] == [(1, 2), (0, 2)]
     replacement = replace(task.plan.destination, mode=WriteMode.REPLACE)
     skipped = dict(kind="limit", name="one row", input=task.plan.steps[-1]["name"], count="1", enabled=False)
     scheduled = replace(task.plan, steps=(*task.plan.steps, skipped), destination=replacement)
@@ -1090,6 +1121,62 @@ def test_result_pivot_respects_selection_and_preserves_source(application, windo
     assert pivot is not original and pivot.proxy.result.columns == ("username", "PEND")
     assert sorted(pivot.proxy.result.rows) == [("kim", 22), ("lee", 18)]
     assert original.proxy.rowCount() == 2
+
+
+def test_schema_round_trip_from_task_create_and_edit(application, window, sources, tmp_path, monkeypatch):
+    path = str(tmp_path / "history.duckdb")
+    window.show_page(PageId.TASKS)
+    tasks = window.page(PageId.TASKS)
+    tasks.new_button.click()
+    task = tasks.editor
+    task.name_edit.setText("Jobs")
+    data = task.data_editor
+    data._commit([sources[0]], [], source_index=0)
+    wait_for(lambda: data.worker is None)
+    data.sql.setPlainText("SELECT id, status AS state FROM jobs")
+    register_step(data, "filtered")
+    data.run_preview(steps=())
+    wait_for(lambda: data.worker is None)
+    assert tuple(data.preview.model().result.columns) == ("id", "status", "cpu")
+    task.tabs.setCurrentIndex(1)
+    task.action_combo.setCurrentIndex(1)
+    task.destination.create_button.click()
+    editor = tasks.editor
+    assert editor.grid.columns() == (Column("id", "INTEGER"), Column("state", "VARCHAR"))
+    editor.name_edit.setText("history")
+    editor.load_file(path, create=True)
+    idle(application, window)
+    editor.save_button.click()
+    idle(application, window)
+    assert tasks.editor is task and task.tabs.currentIndex() == 1 and not data.preview_busy
+    assert task.name_edit.text() == "Jobs" and data.steps[0]["name"] == "filtered"
+    assert task.destination.values()[0].table == "history"
+    assert task.destination.path_edit.text() == path
+    task.save_button.click()
+    assert tasks.editor is None
+    tasks.edit_button.click()
+    task = tasks.editor
+    wait_for(lambda: not task.data_editor.preview_busy)
+    task.tabs.setCurrentIndex(1)
+    target = task.destination
+    target.mode_combo.setCurrentIndex(target.mode_combo.findData(WriteMode.REPLACE))
+    target.create_button.click()
+    idle(application, window)
+    assert tasks.editor.path_edit.text() == path
+    tasks.editor.back_button.click()
+    assert tasks.editor is task and target.table_combo.currentData() == "history"
+    target.create_button.click()
+    idle(application, window)
+    tasks.editor.name_edit.setText("new_history")
+    tasks.editor.save_button.click()
+    idle(application, window)
+    assert target.table_combo.currentData() == "new_history"
+    assert target.mode_combo.currentData() == WriteMode.REPLACE
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *args: CdwMessageBox.Yes)
+    task.save_button.click()
+    assert tasks.editor is None and tasks.selected_task.plan.destination.table == "new_history"
+    with duckdb.connect(path, read_only=True) as db:
+        assert db.execute("SELECT count(*) FROM new_history").fetchone() == (0,)
 
 
 def test_offline_task_page_runs_without_starting_scheduler(application, window, sources, tmp_path):
@@ -1164,8 +1251,8 @@ def test_two_distinct_files_mapped_merge_steps_and_failure_before_write(tmp_path
     merge = dict(kind="merge", name="merged", input="jobs", right="new", keys=["id"], conflict="update",
                  pairs=[["new_id", "id"], ["n", "cpu"], ["state", "status"]])
     rename = dict(kind="rename", name="renamed", input="merged", pairs=[["cpu", "cpu, usage"]])
-    calc = dict(kind="calculate", name="double", input="renamed", left="cpu, usage", operand="cpu, usage",
-                operator="+", label="twice")
+    calc = dict(kind="calculate", name="double", input="renamed",
+                calculation=dict(name="twice", mode="sql", dtype="INTEGER", expression='"cpu, usage" * 2'))
     plan = TaskPlan((sources[0], source), (merge, rename, calc), destination=dest)
     task = service.save_task(save_task(plan))
     service.run_task(task.id)
@@ -1202,7 +1289,7 @@ def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
     original = TaskDefinition("safe", "Safe", sys.executable, ("-c", "pass"), None, {},
                               TaskInputFormat.CDW_JSON, ",", plan=TaskPlan(sources[:1], (step,)))
     service.save_task(original)
-    d = TaskDialog(service, original, parent=window.page(PageId.TASKS))
+    d = TaskEditor(service, original, theme=window.page(PageId.TASKS).theme)
     d.show()
     ed = d.data_editor
     wait_for(lambda: not ed.preview_busy)
@@ -1231,7 +1318,7 @@ def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
 
 
 def test_appending_source_keeps_draft_and_validates_registered_steps(window, sources):
-    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
     ed._commit([sources[0]], [], source_index=0)
@@ -1252,7 +1339,7 @@ def test_appending_source_keeps_draft_and_validates_registered_steps(window, sou
 
 
 def test_auto_registration_and_step_preview(window, sources, monkeypatch):
-    d = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    d = TaskEditor(window.service.tasks, theme=window.page(PageId.TASKS).theme)
     d.show()
     ed = d.data_editor
     ed._commit([sources[0]], [], source_index=0)

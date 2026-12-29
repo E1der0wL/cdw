@@ -5,6 +5,7 @@ import os
 import shlex
 
 from cdw.config import DEFAULT_CSV_DELIMITER
+from cdw.domain.calculations import Calculation
 from cdw.domain.command_line import InvalidCommandLine, split_arguments
 from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget
 from cdw.domain.parameters import ArgumentToken, Parameter
@@ -137,13 +138,15 @@ class ParsingInputs:
     delimiter_mode: DelimiterMode
     delimiter: str
     rules: RuleSettings | None
+    calculations: tuple[Calculation, ...] = ()
 
     def resolve(self) -> tuple[ParseSpec, str]:
         if self.output_format is not OutputFormat.CSV:
-            return ParseSpec(), DEFAULT_CSV_DELIMITER
+            return ParseSpec(calculations=self.calculations), DEFAULT_CSV_DELIMITER
         fixed = self.column_mode is ColumnCountMode.FIXED
         rules = self.rules
         spec = ParseSpec(
+            calculations=self.calculations,
             has_header=self.has_header, column_mode=self.column_mode,
             column_count=int(self.count) if fixed else None,
             column_names=tuple(self.names.splitlines()) if fixed else (),

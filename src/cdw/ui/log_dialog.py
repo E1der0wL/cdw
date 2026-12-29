@@ -11,6 +11,7 @@ from cdw.ui.widgets import CdwButton, CdwDialog, CdwLabel, CdwPlainTextEdit, Cdw
 
 class LogDialog(CdwDialog):
 
+    DIALOG_SIZE = None
     LOG_MAXIMUM_BLOCKS = 1500
     TEXT = {
         "title": tr('ui.log_dialog.text.title'),
@@ -24,6 +25,7 @@ class LogDialog(CdwDialog):
         self.setObjectName("full_log_dialog")
         self.setWindowTitle(LogDialog.TEXT["title"])
         self.setModal(False)
+        self.resize(self.theme.current.metric("log_width"), self.theme.current.metric("log_height"))
         content = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
         content.addWidget(CdwLabel(LogDialog.TEXT["retention"].format(count=LogDialog.LOG_MAXIMUM_BLOCKS),
                                    role=TextRole.MUTED, theme=self.theme))

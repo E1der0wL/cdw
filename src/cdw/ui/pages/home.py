@@ -110,7 +110,7 @@ class HomePage(BasePage):
             return
         message = CdwMessageBox(self)
         message.setWindowTitle(HomePage.TEXT["details"])
-        message.setTextFormat(Qt.PlainText)
         message.setText(HomePage.TEXT["detail_template"].format(id=run.id, state=HomePage.STAGE_LABELS[run.state], storage=run.storage_key,
                                                      table=run.table_name, details=run.details, stderr=run.stderr))
         message.exec()
+        message.deleteLater()

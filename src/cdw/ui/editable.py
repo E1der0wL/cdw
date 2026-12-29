@@ -5,9 +5,9 @@ from collections import deque
 from cdw.domain.contracts import CdwError
 from cdw.domain.sheets import Grid
 
-from qtpy.QtCore import QEvent, Qt, Signal
-from qtpy.QtGui import QColor
-from qtpy.QtWidgets import QStyledItemDelegate
+from qtpy.QtCore import QEvent, QPointF, Qt, Signal
+from qtpy.QtGui import QColor, QTextLayout
+from qtpy.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from cdw.ui.models import ResultTableModel
 from cdw.ui.widgets import CdwLineEdit
@@ -42,7 +42,72 @@ class TextCellEditor(QStyledItemDelegate):
             model.setData(index, editor.text(), Qt.EditRole)
 
 
-class CellEditor(TextCellEditor):
+class MatchDelegate(TextCellEditor):
+    """Paint matches without changing item data, selection or undo history."""
+
+    def __init__(self, table):
+        super().__init__(table)
+        self.matches = {}
+        self.active = None
+
+    def paint(self, painter, option, index):
+        spans = self.matches.get((index.row(), index.column()))
+        if not spans:
+            return super().paint(painter, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text, opt.text = opt.text, ""
+        if len(text) > ResultTableModel.MAX_CELL_CHARACTERS:
+            raw = index.data(ResultTableModel.RAW_VALUE_ROLE)
+            if raw is not None:
+                text = ResultTableModel.display_text(raw)
+        style = opt.widget.style()
+        rect = style.subElementRect(QStyle.SE_ItemViewItemText, opt, opt.widget)
+        margin = style.pixelMetric(QStyle.PM_FocusFrameHMargin, opt, opt.widget) + 1
+        rect.adjust(margin, 0, -margin, 0)
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+
+        colors = self.parent().theme.current.colors
+        layout = QTextLayout(text, opt.font)
+        formats = []
+        for hit in spans:
+            if hit.capturedLength() == 0:
+                continue
+            fmt = QTextLayout.FormatRange()
+            fmt.start, fmt.length = hit.capturedStart(), hit.capturedLength()
+            active = hit is self.active
+            fmt.format.setBackground(QColor(colors["accent" if active else "selection"]))
+            fmt.format.setForeground(QColor(colors["on_accent" if active else "text"]))
+            fmt.format.setFontUnderline(True)
+            formats.append(fmt)
+        layout.setFormats(formats)
+        layout.beginLayout()
+        line = layout.createLine()
+        layout.endLayout()
+        if not line.isValid():
+            return
+        x = rect.x()
+        if opt.displayAlignment & Qt.AlignRight:
+            x += max(0, rect.width() - line.naturalTextWidth())
+        is_current = self.active in spans
+        if is_current:
+            # Scroll a long value just enough to reveal the current match.
+            end = line.cursorToX(self.active.capturedEnd())[0]
+            start = line.cursorToX(self.active.capturedStart())[0]
+            x -= max(0, min(start, end - rect.width() + margin))
+        painter.save()
+        painter.setClipRect(rect, Qt.IntersectClip)
+        painter.setPen(opt.palette.highlightedText().color() if opt.state & QStyle.State_Selected
+                       else opt.palette.text().color())
+        y = rect.y() + (rect.height() - line.height()) / 2
+        layout.draw(painter, QPointF(x, y))
+        # Anchors and lookarounds match a position, with no text to underline.
+        if is_current and self.active.capturedLength() == 0:
+            painter.fillRect(round(x + start), round(y), margin, round(line.height()), QColor(colors["accent"]))
+        painter.restore()
+
+
+class CellEditor(MatchDelegate):
     fillRequested = Signal(str)
 
     def eventFilter(self, editor, event):
@@ -66,6 +131,8 @@ class EditableResultModel(ResultTableModel):
         self._redo = []
 
     def set_result(self, result):
+        self._undo.clear()
+        self._redo.clear()
         self.original = result
         self.grid = self.baseline = Grid.start(result)
         super().set_result(result)

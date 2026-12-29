@@ -18,19 +18,20 @@ class PopupStyleFilter(QObject):
     POPUP_EVENTS = frozenset((QEvent.Polish, QEvent.Paint))
 
     def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Polish, QEvent.Show) and isinstance(watched, QAbstractButton):
+        kind = event.type()
+        if kind in (QEvent.Polish, QEvent.Show) and isinstance(watched, QAbstractButton):
             install_dialog_button_icon(watched)
-        if event.type() == QEvent.ToolTip:
+        if kind == QEvent.ToolTip:
             # Qt can also generate tips for elided text and built-in actions.
             if not isinstance(watched, QAbstractButton) or watched.text() or watched.icon().isNull():
                 event.ignore()
                 return True
-        if (event.type() not in PopupStyleFilter.POPUP_EVENTS or not isinstance(watched, QWidget)
+        if (kind not in PopupStyleFilter.POPUP_EVENTS or not isinstance(watched, QWidget)
                 or not watched.isWindow() or watched.windowType() not in PopupStyleFilter.POPUP_WINDOW_TYPES):
             return super().eventFilter(watched, event)
         # Polish runs before the first show. Changing window flags in Show can
         # hide the popup and break the opening click or keyboard focus.
-        if event.type() == QEvent.Polish:
+        if kind == QEvent.Polish:
             watched.setProperty(PopupStyleFilter.POPUP_SURFACE_PROPERTY, PopupStyleFilter.POPUP_SURFACE)
             watched.setAttribute(Qt.WA_StyledBackground, True)
             watched.setWindowFlags(watched.windowFlags() | PopupStyleFilter.POPUP_WINDOW_HINTS)

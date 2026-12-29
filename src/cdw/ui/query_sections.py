@@ -8,8 +8,8 @@ from qtpy.QtCore import QSize, QMimeData, QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QFontMetrics, QKeySequence, QShortcut
 from qtpy.QtWidgets import QApplication, QHeaderView, QTreeWidgetItem
 
-from cdw.domain.contracts import CdwError, StorageMode
-from cdw.domain.workspace import CopyFormat, ExportFormat
+from cdw.domain.contracts import CdwError, StorageMode, TABLE_NAME_PATTERN
+from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
 from cdw.ui.database_dialogs import SaveDatabaseDialog
@@ -18,6 +18,7 @@ from cdw.ui.formatting import EMPTY_VALUE, format_time
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
 from cdw.ui.sheet_actions import SheetActions
+from cdw.ui.sheet_find import SheetFindBar
 from cdw.ui.widgets import CdwMenu, CdwTreeWidget, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import WorkspaceToolbar
 
@@ -26,6 +27,8 @@ class CatalogTree(CdwTreeWidget):
     TEXT_ROLE = TextRole.CAPTION
     open_requested = Signal(object)
     sql_requested = Signal(object)
+    schema_requested = Signal(object)
+    new_table_requested = Signal(str)
     refresh_requested = Signal()
     detach_requested = Signal()
     FILE_ROLE = Qt.UserRole + 1
@@ -78,6 +81,10 @@ class CatalogTree(CdwTreeWidget):
             item = item.parent()
         return item.data(0, self.FILE_ROLE)
 
+    def can_edit_schema(self, table):
+        return (table.schema_name == "main" and self.linked_files.get(table.storage_key) is False
+                and TABLE_NAME_PATTERN.fullmatch(table.display_name) is not None)
+
     def _file_menu(self, pos):
         item = self.itemAt(pos)
         if item is not None and item.data(0, Qt.UserRole):
@@ -85,21 +92,31 @@ class CatalogTree(CdwTreeWidget):
             menu = CdwMenu(self, theme=self.theme)
             show = menu.addAction(tr("data.open_table"))
             sql = menu.addAction(tr("data.open_sql"))
+            table = next(t for t in self.tables if t.name == item.data(0, Qt.UserRole))
+            menu.addSeparator()
+            schema = menu.addAction(tr("schema.edit") if self.can_edit_schema(table) else tr("schema.new"))
             action = menu.exec(self.viewport().mapToGlobal(pos))
             if action is show:
                 self.open_requested.emit(item)
             elif action is sql:
                 self.sql_requested.emit(item)
+            elif action is schema:
+                self.schema_requested.emit(table)
             menu.deleteLater()
             return
         if item is None or not item.data(0, self.FILE_ROLE):
             return
         self.setCurrentItem(item)
         menu = CdwMenu(self, theme=self.theme)
+        path = item.data(0, self.FILE_ROLE)
+        create = menu.addAction(tr("schema.new_table"))
+        create.setEnabled(not self.linked_files[path])
         refresh = menu.addAction(tr("common.refresh"))
         detach = menu.addAction(tr("dbfile.detach"))
         action = menu.exec(self.viewport().mapToGlobal(pos))
-        if action is refresh:
+        if action is create:
+            self.new_table_requested.emit(path)
+        elif action is refresh:
             self.refresh_requested.emit()
         elif action is detach:
             self.detach_requested.emit()
@@ -227,6 +244,7 @@ class QueryResultsSection(CdwWidget):
     log = Signal(str)
     error = Signal(object)
     tasks_requested = Signal()
+    schema_requested = Signal()
 
     SHARE_ACTIONS = ((tr('share.copy_text'), CopyFormat.TEXT), (tr('share.copy_html'), CopyFormat.HTML),
                      (tr('share.export_csv'), ExportFormat.CSV), (tr('share.export_json'), ExportFormat.JSON),
@@ -268,6 +286,12 @@ class QueryResultsSection(CdwWidget):
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(button.click)
         self.result_tabs = QueryResultsTabs(theme=self.theme)
+        self.find_bar = SheetFindBar(self.result_tabs, self.toolbar.find_button, theme=theme)
+        self.toolbar.stack.addWidget(self.find_bar)
+        for keys, replace in (("Ctrl+F", False), ("Ctrl+H", True)):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda show=replace: self.find_bar.open_find(show))
         self.toolbar.new_button.clicked.connect(lambda: self.result_tabs.new_sheet())
         self.result_tabs.added.connect(self._install_actions)
         self.result_tabs.setObjectName("query_results_tabs")
@@ -294,6 +318,8 @@ class QueryResultsSection(CdwWidget):
         self.redo_button.setEnabled(available and not pane.editing and pane.source_model.can_redo)
         self.toolbar.clear_view_button.setEnabled(available and pane.proxy.has_filters_or_sort)
         self.toolbar.menu_button.setEnabled(available)
+        self.toolbar.find_button.setEnabled(available)
+        self.find_bar.setEnabled(available)
         self.result_tabs.setEnabled(self.controller.state.operation != Operation.SHEET)
 
     def _clear_view(self):
@@ -322,11 +348,16 @@ class QueryResultsSection(CdwWidget):
         menu = CdwMenu(self, theme=self.theme)
         discard = menu.addAction(tr("data.revert")) if pane.dirty else None
         actions = pane.sheet_actions.tools(menu)
+        menu.addSeparator()
+        schema = menu.addAction(tr("schema.new"))
+        schema.setEnabled(pane.source_model.columnCount() > 0)
         button = self.toolbar.menu_button
         choice = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
         menu.deleteLater()
         if choice and choice is discard and pane.confirm_discard():
             pane.source_model.finish()
+        elif choice is schema:
+            self.schema_requested.emit()
         elif choice in actions:
             actions[choice]()
 
@@ -380,15 +411,12 @@ class QueryResultsSection(CdwWidget):
             return
         if pane.editing:
             pane.view.itemDelegate().commit_active()
-        dialog = SaveDatabaseDialog(self.controller.service, self, theme=self.theme)
+        dialog = SaveDatabaseDialog(self.controller.service, self, theme=self.theme, pane=pane)
         if dialog.exec():
-            target, indices, revision = dialog.target, pane.proxy.selection(), dialog.schema.revision
-            grid = pane.output_grid()
-            if grid is not None:
-                self.controller.submit(Operation.SAVE_DATABASE, lambda: self.controller.service.upload_grid(
-                    grid, target, indices, revision))
-            else:
-                self.controller.upload_result(pane.snapshot.id, target, indices, revision)
+            upload, snapshot, grid = dialog.upload, pane.snapshot, pane.output_grid()
+            indices = None if upload.changes_only else pane.proxy.selection()
+            self.controller.submit(Operation.SAVE_DATABASE, lambda: self.controller.service.upload_sheet(
+                snapshot, grid, indices, upload))
             self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
 
@@ -444,6 +472,15 @@ class QueryResultsSection(CdwWidget):
             QApplication.clipboard().setMimeData(mime)
             self.log.emit(self.TEXT["copied"])
         elif operation == Operation.SAVE_DATABASE:
+            if isinstance(value, QuerySnapshot):
+                for i in range(self.result_tabs.count()):
+                    pane = self.result_tabs.widget(i)
+                    if pane.snapshot.id == value.id:
+                        pane.snapshot = value
+                        pane.source_model.set_result(value.result)
+                        pane.source_model.pendingChanged.emit()
+                        break
+                value = value.editable_file
             self.log.emit(tr("dbfile.saved").format(path=value))
         elif operation == Operation.EXPORT:
             self.log.emit(self.TEXT["exported"].format(path=value))

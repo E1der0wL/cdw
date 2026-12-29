@@ -28,6 +28,64 @@ def _references(node, old, new, scope=frozenset()):
             yield from _references(child, old, new, scope)
 
 
+def unused_sources(plan):
+    """Trace only the reachable checked output, including SQL aliases and bypassed steps."""
+    from cdw.infrastructure.plan_sql import execution_steps
+    steps = tuple(execution_steps(plan.steps))
+    required = {(steps[-1]["name"] if steps else plan.sources[0].alias).casefold()}
+    if len(plan.sources) == 1 and not steps:
+        return ()
+    try:
+        with duckdb.connect(config={"threads": 1, "enable_external_access": False}) as db:
+            for step in reversed(steps):
+                if step["name"].casefold() not in required:
+                    continue
+                if step["kind"] != "sql":
+                    required.add(step["input"].casefold())
+                    if "right" in step:
+                        required.add(step["right"].casefold())
+                    continue
+                # Parse only. Never evaluate an expression or read a file to identify dependencies.
+                tree = json.loads(db.execute("SELECT json_serialize_sql(?)", [step["sql"]]).fetchone()[0])
+                if tree["error"]:
+                    return ()
+                names = _source_names(tree)
+                if names is None:
+                    return ()
+                required.update(names)
+    except (duckdb.Error, ValueError, KeyError, RecursionError):
+        return ()
+    return tuple(s.alias for s in plan.sources if s.alias.casefold() not in required)
+
+
+def _source_names(node, scope=frozenset()):
+    names = set()
+    if isinstance(node, list):
+        children = node
+    elif isinstance(node, dict):
+        if node.get("type") == "TABLE_FUNCTION":
+            # Dynamic relations such as query_table cannot be resolved statically.
+            return None
+        if node.get("type") == "BASE_TABLE":
+            name = node["table_name"].casefold()
+            return set() if name in scope else {name}
+        for entry in node.get("cte_map", {}).get("map", []):
+            refs = _source_names(entry["value"], scope)
+            if refs is None:
+                return None
+            names.update(refs)
+            scope = scope | {entry["key"].casefold()}
+        children = (v for k, v in node.items() if k != "cte_map")
+    else:
+        return set()
+    for child in children:
+        refs = _source_names(child, scope)
+        if refs is None:
+            return None
+        names.update(refs)
+    return names
+
+
 def rename_relation(sql, old, new):
     if old == new or not sql.strip():
         return sql

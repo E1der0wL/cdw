@@ -1,5 +1,5 @@
 """Shared SQL authoring controls. Callers own data access and execution."""
-from qtpy.QtCore import Signal
+from qtpy.QtCore import QEvent, Qt, Signal
 from qtpy.QtGui import QTextCursor
 from qtpy.QtWidgets import QSizePolicy
 
@@ -8,7 +8,7 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.plan_step import KINDS, StepDialog
 from cdw.ui.query_assist import AssistedQueryEditor
-from cdw.ui.widgets import CdwHBoxLayout, CdwIconButton, CdwLabel, CdwMenu, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwHBoxLayout, CdwIconButton, CdwLabel, CdwMenu, CdwSectionSplitter, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import AttachedToolbar
 
 
@@ -32,19 +32,18 @@ class SqlEditorPanel(CdwWidget):
     TOOLS = {"merge": IconName.MERGE, "join": IconName.JOIN, "group": IconName.GROUP,
              "filter": IconName.FILTER, "sort": IconName.SORT}
 
-    def __init__(self, *, theme, inset=False):
+    def __init__(self, *, theme):
         super().__init__(theme=theme)
-        layout = CdwVBoxLayout(self, role=LayoutRole.SECTION if inset else LayoutRole.FLUSH, theme=theme)
+        section = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=theme)
         content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=theme)
-        layout.addLayout(content, 1)
-        self.toolbar = AttachedToolbar(tr("plan.sql_title"), theme=theme)
-        self.heading = self.toolbar.heading
+        section.addLayout(content, 1)
         self.fold_button = CdwIconButton(tr("plan.fold"), icon=IconName.CHEVRON_DOWN, icon_rotation=180,
                                          variant=ButtonVariant.TOOL, theme=theme)
-        self.toolbar.row.insertWidget(self.toolbar.row.indexOf(self.heading) + 1, self.fold_button)
+        self.toolbar = AttachedToolbar(tr("plan.sql_title"), theme=theme, fold_button=self.fold_button)
+        self.heading = self.toolbar.heading
         content.addWidget(self.toolbar)
         self.actions = CdwWidget(theme=theme)
-        row = CdwHBoxLayout(self.actions, role=LayoutRole.FLUSH, theme=theme)
+        row = CdwHBoxLayout(self.actions, role=LayoutRole.SECTION_HEADER, theme=theme)
         self.toolbar.row.addWidget(self.actions)
         self.buttons = {}
         for kind, icon in self.TOOLS.items():
@@ -53,7 +52,14 @@ class SqlEditorPanel(CdwWidget):
             self.buttons[kind] = button
             row.addWidget(button)
         more = CdwIconButton(tr("plan.more"), icon=IconName.MORE, variant=ButtonVariant.TOOL, theme=theme)
+        self.more_button = more
         self.menu = CdwMenu(more, theme=theme)
+        self._overflow = {}
+        for kind, button in self.buttons.items():
+            action = self.menu.addAction(KINDS[kind])
+            action.triggered.connect(button.click)
+            action.setVisible(False)
+            self._overflow[button] = action
         for kind, label in KINDS.items():
             if kind not in self.TOOLS and kind != "pivot":
                 self.menu.addAction(label).triggered.connect(lambda checked=False, k=kind: self.requested.emit(k))
@@ -62,6 +68,7 @@ class SqlEditorPanel(CdwWidget):
         self.diagnostic = CdwLabel(role=TextRole.ERROR, theme=theme)
         self.diagnostic.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.toolbar.row.addWidget(self.diagnostic, 1)
+        self.toolbar.installEventFilter(self)
         self.editor = AssistedQueryEditor(theme=theme)
         self.editor.foldedChanged.connect(self._sync_fold)
         self.editor.diagnosticChanged.connect(self.diagnostic.setText)
@@ -69,12 +76,33 @@ class SqlEditorPanel(CdwWidget):
         content.addWidget(self.editor, 1)
         self._chain = None
 
-    def bind_splitter(self, splitter, sizes):
-        self._splitter = splitter
+    def eventFilter(self, watched, event):
+        if watched is self.toolbar and event.type() in (QEvent.Resize, QEvent.LayoutRequest):
+            self._fit_tools()
+        return super().eventFilter(watched, event)
+
+    def _fit_tools(self):
+        row = self.toolbar.row
+        available = row.contentsRect().width()
+        for index in range(row.count()):
+            item = row.itemAt(index)
+            if item.widget() not in (self.actions, self.diagnostic):
+                available -= item.sizeHint().width()
+        # Reserve one square for the menu, even when every helper fits.
+        self.actions.setMinimumWidth(self.more_button.width())
+        available -= self.more_button.width() + self.theme.current.metric("gap_small")
+        for button, action in self._overflow.items():
+            available -= button.width() + self.actions.layout().spacing()
+            if button.isHidden() != (available < 0):
+                button.setVisible(available >= 0)
+                action.setVisible(available < 0)
+
+    def split_with(self, results, sizes, name):
+        self._splitter = CdwSectionSplitter(Qt.Vertical, self, results, sizes, theme=self.theme)
+        self._splitter.setObjectName(name)
         self._expanded_sizes = sizes
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes(sizes)
         self.fold_button.clicked.connect(self._toggle_sql)
+        return self._splitter
 
     def _sync_fold(self, folded):
         self.fold_button.set_icon_rotation(0 if folded else 180)
