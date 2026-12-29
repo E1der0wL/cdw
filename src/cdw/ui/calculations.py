@@ -71,7 +71,8 @@ class CalculationFields:
         self.name.setObjectName("calculation_name")
         self.mode = combo(GROUPS)
         self.submode = combo({})
-        self.hidden = CdwCheckBox(tr("calc.hide"), theme=theme)
+        self.hidden = CdwCheckBox(theme=theme)
+        self.hidden.setAccessibleName(tr("calc.hide"))
         self.hidden.setChecked(bool(spec and spec.hidden))
         self.mode.setObjectName("calculation_mode")
         self.runtime = runtime
@@ -147,7 +148,7 @@ class CalculationFields:
         form.addRow(tr("sheet.dtype"), self.dtype)
         form.addRow(tr("calc.policy"), self.policy)
         if runtime:
-            form.addRow("", self.hidden)
+            form.addRow(tr("calc.hide"), self.hidden)
         else:
             self.hidden.hide()
         self._default_type = None

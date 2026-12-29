@@ -8,7 +8,7 @@
   "calc.missing": "원본 열을 찾을 수 없습니다. · {name}",
   "calc.operation": "계산 열",
   "calc.advanced": "고급",
-  "calc.hide": "결과에서 숨기기",
+  "calc.hide": "숨기기",
   "calc.hidden": "숨김",
   "calc.hidden_columns": "숨긴 열 표시",
   "calc.all_hidden": "최종 결과에 표시할 열을 하나 이상 남겨 주세요.",
