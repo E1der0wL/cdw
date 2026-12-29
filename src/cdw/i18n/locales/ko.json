@@ -499,7 +499,7 @@
   "ui.preset_dialog.labels.name": "프리셋 이름",
   "ui.preset_dialog.labels.output": "출력 한도 · 바이트",
   "ui.preset_dialog.labels.save": "등록",
-  "ui.preset_dialog.labels.storage_help": "source.<테이블 이름>",
+  "ui.preset_dialog.labels.storage_help": "memory.source.<테이블 이름>",
   "ui.preset_dialog.labels.table": "테이블 이름",
   "ui.preset_dialog.labels.timeout": "제한 시간 · 초",
   "ui.preset_dialog.labels.update": "변경 저장",

@@ -688,6 +688,10 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
         wait_idle(application, window)
         assert "5행 저장" in window.log_bar.message_label.text(), window.log_dialog.log_view.toPlainText()
         assert window.page(PageId.SQL).schema_tree.topLevelItemCount() == 1
+        page = window.page(PageId.SQL)
+        assert not page.sql_editor.toPlainText()
+        page.schema_tree.itemDoubleClicked.emit(page.schema_tree.preset_items[selected.id], 1)
+        assert page.sql_editor.toPlainText() == f"SELECT * FROM memory.source.{selected.table_name};"
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)
         assert window.page(PageId.SQL).result_tabs.current_pane().source_model.rowCount() == 5

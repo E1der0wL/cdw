@@ -78,6 +78,8 @@ class SqlPage(BasePage):
         self.preset_combo.setObjectName("preset_selector")
         self.preset_combo.setPlaceholderText(self.TEXT["no_tables"])
         self.preset_combo.currentIndexChanged.connect(self._source_selected)
+        # A user can explicitly choose the already selected first preset.
+        self.preset_combo.activated.connect(self._source_selected)
         self.attach_button = CdwButton(tr("dbfile.attach"), icon=IconName.DATABASE)
         self.attach_button.clicked.connect(self.attach_database)
         self.new_button = CdwButton(SqlPage.TEXT["new"], icon=IconName.ADD)
@@ -117,7 +119,7 @@ class SqlPage(BasePage):
         self.sql_panel.requested.connect(self._configure_helper)
         self.sql_editor = self.sql_panel.editor
         self.sql_editor.setObjectName("sql_editor")
-        self.sql_editor.setPlaceholderText(SqlPage.TEXT["sql_hint"])
+        self.sql_editor.setAccessibleDescription(SqlPage.TEXT["sql_hint"])
         self.sql_editor.textChanged.connect(self._update_helpers)
         self.query_button = CdwButton(SqlPage.TEXT["query"], variant=ButtonVariant.TOOL,
                                       icon=IconName.PLAY, theme=self.theme)
@@ -149,7 +151,7 @@ class SqlPage(BasePage):
         self._presets = self.service.preset_choices()
         self._fill_sources(selected_id)
         self.presets_changed.emit()
-        self._source_selected()
+        self._sync_selection()
         self.controller.context()
 
     def _fill_sources(self, preset_id=None, table_name=None, *, select_first=True):
@@ -190,7 +192,7 @@ class SqlPage(BasePage):
             self._attached_path = None
         automatic = not sql.strip() or sql == previous
         self._fill_sources(table_name=target if automatic else None, select_first=automatic)
-        if automatic and self._preview_sql() != previous:
+        if automatic and (target or sql.strip()) and self._preview_sql() != previous:
             self.sql_editor.setPlainText(self._preview_sql())
         if target and automatic:
             self.schema_tree.setCurrentItem(self.schema_tree.linked_items[target])
@@ -198,9 +200,13 @@ class SqlPage(BasePage):
     def _source_selected(self) -> None:
         if self.controller.busy:
             return
+        sql = self._preview_sql()
+        if sql and self.sql_editor.toPlainText() != sql:
+            self.sql_editor.setPlainText(sql)
+        self._sync_selection()
+
+    def _sync_selection(self) -> None:
         table = self.preset_combo.currentData(self.TABLE_ROLE)
-        if table:
-            self.sql_editor.setPlainText(self._preview_sql())
         item = (self.schema_tree.preset_items.get(self.selected_preset_id) if self.selected_preset_id
                 else self.schema_tree.linked_items.get(table))
         if item:
@@ -240,6 +246,7 @@ class SqlPage(BasePage):
 
     def _update_helpers(self):
         text = self.sql_editor.toPlainText()
+        self.query_button.setEnabled(bool(text.strip()) and not self.controller.busy)
         available = self.service.can_transform_sql(text) if text.strip() else bool(self.schema_tree.tables)
         self.sql_panel.actions.setEnabled(available and not self.controller.busy)
 
@@ -249,8 +256,7 @@ class SqlPage(BasePage):
         sql = self.sql_editor.toPlainText()
         tables = self.schema_tree.tables
         # The catalog already contains columns for the default table query.
-        base = next((t.name for t in tables if sql == self.PREVIEW_SQL.format(table=t.name)
-                     or (t.preset_id and t.preset_id == self.selected_preset_id and sql == self._preview_sql())), None)
+        base = next((t.name for t in tables if sql == self.PREVIEW_SQL.format(table=t.name)), None)
         if sql.strip() and not base:
             self.controller.query_columns(self.selected_preset_id, sql, kind)
         else:
@@ -298,7 +304,7 @@ class SqlPage(BasePage):
         self.sql_editor.setFocus()
 
     def run_query(self) -> None:
-        if self.controller.busy:
+        if not self.query_button.isEnabled():
             return
         sql = self.sql_editor.toPlainText()
         if re.match(r"^\s*(INSERT|UPDATE|DELETE|DROP)\b", sql, re.I):
@@ -372,7 +378,6 @@ class SqlPage(BasePage):
             self.collect_button.icon_name = icon
             self.collect_button._refresh_icon()
         self.collect_button.setEnabled(selected and not busy)
-        self.query_button.setEnabled(not busy)
         self.sql_editor.setReadOnly(busy)
         self._update_helpers()
         self.schema_tree.setEnabled(not busy)

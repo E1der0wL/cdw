@@ -25,8 +25,12 @@ def suggest(text, *, manual=False):
 
 def test_completion_for_aliases_qualified_names_comments_and_quotes():
     assert suggest("SELECT * FROM jo") == ["memory.source.jobs"]
-    assert suggest("SELECT * FROM source.jo") == ["jobs"]
-    assert suggest("SELECT * FROM db_one.") == ['main."user list"']
+    assert suggest("SELECT * FROM source.jo") == ["memory.source.jobs"]
+    assert suggest("SELECT * FROM db_one.") == ['db_one.main."user list"']
+    assert suggest("SELECT * FROM main.us") == ['db_one.main."user list"', 'db_two.main."user list"']
+    sql = 'SELECT * FROM "db_one".main.us'
+    assert CATALOG.complete(sql, len(sql)) == ('"db_one".main.us', ['db_one.main."user list"'])
+    assert not suggest("SELECT * FROM source /* keep */ .jo")
     assert suggest("SELECT * FROM source.jobs WHERE us") == ["USING"]
     assert suggest("SELECT * FROM us") == ['db_one.main."user list"', 'db_two.main."user list"']
     assert suggest('SELECT * FROM db_one.main."user list" u WHERE u.') == ["id", "username"]

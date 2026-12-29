@@ -9,7 +9,8 @@ from hashlib import sha256
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.profile_lock import ProfileLock
 
-from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY, SOURCE_SCHEMA, Preset, RunRecord, RunState, StorageMode, StorageTarget
+from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY, Preset, RunRecord, RunState, StorageMode, StorageTarget
+from cdw.domain.sql_names import source_table_name
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.appearance import AppearanceSettings
 from cdw.domain.workspace import WorkspaceSource
@@ -77,7 +78,7 @@ class MetadataRepository:
         with self.database.connect() as connection:
             rows = connection.execute("SELECT id,name,storage_key,table_name FROM presets ORDER BY name COLLATE NOCASE")
             return [(identifier, name, StorageMode.MEMORY if key == MEMORY_STORAGE_KEY else StorageMode.FILE,
-                     f"{SOURCE_SCHEMA}.{table}") for identifier, name, key, table in rows]
+                     source_table_name(table, key)) for identifier, name, key, table in rows]
 
     def home_summary(self, limit):
         with self.database.connect() as connection:

@@ -15,10 +15,9 @@ from typing import Any, Mapping
 from cdw.branding import APP_NAME
 from cdw.domain.filtering import ColumnKind
 from cdw.domain.parsing import ColumnUnit, ParseSpec, validate_csv_delimiter
+from cdw.domain.sql_names import MEMORY_STORAGE_KEY, SOURCE_SCHEMA, source_table_name
 
 TABLE_NAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
-MEMORY_STORAGE_KEY = ":memory:"
-SOURCE_SCHEMA = "source"
 VALIDATION_MESSAGES = {
     "execution": tr('domain.contracts.validation_messages.execution'),
     "preview": "preview_rows must be a positive integer",
@@ -313,7 +312,8 @@ class Preset:
 
     @property
     def qualified_table(self) -> str:
-        return f"{SOURCE_SCHEMA}.{self.table_name}"
+        # Collection also normalizes legacy file presets to memory.
+        return source_table_name(self.table_name)
 
 
 @dataclass(frozen=True)

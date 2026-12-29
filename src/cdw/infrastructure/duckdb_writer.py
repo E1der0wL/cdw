@@ -7,6 +7,7 @@ import duckdb
 
 from cdw.domain.contracts import CdwError, ErrorCode, Preset, SOURCE_SCHEMA, StorageTarget
 from cdw.domain.parsing import ColumnUnit
+from cdw.domain.sql_names import catalog_name
 from cdw.infrastructure.duckdb_session import COMMIT_TABLE, DuckDBSession, qualified, quote_literal, quote_identifier, transaction
 from cdw.infrastructure.frame_adapter import input_table
 
@@ -32,7 +33,7 @@ class CollectionWriter:
 
     def write(self, preset: Preset, frame, run_id: str,
               units: tuple[ColumnUnit, ...] = ()) -> tuple[int, int]:
-        table = qualified(SOURCE_SCHEMA, preset.table_name)
+        table = qualified(catalog_name(preset.storage.key), SOURCE_SCHEMA, preset.table_name)
         comments = {u.column: self.UNIT_PREFIX + json.dumps([u.category, u.unit], ensure_ascii=False)
                     for u in units if u.converted and u.unit}
         try:

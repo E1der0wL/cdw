@@ -2,25 +2,21 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import hashlib
-import os
 from pathlib import Path
-import re
 import threading
 
 import duckdb
 
 from cdw.domain.contracts import CdwError, ErrorCode, Preset, SOURCE_SCHEMA, StorageMode, StorageTarget, TableInfo
+from cdw.domain.sql_names import FILE_CATALOG_PREFIX, MEMORY_CATALOG, catalog_name, display_qualified, quote_identifier
 from cdw.domain.workspace import WorkspaceSource, WorkspaceTable
 from cdw.i18n import tr
 
 INTERNAL_SCHEMA = "cdw_internal"
 COMMIT_TABLE = "cdw_internal.commits"
-MEMORY_CATALOG = "memory"
 MAIN_SCHEMA = "main"
 RESULT_SCHEMA = "cdw_results"
 MEMORY_TARGET = StorageTarget(StorageMode.MEMORY, None)
-SIMPLE_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
 @contextmanager
@@ -38,20 +34,12 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def quote_identifier(value: str) -> str:
-    return '"' + value.replace('"', '""') + '"'
-
-
 def quote_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
 def qualified(*parts: str) -> str:
     return ".".join(quote_identifier(part) for part in parts)
-
-
-def display_qualified(*parts: str) -> str:
-    return ".".join(part if SIMPLE_IDENTIFIER.fullmatch(part) else quote_identifier(part) for part in parts)
 
 
 class DuckDBSession:
@@ -63,10 +51,7 @@ class DuckDBSession:
     THREAD_ERROR_MESSAGE = tr('database.thread_error')
     READ_DATABASE_MISSING_MESSAGE = tr('infrastructure.duckdb_store.read_database_missing_message')
     CONNECTION_OPTIONS = {"autoinstall_known_extensions": "false", "autoload_known_extensions": "false"}
-    CATALOG_PREFIX = "db_"
-    CATALOG_HASH_LENGTH = 8
-    CATALOG_STEM_LENGTH = 24
-    CATALOG_SANITIZER = re.compile(r"[^a-z0-9_]")
+    CATALOG_PREFIX = FILE_CATALOG_PREFIX
     READ_ONLY_MESSAGE = tr('infrastructure.duckdb_store.read_only_message')
 
     def __init__(self) -> None:
@@ -99,9 +84,7 @@ class DuckDBSession:
                 raise CdwError(ErrorCode.NOT_FOUND, self.READ_DATABASE_MISSING_MESSAGE)
             if create:
                 path.parent.mkdir(parents=True, exist_ok=True)
-            stem = self.CATALOG_SANITIZER.sub("_", path.stem.lower())[:self.CATALOG_STEM_LENGTH]
-            digest = hashlib.sha256(os.path.normcase(target.key).encode("utf-8")).hexdigest()[:self.CATALOG_HASH_LENGTH]
-            catalog = f"{self.CATALOG_PREFIX}{stem}_{digest}"
+            catalog = catalog_name(target.key)
             attach = f"ATTACH {quote_literal(target.key)} AS {quote_identifier(catalog)}"
             try:
                 connection.execute(attach)
@@ -304,8 +287,7 @@ class WorkspaceCatalog:
             source = lookup.get((key, schema, name))
             updated = (self._updates.get((catalog, schema, name)) or
                        (source.updated_at if source else None) or modified.get(key))
-            sql_name = (display_qualified(catalog, name) if memory and schema == MAIN_SCHEMA
-                        else display_qualified(catalog, schema, name))
+            sql_name = display_qualified(catalog, schema, name)
             result.append(WorkspaceTable(sql_name, StorageMode.MEMORY if memory else StorageMode.FILE,
                                          updated, tuple(fields), key, name, source.id if source else None, schema))
         return result

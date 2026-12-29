@@ -10,6 +10,7 @@ import pytest
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode, QueryPolicy, RunState
+from cdw.domain.workspace import WorkspaceSource
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET
 from cdw.infrastructure.duckdb_store import DuckDBStore
 from helpers import make_preset
@@ -22,6 +23,30 @@ def store():
         yield database
     finally:
         database.close()
+
+
+def test_generated_names_keep_the_same_target_across_default_databases(tmp_path):
+    session = DuckDBSession()
+    file = make_preset(build_config(tmp_path))
+    preset = file.in_memory()
+    try:
+        db = session.connection(preset.storage)
+        db.execute("CREATE TABLE source.host_inventory AS SELECT 1 id")
+        db.execute("CREATE TABLE main.host_inventory AS SELECT 2 id")
+        session.connection(file.storage).execute("CREATE TABLE source.host_inventory AS SELECT 3 id")
+        sources = [WorkspaceSource(p.id, p.storage, p.table_name) for p in (preset, file)]
+        names = {t.name for t in session.workspace_tables(sources)}
+        assert preset.qualified_table == "memory.source.host_inventory"
+        names.remove(preset.qualified_table)
+        names.remove("memory.main.host_inventory")
+        linked, = names
+        assert linked.startswith("db_") and linked.endswith(".source.host_inventory")
+        sql = (f"SELECT a.id, b.id, c.id FROM {preset.qualified_table} a "
+               f"CROSS JOIN memory.main.host_inventory b CROSS JOIN {linked} c")
+        for target in (file.storage, preset.storage):
+            assert session.connection(target).execute(sql).fetchone() == (1, 2, 3)
+    finally:
+        session.close()
 
 
 def test_failed_commit_rolls_back_replacement_and_unregisters_input(store, tmp_path):
