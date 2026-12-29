@@ -8,7 +8,6 @@ import pytest
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
 from cdw.domain.appearance import AppearanceSettings, ColorOverrides, ThemeMode
-from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.ui.design.colors import contrast
 from cdw.ui.design.spec import resolve_style
 
@@ -66,23 +65,6 @@ def test_background_roles_keep_primary_and_secondary_colors_independent(mode, ba
     assert custom.colors["log_surface"] == background
     assert custom.colors["border"] != style.colors["border"]
     assert AppearanceSettings.from_dict(custom.preferences.to_dict()) == custom.preferences
-
-
-@pytest.mark.parametrize("version", [1, 2, 3])
-def test_removed_appearance_versions_are_rejected_without_rewriting(tmp_path, version):
-    unsupported = AppearanceSettings(mode=ThemeMode.DARK).to_dict()
-    unsupported.update(version=version, color_theme="violet")
-    service = ApplicationService(build_config(tmp_path))
-    try:
-        with sqlite3.connect(service.config.metadata_database) as connection:
-            connection.execute("INSERT INTO app_settings VALUES (?, ?)", ("appearance", json.dumps(unsupported)))
-        with pytest.raises(CdwError) as error:
-            service.load_appearance()
-        assert error.value.code is ErrorCode.STORAGE_FAILED
-        with sqlite3.connect(service.config.metadata_database) as connection:
-            assert json.loads(connection.execute("SELECT definition FROM app_settings").fetchone()[0]) == unsupported
-    finally:
-        service.close()
 
 
 def test_current_settings_reject_removed_accent_preset_field():

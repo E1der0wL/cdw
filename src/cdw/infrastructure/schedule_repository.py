@@ -135,9 +135,8 @@ class ScheduleRepository:
             history = [self._run(row) for row in rows]
             workflows = {item.id: item for item in
                          (self._decode(WorkflowDefinition, row[0]) for row in connection.execute(self.LIST_WORKFLOWS_SQL))}
-            presets = dict(connection.execute("SELECT id,name FROM presets"))
             tasks = dict(connection.execute("SELECT id,name FROM workspace_tasks"))
-        return entries, history, workflows, presets, tasks
+        return entries, history, workflows, tasks
 
     def list_schedules(self):
         with self.database.connect() as connection:

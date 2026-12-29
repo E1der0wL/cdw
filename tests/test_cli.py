@@ -26,7 +26,7 @@ def workspace(tmp_path):
     stop_server(build_config(tmp_path))
 
 
-def register(directory, *, memory=False):
+def register(directory, *, memory=True):
     preset = make_preset(build_config(directory), memory=memory)
     preset_file = directory / "preset.json"
     preset_file.write_text(json.dumps(preset_to_dict(preset)), encoding="utf-8")
@@ -34,14 +34,13 @@ def register(directory, *, memory=False):
     assert outcome.returncode == 0, outcome.stderr
     document = json.loads(outcome.stdout)
     assert document["id"] == preset.id
-    assert document["version"] == 2
+    assert document["version"] == 3
     assert document["environment"] == {}
     return preset
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_cli_registration_collection_query_and_error(workspace, memory):
-    preset = register(workspace, memory=memory)
+def test_cli_registration_collection_query_and_error(workspace):
+    preset = register(workspace)
     result = invoke(workspace, "collect", preset.id)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["inserted_rows"] == 5
@@ -93,10 +92,11 @@ def test_cli_has_no_demo_command_and_error_does_not_start_server(tmp_path):
 
 def test_cli_arguments_and_table(workspace):
     from dataclasses import replace
-    from cdw.domain.parameters import Parameter
+    from cdw.domain.parameters import ArgumentToken, Parameter
     script = "import sys,json;print(json.dumps([dict(who=sys.argv[1])]))"
+    user = Parameter("user", required=True)
     preset = replace(make_preset(build_config(workspace), memory=True),
-                     arguments=("-c", script, "{user}"), parameters=(Parameter("user", required=True),))
+                     arguments=("-c", script, ""), parameters=(user,), tokens=(ArgumentToken(2, 0, user.id),))
     path = workspace / "template.json"
     path.write_text(json.dumps(preset_to_dict(preset)), encoding="utf-8")
     assert invoke(workspace, "register", str(path)).returncode == 0

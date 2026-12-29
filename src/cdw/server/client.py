@@ -39,8 +39,7 @@ class ServerClient:
             with self.endpoint.connect(descriptor, timeout=timeout) as connection:
                 self.codec.send(connection, {"version": self.codec.VERSION, "token": descriptor["token"]})
                 self.codec.send(connection, {"session": self.session, "method": method,
-                                             "arguments": arguments, "keywords": keywords, "chunked_response": True,
-                                             "row_batches": method == "job"})
+                                             "arguments": arguments, "keywords": keywords})
                 try:
                     response = receive_response(self.codec, connection, _cancel)
                 except (TypeError, KeyError) as error:
@@ -48,20 +47,8 @@ class ServerClient:
         except (OSError, ValueError, KeyError) as error:
             raise CdwError(ErrorCode.INTERNAL, tr("server.connection_failed").format(details=str(error))) from error
         if not response["ok"]:
-            code = ErrorCode(response["error_code"])
-            details = response["details"]
-            if code is ErrorCode.INTERNAL and self._unsupported_mappings(details):
-                details = tr("server.incompatible_mappings")
-            raise CdwError(code, details)
+            raise CdwError(ErrorCode(response["error_code"]), response["details"])
         return response["result"]
-
-    @staticmethod
-    def _unsupported_mappings(details):
-        # Earlier servers may reject either the nested class or the ParseSpec field.
-        return isinstance(details, str) and (
-            details.strip("'\"") in ("cdw.domain.value_mapping.ValueMapping", "cdw.domain.value_mappings.ValueMapping")
-            or ("ParseSpec" in details and "unexpected keyword argument 'value_mappings'" in details)
-        )
 
     def status(self):
         try:

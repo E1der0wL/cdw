@@ -21,7 +21,7 @@ from cdw.application.tasks import TaskService
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, CommandMode, ErrorCode, ExecutionPolicy, QueryResult
 from cdw.domain.filtering import ColumnKind
-from cdw.domain.tasks import TaskDefinition, TaskInputContext, TaskInputFormat, migrate_task_document_v1
+from cdw.domain.tasks import TaskDefinition, TaskInputContext, TaskInputFormat
 from cdw.ui.task_dialog import TaskDialog
 from cdw.ui.pages.tasks import TasksPage
 
@@ -135,20 +135,9 @@ def test_none_input_rejects_reserved_file_placeholder():
         definition(input_format=TaskInputFormat.NONE)
 
 
-def test_task_contract_roundtrip_and_explicit_v1_migration():
+def test_task_contract_roundtrip():
     task = definition(environment={"SAVED": "custom"})
     assert TaskDefinition.from_dict(task.to_dict()) == task
-    legacy = task.to_dict()
-    legacy["version"] = 1
-    del legacy["command_mode"]
-    del legacy["script"]
-    with pytest.raises(ValueError):
-        TaskDefinition.from_dict(legacy)
-    upgraded = migrate_task_document_v1(legacy, {"PATH": "/usr/bin", "SAVED": "baseline"})
-    restored = TaskDefinition.from_dict(upgraded)
-    assert restored.environment == {"PATH": "/usr/bin", "SAVED": "custom"}
-    assert restored.command_mode is CommandMode.DIRECT
-    assert legacy["environment"] == {"SAVED": "custom"}
 
 
 def test_shell_task_input_is_one_quoted_argument():

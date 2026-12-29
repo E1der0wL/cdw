@@ -129,7 +129,6 @@ def main():
             working_directory=None, environment={"SAMPLE": "x" * 1024},
             output_format=OutputFormat.CSV, encoding="utf-8", csv_delimiter=",",
             storage=StorageTarget(StorageMode.MEMORY, None), table_name="sample",
-            execution=config.execution_policy,
             parsing=ParseSpec(default_rules=True),
         )
         try:
@@ -153,7 +152,7 @@ def main():
         )).encode()
         parser = OutputParser()
         measure("parse 10000 timestamps", lambda: parser.parse(raw, preset))
-        plain = replace(preset, parsing=ParseSpec(infer_types=False))
+        plain = replace(preset, parsing=ParseSpec())
         measure("parse 10000 string rows", lambda: parser.parse(raw, plain))
         labels = tuple(f"host_{i % 100}" for i in range(100000))
         predicate = compile_filter(ColumnKind.TEXT, ColumnFilter(FilterOperator.CONTAINS, "ST_1"))

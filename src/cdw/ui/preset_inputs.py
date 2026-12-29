@@ -5,7 +5,7 @@ import os
 import shlex
 
 from cdw.config import DEFAULT_CSV_DELIMITER
-from cdw.domain.contracts import CommandMode, OutputFormat, Preset, StorageMode, StorageTarget
+from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget
 from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.domain.value_mappings import ValueMapping
@@ -55,19 +55,12 @@ def split_command_line(text: str) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class Chip:
-    parameters: tuple[Parameter, ...]
+    parameter: Parameter
     option: str = ""
-    legacy_group: tuple[str, ...] = ()
-
-    @property
-    def name(self):
-        return self.parameters[0].name
 
     @property
     def label(self):
-        if self.legacy_group:
-            return " ".join(self.legacy_group)
-        return (self.option + " " if self.option else "") + self.name
+        return (self.option + " " if self.option else "") + self.parameter.name
 
 
 def _separator(text):
@@ -92,10 +85,10 @@ class TokenCommand:
             prefix, *pieces = arg.split(marker)
             for piece in pieces:
                 chip = chips[len(slots)]
-                for spec in chip.parameters:
-                    if parameters.setdefault(spec.name, spec) != spec:
-                        raise InvalidCommandLine(tr("args.duplicate"))
-                slots.append(ArgumentToken(i, len(prefix), chip.name, chip.option, chip.legacy_group))
+                spec = chip.parameter
+                if parameters.setdefault(spec.name, spec) != spec:
+                    raise InvalidCommandLine(tr("args.duplicate"))
+                slots.append(ArgumentToken(i, len(prefix), spec.id, chip.option))
                 prefix += piece
             args[i] = prefix
         return (executable, *args), tuple(parameters.values()), tuple(slots)
@@ -109,10 +102,10 @@ class TokenCommand:
             arg = args[slot.index]
             args[slot.index] = arg[:slot.offset] + marker + arg[slot.offset:]
         pieces = format_command_line((executable, *args)).split(marker)
-        specs = {p.name: p for p in preset.parameters}
+        specs = {p.id: p for p in preset.parameters}
         parts = [pieces[0]]
         for slot, literal in zip(slots, pieces[1:], strict=True):
-            parts.extend((Chip(tuple(specs[k] for k in slot.keys), slot.option, slot.legacy_group), literal))
+            parts.extend((Chip(specs[slot.parameter_id], slot.option), literal))
         return cls(tuple(parts))
 
 
@@ -167,7 +160,7 @@ class ParsingInputs:
             has_header=self.has_header, column_mode=self.column_mode,
             column_count=int(self.count) if fixed else None,
             column_names=tuple(self.names.splitlines()) if fixed else (),
-            delimiter_mode=self.delimiter_mode, infer_types=False,
+            delimiter_mode=self.delimiter_mode,
             unit_rules_path=rules.path if rules else None,
             default_rules=rules is not None and rules.path is None,
             min_match_ratio=rules.min_match_ratio if rules else None,
@@ -201,5 +194,5 @@ class PresetInputs:
             environment=self.environment, output_format=self.parsing.output_format,
             encoding=self.encoding.strip(), csv_delimiter=delimiter,
             storage=StorageTarget(StorageMode.MEMORY, None), table_name=self.table.strip(),
-            command_mode=CommandMode.DIRECT, parsing=parsing, parameters=parameters, tokens=tokens,
+            parsing=parsing, parameters=parameters, tokens=tokens,
         )

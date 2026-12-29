@@ -3,19 +3,19 @@
 from qtpy.QtCore import Signal
 
 from cdw.config import DEFAULT_CSV_DELIMITER, DEFAULT_ENCODING
-from cdw.domain.contracts import CommandMode, OutputFormat
+from cdw.domain.contracts import OutputFormat
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.design.spec import LayoutRole
 from cdw.ui.token_editor import CommandTokenEdit
 from cdw.ui.preset_inputs import ParsingInputs, RuleSettings, TAB_LITERAL
 from cdw.ui.preview_panel import PreviewPanel
 from cdw.ui.rules_dialog import RulesDialog
 from cdw.ui.widgets import (
     CdwComboBox, CdwDialog, CdwFormLayout, CdwIconButton,
-    CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
+    CdwHBoxLayout, CdwLineEdit, CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
 )
 
 
@@ -39,8 +39,6 @@ class CommandTab(PresetTab):
         self.table_edit.setObjectName("table_name")
         self.table_edit.setAccessibleDescription(tr("ui.preset_dialog.labels.storage_help"))
         self.form.addRow(tr("ui.preset_dialog.labels.table"), self.table_edit)
-        if preset and preset.command_mode is CommandMode.SHELL:
-            self.content.addWidget(CdwLabel(tr("collection.preset.legacy_shell"), role=TextRole.CAPTION, theme=self.theme))
         self.environment_editor = EnvironmentEditor(theme=self.theme)
         self.content.addWidget(self.environment_editor, 1)
         if preset:
@@ -133,7 +131,7 @@ class ParsingTab(PresetTab):
         self.column_names_edit.setPlainText("\n".join(preset.parsing.column_names))
         self._sync_column_names()
         self.delimiter_mode_combo.setCurrentIndex(self.delimiter_mode_combo.findData(preset.parsing.delimiter_mode))
-        use_rules = self.rules.path or preset.parsing.default_rules or preset.parsing.infer_types
+        use_rules = self.rules.path or preset.parsing.default_rules
         self.infer_types_combo.setCurrentIndex(0 if use_rules else 1)
 
     def inputs(self) -> ParsingInputs:

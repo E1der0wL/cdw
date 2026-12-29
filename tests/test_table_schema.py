@@ -340,21 +340,6 @@ def test_replace_requires_confirmation_and_does_not_change_table_settings(applic
         dialog.close()
 
 
-def test_legacy_table_policy_cannot_override_collection(service, tmp_path):
-    path = service.create_database(tmp_path / "previous.duckdb")
-    service.save_schema(path, definition())
-    with duckdb.connect(path) as db:
-        comment = db.execute("SELECT comment FROM duckdb_tables() WHERE table_name='items'").fetchone()[0]
-        assert "duplicate_policy" not in comment and '"mode"' not in comment
-        legacy = comment.replace('"keys": {', '"mode": "replace", "keys": {"duplicate_policy": "update", ')
-        db.execute(f"COMMENT ON TABLE items IS '{legacy}'")
-    target = Destination(path, "items")
-    upload(service, target, "SELECT 1 id, 'a' tag, 10 val")
-    with pytest.raises(CdwError):
-        upload(service, target, "SELECT 1 id, 'a' tag, 20 val")
-    assert rows(path) == [(1, "a", 10)]
-
-
 @pytest.mark.parametrize("mode", list(WriteMode))
 @pytest.mark.parametrize("match", list(KeyMatch))
 @pytest.mark.parametrize("conflict", list(DuplicatePolicy))
@@ -383,7 +368,7 @@ def test_policy_preserves_constraints_on_disk(service, tmp_path, mode, match, co
 
 
 def test_missing_unregistered_stale_or_incompatible_destinations_do_not_write(service, tmp_path):
-    path = tmp_path / "legacy.duckdb"
+    path = tmp_path / "unregistered.duckdb"
     target = Destination(str(path), "items")
     sql = "SELECT 1 id, 'x' tag, 42 val"
     with pytest.raises(CdwError):
@@ -426,14 +411,7 @@ def test_task_and_upload_have_independent_policies_while_file_is_attached(servic
     upload(service, target, "SELECT 1 id, 'a' tag, 20 val")
     source = PlanSource("incoming", path=path, schema="main", table="incoming")
     plan = TaskPlan((source,), destination=target)
-    legacy = plan.to_dict()
-    legacy["destination"].pop("duplicate_policy")
-    legacy["destination"].update(mode="replace", keys={"duplicate_policy": "ignore"})
-    assert TaskPlan.from_dict(legacy).destination == replace(target, mode=WriteMode.REPLACE)
-    legacy["destination"].pop("mode")
-    assert TaskPlan.from_dict(legacy) == plan
-    legacy["destination"].pop("keys")
-    assert TaskPlan.from_dict(legacy).destination.duplicate_policy == DuplicatePolicy.ERROR
+    assert TaskPlan.from_dict(plan.to_dict()) == plan
     task = service.tasks.save_task(save_task(plan))
     service.tasks.run_task(task.id)
     assert service.read_database(path, "main", "items", None).rows == ((1, "a", 20),)

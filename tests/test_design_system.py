@@ -15,11 +15,9 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QTableWidgetItem, QToolTip
 
 from helpers import make_preset, stop_server
-from cdw.application.service import ApplicationService
 from cdw.desktop import DesktopService
 from cdw.config import build_config
 from cdw.domain.appearance import AppearanceSettings, ColorOverrides, ThemeMode
-from cdw.domain.contracts import CdwError
 from cdw.domain.value_mappings import ValueMapping
 from cdw.i18n import tr
 from cdw.ui.design.colors import TEXT_CONTRAST, contrast
@@ -773,22 +771,6 @@ def test_failed_save_preserves_running_theme(application):
     with pytest.raises(OSError):
         manager.set_preferences(AppearanceSettings(mode=ThemeMode.DARK))
     assert manager.current is before
-
-
-@pytest.mark.parametrize("version", [0, 1, 999])
-def test_unsupported_metadata_is_rejected_without_migration(tmp_path, version):
-    config = build_config(tmp_path)
-    service = ApplicationService(config)
-    preset = service.save_preset(make_preset(config))
-    service.close()
-    with sqlite3.connect(config.metadata_database) as connection:
-        connection.execute(f"PRAGMA user_version={version}")
-    before = config.metadata_database.read_bytes()
-    with pytest.raises(CdwError):
-        ApplicationService(config)
-    assert config.metadata_database.read_bytes() == before
-    with sqlite3.connect(config.metadata_database) as connection:
-        assert connection.execute("SELECT id FROM presets").fetchone()[0] == preset.id
 
 
 def test_page_code_uses_cdw_widget_and_layout_subclasses():

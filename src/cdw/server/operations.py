@@ -6,8 +6,6 @@ from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.remote import JOB_POLICIES, RemoteApi
 from cdw.application.interactive import InteractiveTasks
 from cdw.domain.schedules import WorkflowRunState
-from cdw.domain.tasks import TaskInputContext, TaskInputFormat
-from cdw.domain.workspace import ExportFormat
 from cdw.i18n import tr
 
 
@@ -61,83 +59,45 @@ class ClientOperations:
 
 
 class WorkflowRunner:
-    def __init__(self, service, tasks, schedules, queue, reservations, results):
-        self.service = service
+    def __init__(self, tasks, schedules, queue, reservations):
         self.tasks = tasks
         self.schedules = schedules
         self.queue = queue
         self.reservations = reservations
-        self.results = results
 
     def launch(self, request):
         workflow = self.schedules.get_workflow(request.workflow_id)
-        preset = self.service.get_preset(workflow.preset_id) if workflow.preset_id else None
-        task = self.tasks.get_task(workflow.task_id) if workflow.task_id else None
-        resource = self.reservations.table(preset) if preset else ("task", task.id)
-        keys = (("workflow", workflow.id), resource)
+        task = self.tasks.get_task(workflow.task_id)
+        keys = (("workflow", workflow.id), ("task", task.id))
         if not self.reservations.acquire(*keys):
             self.schedules.skipped_overlap(request)
             return
         try:
-            work = partial(self._execute, request, workflow, preset, task, keys)
+            work = partial(self._execute, request, task, keys)
             self.queue.submit("workflow", work, "scheduler", identifier=request.id)
         except Exception:
             self.reservations.release(*keys)
             raise
 
-    def _execute(self, request, workflow, preset, task, keys, cancel, progress):
-        snapshot = None
-        collection = None
-        failure = WorkflowRunState.COLLECTION_FAILED
+    def _execute(self, request, task, keys, cancel, progress):
         try:
             self.schedules.start_run(request)
-            if preset is None:
-                failure = WorkflowRunState.TASK_FAILED
-                if task.plan:
-                    if task.plan.destination:
-                        failure = WorkflowRunState.FILE_FAILED
-                    outcome = self.tasks.run_plan(task, cancel, progress, request.id)
-                else:
-                    outcome = self.tasks.run_definition(task, None, cancel)
-                self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED,
-                                          stdout=outcome.stdout, stderr=outcome.stderr)
-                return request.id
-            collection = self.service.collect_definition(preset, cancel, progress)
-            if workflow.file_path:
-                failure = WorkflowRunState.FILE_FAILED
-                if cancel.is_set():
-                    raise CdwError(ErrorCode.CANCELLED)
-                self.service.save_collection_file(preset, workflow.file_path, workflow.file_mode, workflow.file_keys)
-            if task is not None:
-                if cancel.is_set():
-                    raise CdwError(ErrorCode.CANCELLED)
-                failure = WorkflowRunState.TASK_FAILED
-                if task.input_format is not TaskInputFormat.NONE:
-                    snapshot = self.service.collection_snapshot(preset, cancel)
-                context = TaskInputContext(run_id=request.id, table_name=preset.table_name, collected_at=collection.finished_at)
-                progress(None)
-                if task.input_format is TaskInputFormat.DUCKDB:
-                    outcome = self.tasks.run_database(task, lambda path: self.service.export_result(
-                        snapshot.id, path, ExportFormat.DUCKDB), cancel, context=context)
-                else:
-                    outcome = self.tasks.run_definition(task, snapshot.result if snapshot else None, cancel, context=context)
-                self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED, collection_run_id=collection.run_id,
-                                          stdout=outcome.stdout, stderr=outcome.stderr)
+            if task.plan:
+                outcome = self.tasks.run_plan(task, cancel, progress, request.id)
             else:
-                self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED, collection_run_id=collection.run_id,
-                                          stderr=collection.stderr)
+                outcome = self.tasks.run_definition(task, None, cancel)
+            self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED,
+                                      stdout=outcome.stdout, stderr=outcome.stderr)
             return request.id
         except Exception as error:
-            state = (WorkflowRunState.CANCELLED if isinstance(error, CdwError) and error.code is ErrorCode.CANCELLED
-                     else failure)
+            if isinstance(error, CdwError) and error.code is ErrorCode.CANCELLED:
+                state = WorkflowRunState.CANCELLED
+            elif task.plan and task.plan.destination:
+                state = WorkflowRunState.FILE_FAILED
+            else:
+                state = WorkflowRunState.TASK_FAILED
             details = f"{error}\n{error.details}".strip() if isinstance(error, CdwError) else str(error)
-            self.schedules.finish_run(request.id, state, collection_run_id=collection.run_id if collection else None,
-                                      details=details)
+            self.schedules.finish_run(request.id, state, details=details)
             raise
         finally:
-            try:
-                if snapshot is not None:
-                    self.results.register("scheduler", snapshot.id)
-                    self.results.discard(snapshot.id)
-            finally:
-                self.reservations.release(*keys)
+            self.reservations.release(*keys)

@@ -65,16 +65,14 @@ class TaskInputContext:
 
 @dataclass(frozen=True)
 class TaskDefinition:
-    TASK_VERSION = 4
-    PREVIOUS_VERSION = 1
+    TASK_VERSION = 5
     INVALID_TASK = tr("domain.tasks.invalid_task")
     MISSING_INPUT = tr("tasks.validation.missing_input")
     UNEXPECTED_INPUT = tr("tasks.validation.unexpected_input")
     QUOTED_SHELL_INPUT = tr("tasks.validation.shell_input")
     INVALID_INPUT_FORMAT = tr("tasks.validation.input_format")
-    V1_FIELDS = frozenset(("id", "name", "executable", "arguments", "working_directory", "environment",
-                           "input_format", "csv_delimiter", "execution"))
-    TASK_FIELDS = V1_FIELDS | {"command_mode", "script"}
+    TASK_FIELDS = frozenset(("id", "name", "executable", "arguments", "working_directory", "environment",
+                           "input_format", "csv_delimiter", "execution", "command_mode", "script"))
     EXECUTION_FIELDS = frozenset(("timeout_seconds", "max_output_bytes"))
 
     id: str
@@ -180,47 +178,21 @@ class TaskDefinition:
     @classmethod
     def from_dict(cls, data: dict) -> "TaskDefinition":
         if (not isinstance(data, dict) or type(data.get("version")) is not int
-                or data["version"] not in (2, 3, cls.TASK_VERSION)):
+                or data["version"] != cls.TASK_VERSION):
             raise ValueError(cls.INVALID_TASK)
         values = dict(data)
-        version = values.pop("version")
-        plan = None
-        if version == 3 or version == cls.TASK_VERSION and "plan" in values:
-            plan = TaskPlan.from_dict(values.pop("plan", None))
+        del values["version"]
+        plan = TaskPlan.from_dict(values.pop("plan")) if "plan" in values else None
         if set(values) != cls.TASK_FIELDS:
             raise ValueError(cls.INVALID_TASK)
-        if version < cls.TASK_VERSION and values["input_format"] == "json":
-            # Versions 1–3 only had the typed CDW JSON envelope.
-            values["input_format"] = TaskInputFormat.CDW_JSON
         values["input_format"] = TaskInputFormat(values["input_format"])
         values["command_mode"] = CommandMode(values["command_mode"])
         execution = values["execution"]
         if execution is not None:
             if not isinstance(execution, dict) or set(execution) != cls.EXECUTION_FIELDS:
                 raise ValueError(cls.INVALID_TASK)
-            policy = ExecutionPolicy(**execution)
-            values["execution"] = policy if version == cls.TASK_VERSION else None
-        task = cls(**values, plan=plan)
-        if version < cls.TASK_VERSION and task.requires_input:
-            # Historical file consumers always required a path argument. Retain
-            # validation on import so incomplete profiles fail atomically.
-            if not any(INPUT_PLACEHOLDER in arg for arg in task.command.argv[1:]):
-                raise ValueError(cls.INVALID_TASK)
-        return task
-
-
-def migrate_task_document_v1(data: dict, baseline_environment: Mapping[str, str]) -> dict:
-    """One-time migration called by the database upgrade, never by the reader."""
-    if (not isinstance(data, dict) or type(data.get("version")) is not int
-            or data["version"] != TaskDefinition.PREVIOUS_VERSION
-            or set(data) != TaskDefinition.V1_FIELDS | {"version"}
-            or not isinstance(data.get("environment"), dict)):
-        raise ValueError(TaskDefinition.INVALID_TASK)
-    environment = dict(baseline_environment)
-    environment.update(data["environment"])
-    upgraded = dict(data, version=2, environment=environment,
-                    command_mode=CommandMode.DIRECT.value, script="")
-    return TaskDefinition.from_dict(upgraded).to_dict()
+            values["execution"] = ExecutionPolicy(**execution)
+        return cls(**values, plan=plan)
 
 
 @dataclass(frozen=True)

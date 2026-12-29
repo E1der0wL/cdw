@@ -64,9 +64,8 @@ class TaskRepository:
         with self.database.connect() as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
-                for preset, in self._references(connection, task.id):
-                    if (preset and task.plan) or (not preset and task.requires_input and not task.plan):
-                        raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
+                if task.requires_input and not task.plan and self._references(connection, task.id).fetchone():
+                    raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
                 connection.execute(TaskRepository.SAVE_SQL, (task.id, task.name, json.dumps(task.to_dict(), ensure_ascii=False)))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.STORAGE_FAILED, TaskRepository.DUPLICATE_TASK) from exc
@@ -74,7 +73,7 @@ class TaskRepository:
 
     @staticmethod
     def _references(connection, task_id):
-        return connection.execute("""SELECT json_extract(w.definition, '$.preset_id')
+        return connection.execute("""SELECT 1
             FROM workflows w JOIN schedules s ON s.workflow_id = w.id
             WHERE json_extract(w.definition, '$.task_id')=?""", (task_id,))
 

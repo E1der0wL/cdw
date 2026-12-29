@@ -17,11 +17,8 @@ def _with_rows(job, rows):
     return replace(job, result=replace(snapshot, result=replace(snapshot.result, rows=rows)))
 
 
-def send_response(codec, connection, request, result):
-    chunked = request.get("chunked_response") is True
-    # An older client expects one JSON document even when byte chunking is enabled.
-    if (chunked and request.get("row_batches") is True and isinstance(result, JobView)
-            and isinstance(result.result, QuerySnapshot)):
+def send_response(codec, connection, result):
+    if isinstance(result, JobView) and isinstance(result.result, QuerySnapshot):
         table = result.result.result
         size = min(MAX_BATCH_ROWS, max(1, MAX_BATCH_CELLS // max(1, len(table.columns))))
         if len(table.rows) > size:
@@ -30,7 +27,7 @@ def send_response(codec, connection, request, result):
             for start in range(0, len(table.rows), size):
                 codec.send(connection, table.rows[start:start + size], chunked=True)
             return
-    codec.send(connection, {"ok": True, "result": result}, chunked=chunked)
+    codec.send(connection, {"ok": True, "result": result}, chunked=True)
 
 
 def receive_response(codec, connection, cancel=None):

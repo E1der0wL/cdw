@@ -3,13 +3,11 @@
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
-import duckdb
 import polars as pl
 import pytest
 
-from cdw.application.service import ApplicationService
 from cdw.config import build_config
-from cdw.domain.contracts import CdwError, ErrorCode, QueryPolicy, RunState
+from cdw.domain.contracts import CdwError, ErrorCode, QueryPolicy
 from cdw.domain.workspace import WorkspaceSource
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET
 from cdw.infrastructure.duckdb_store import DuckDBStore
@@ -27,8 +25,8 @@ def store():
 
 def test_generated_names_keep_the_same_target_across_default_databases(tmp_path):
     session = DuckDBSession()
-    file = make_preset(build_config(tmp_path))
-    preset = file.in_memory()
+    file = make_preset(build_config(tmp_path), memory=False)
+    preset = make_preset(build_config(tmp_path))
     try:
         db = session.connection(preset.storage)
         db.execute("CREATE TABLE source.host_inventory AS SELECT 1 id")
@@ -101,44 +99,6 @@ def test_snapshot_access_requires_owner_and_close_clears_old_ids(store):
         store.result_snapshot(snapshot.id)
     assert failure.value.code is ErrorCode.NOT_FOUND
     assert store.query_workspace(None, "SELECT 2", []).result.rows == ((2,),)
-
-
-def test_recovery_retries_unreadable_commit_without_rerunning_command(tmp_path, monkeypatch):
-    config = build_config(tmp_path)
-    preset = make_preset(config)
-    app = ApplicationService(config)
-    try:
-        for identifier in ("committed", "absent"):
-            app.metadata.start_run(identifier, preset, "2026-01-01T00:00:00+00:00")
-            app.metadata.set_stage(identifier, RunState.SAVING)
-        app.metadata.start_run("early", preset, "2026-01-01T00:00:00+00:00")
-        app._store.write(preset, pl.DataFrame({"id": [1, 2]}), "committed")
-    finally:
-        app.close()
-
-    def unavailable(*args, **kwargs):
-        raise duckdb.IOException("temporary read failure")
-
-    app = ApplicationService(config)
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(DuckDBSession, "connection", unavailable)
-            app.recover()
-        runs = {run.id: run for run in app.list_runs()}
-        assert runs["early"].state is RunState.INTERRUPTED
-        assert runs["committed"].state is RunState.SAVING
-        assert runs["committed"].finished_at is None and runs["committed"].details
-        app.metadata.start_run("active", preset, "2026-01-01T00:00:01+00:00")
-        app.metadata.set_stage("active", RunState.SAVING)
-        app.retry_recovery()
-        runs = {run.id: run for run in app.list_runs()}
-        assert runs["active"].state is RunState.SAVING
-        assert runs["committed"].state is RunState.SUCCEEDED
-        assert runs["committed"].row_count == 2 and runs["committed"].error_code is None
-        assert runs["absent"].state is RunState.INTERRUPTED
-        assert len(runs) == 4
-    finally:
-        app.close()
 
 
 def test_clipboard_formats_share_a_single_selection_read(store, monkeypatch):

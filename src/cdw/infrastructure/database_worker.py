@@ -10,7 +10,7 @@ from cdw.infrastructure.duckdb_store import DuckDBStore
 class DatabaseWorker:
     THREAD_NAME = "cdw-database"
     METHODS = frozenset(("write", "query", "tables", "committed", "query_workspace", "workspace_tables", "pivot_result",
-                         "workspace_columns", "database_tables", "read_database", "save_database", "save_collection_file",
+                         "workspace_columns", "database_tables", "read_database", "save_database",
                          "attach_database", "detach_database", "linked_tables",
                          "create_database", "schema_tables", "table_schema", "save_schema", "workspace_definition",
                          "read_arrow", "collect_arrow", "upload_result", "stage_grid", "save_grid", "transform_sheet", "upload_grid",

@@ -9,6 +9,7 @@ from qtpy.QtGui import QTextCursor
 from qtpy.QtTest import QTest
 
 from cdw.domain.contracts import CdwError, ExecutionPolicy
+from cdw.domain.schedules import WorkflowDefinition, WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.serialization import preset_to_dict, preset_from_dict
@@ -20,15 +21,19 @@ from cdw.ui.parameters import ParameterDialog, ParameterEdit
 from cdw.ui.plan_editor import SourcePicker
 from cdw.ui.preset_dialog import PresetDialog
 from helpers import make_preset
+from test_task_plans import wait_for
 from test_result_workflow_ui import application, idle, modal, query, window
 
 
 def template(service):
     program = "import json,sys;print(json.dumps([dict(who=sys.argv[1],argc=len(sys.argv))]))"
+    user = Parameter("user", required=True)
+    queue = Parameter("queue")
+    flag = Parameter("flag", kind="checkbox", checked="-r")
     return replace(make_preset(service.config, memory=True),
-                   arguments=("-c", program, "{user}", "[-q", "{queue}]", "{flag}"),
-                   parameters=(Parameter("user", required=True), Parameter("queue"),
-                               Parameter("flag", kind="checkbox", checked="-r")))
+                   arguments=("-c", program, "", "", ""), parameters=(user, queue, flag),
+                   tokens=(ArgumentToken(2, 0, user.id), ArgumentToken(3, 0, queue.id, "-q"),
+                           ArgumentToken(4, 0, flag.id)))
 
 
 def test_argument_binding_and_persistence(window):
@@ -139,29 +144,11 @@ def test_editor_delete_undo_and_clipboard(application, window):
     dialog.reject()
 
 
-def test_old_templates_import_into_explicit_slots(window):
-    old = template(window.service)
-    assert old.tokens[1].option == "-q"
-    dialog = PresetDialog(window.service, old, parent=window)
-    args = {"user": "kim", "queue": "alpha", "flag": "true"}
-    assert dialog._candidate().bind(args).arguments == old.bind(args).arguments
-    assert dialog._candidate().bind({"user": "kim"}).arguments == old.bind({"user": "kim"}).arguments
-    dialog.reject()
-    group = replace(make_preset(window.service.config, memory=True),
-                    arguments=("[--q={q}", "-u", "{user}]", "{user}"),
-                    parameters=(Parameter("q"), Parameter("user")))
-    assert group.bind({"user": "a"}).arguments == ("a",)
-    assert group.bind({"user": "a", "q": "b"}).arguments == ("--q=b", "-u", "a", "a")
-    dialog = PresetDialog(window.service, group, parent=window)
-    assert dialog._candidate().bind({"user": "a", "q": "b"}).arguments == ("--q=b", "-u", "a", "a")
-    dialog.reject()
-
-
 def test_literal_and_token_in_same_argument_across_process_and_metadata(window):
     s = window.service
     script = "import sys,json;print(json.dumps([dict(who=sys.argv[1],argc=len(sys.argv))]))"
     prefix = "한글/{user}/[abc]/"
-    token = Chip((Parameter("user", required=True),))
+    token = Chip(Parameter("user", required=True))
     line = TokenCommand(('python -c "' + script + '" ' + prefix, token, "/{user}"))
     argv, definitions, slots = line.parse()
     preset = replace(make_preset(s.config, memory=True), arguments=argv[1:], parameters=definitions, tokens=slots)
@@ -174,21 +161,9 @@ def test_literal_and_token_in_same_argument_across_process_and_metadata(window):
     assert s.query(preset.id, "select who, argc from source.host_inventory").rows == (
         (prefix + raw + "/{user}", 2),)
     with pytest.raises(CdwError):
-        replace(preset, tokens=(ArgumentToken(1000, 0, "user"),))
+        replace(preset, tokens=(ArgumentToken(1000, 0, token.parameter.id),))
     with pytest.raises(CdwError):
-        replace(preset, tokens=(ArgumentToken(2, 0, "user", "-u"),))
-
-
-def test_legacy_json_only_converts_declared_presets(window):
-    document = preset_to_dict(make_preset(window.service.config, memory=True))
-    document["arguments"] = ["[-q", "{queue}]", "{user}"]
-    assert preset_from_dict(document).bind().arguments == tuple(document["arguments"])
-    document["parameters"] = [{"name": "queue"}, {"name": "user", "required": True}]
-    imported = preset_from_dict(document)
-    assert len(imported.tokens) == 2
-    assert imported.bind({"user": "kim"}).arguments == ("kim",)
-    assert imported.bind({"user": "kim", "queue": "normal"}).arguments == ("-q", "normal", "kim")
-    assert preset_from_dict(preset_to_dict(imported)) == imported
+        replace(preset, tokens=(ArgumentToken(2, 0, token.parameter.id, "-u"),))
 
 
 def test_collect_arguments_into_two_tables(application, window):
@@ -212,7 +187,7 @@ def test_collect_arguments_into_two_tables(application, window):
     assert page.schema_tree.topLevelItem(0).childCount() >= 2
 
 
-def test_task_inputs_distinct_and_restored(window, tmp_path):
+def test_task_inputs_distinct_and_restored(application, window, tmp_path):
     s = window.service
     p = s.save_preset(template(s))
     picker = SourcePicker(s.tasks, None, window)
@@ -224,17 +199,57 @@ def test_task_inputs_distinct_and_restored(window, tmp_path):
     again = SourcePicker(s.tasks, source, window)
     assert again.inputs.fields["user"].text() == "Alice"
     again.reject()
-    other = PlanSource("b", preset_id=p.id, parameters=(("user", "Bob"),))
+    other = PlanSource("b", preset_id=p.id, parameters=((p.parameters[0].id, "Bob"),))
     assert source.key != other.key
-    plan = TaskPlan((source, other), manual=True, sql="select a.who, b.who from a cross join b")
+    plan = TaskPlan((source, other), (dict(kind="sql", name="joined", input="a",
+                                           sql="select a.who, b.who from a cross join b"),))
     assert TaskPlan.from_dict(json.loads(json.dumps(plan.to_dict()))) == plan
     assert s.tasks.preview_plan(plan)[0].rows == (("Alice", "Bob"),)
     task = TaskDefinition("params", "Parameters", sys.executable,
         ("-c", "import sys; print(open(sys.argv[1], encoding='utf8').read())", "{input}"),
         str(tmp_path), dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(10, 65536), plan=plan)
-    s.tasks.save_task(task)
-    assert s.tasks.get_task(task.id).plan == plan
+    saved = s.tasks.save_task(task)
+    assert saved.plan.sources[1].parameters == ((p.parameters[0].id, "Bob"),)
+    workflow = s.schedules.save_workflow(WorkflowDefinition("nightly", "Nightly", task.id))
+    user_id = p.parameters[0].id
+    assert [dict(src.parameters)[user_id] for src in saved.plan.sources] == ["Alice", "Bob"]
+    dialog = PresetDialog(s, p, parent=window)
+    dialog.show()
+    editor = dialog.command_edit
+    pos, _ = next(editor._objects())
+    modal(application, lambda: editor.edit_parameter(pos), ParameterEdit, lambda f: f.name.setText("owner"))
+    dialog.save_button.click()
+    assert dialog.saved_preset, dialog.feedback.text()
+    renamed = s.get_preset(p.id)
+    assert renamed.parameters[0].name == "owner"
+    assert renamed.parameters[0].id == user_id
+    assert s.tasks.get_task(task.id) == saved
+    again = SourcePicker(s.tasks, saved.plan.sources[0], window)
+    assert again.inputs.fields["owner"].text() == "Alice"
+    again.reject()
+    assert s.tasks.preview_plan(saved.plan, refresh=True)[0].rows == (("Alice", "Bob"),)
     assert json.loads(s.tasks.run_task(task.id).stdout)["rows"] == [["Alice", "Bob"]]
+    s.schedules.start_server()
+    run_id = s.schedules.run_workflow(workflow.id)
+    wait_for(lambda: s.schedules.get_run(run_id).finished_at)
+    record = s.schedules.get_run(run_id)
+    assert record.state == WorkflowRunState.SUCCEEDED, record.details
+    assert json.loads(record.stdout)["rows"] == [["Alice", "Bob"]]
+
+
+def test_id_conflicts_and_deleted_inputs(window):
+    p = template(window.service)
+    user, queue, flag = p.parameters
+    assert len({user.id, queue.id, flag.id}) == 3
+    with pytest.raises(CdwError):
+        replace(p, parameters=(user, replace(queue, id=user.id), flag))
+    with pytest.raises(CdwError):
+        p.bind({user.id: "a", "user": "b"})
+    fresh = Parameter("user")
+    replacement = replace(p, parameters=(fresh, queue, flag),
+                          tokens=(replace(p.tokens[0], parameter_id=fresh.id), *p.tokens[1:]))
+    with pytest.raises(CdwError):
+        replacement.bind({user.id: "a"})
 
 
 def test_type_alignment_and_atomic_paste(application, window):

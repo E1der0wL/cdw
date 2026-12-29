@@ -59,6 +59,10 @@ def register_table(target, fields):
         files.save_schema(target.path, definition, None, ())
 
 
+def sql_plan(sources, sql):
+    return TaskPlan(sources, (dict(kind="sql", name="output", sql=sql, input=sources[0].alias),))
+
+
 def wait_for(check):
     deadline = time.monotonic() + 15
     while not check() and time.monotonic() < deadline:
@@ -86,7 +90,7 @@ def test_merge_and_branching(tmp_path, sources, mode, expected):
     if mode != "append":
         assert {r[0]: r[2] for r in result.rows} == ({1: 18, 2: 30, 3: 15} if mode == "update" else {1: 10, 2: 22, 3: 15})
     assert schemas["joined"] == ("id", "status", "cpu", "username")
-    assert sorted(service.preview_plan(replace(plan, sql=generated, manual=True))[0].rows) == sorted(result.rows)
+    assert sorted(service.preview_plan(sql_plan(sources, generated))[0].rows) == sorted(result.rows)
     if mode != "append":
         merge = dict(merge, keys=["id", "cpu"], match="any")
         result, _, generated, _ = service.preview_plan(replace(plan, steps=(merge,)))
@@ -105,14 +109,14 @@ def test_join_group_sort_filter_and_full_preview(tmp_path, sources):
              dict(kind="sort", name="sorted", input="by user", sort=[["total", "desc"]]))
     plan = TaskPlan(sources[:2], steps)
     assert service.preview_plan(plan)[0].rows == (("lee", 22, 1), ("kim", 18, 1))
-    manual = replace(plan, manual=True, sql="select * from jobs cross join range(1000)")
-    preview = service.preview_plan(manual)[0]
+    statement = "select * from jobs cross join range(1000)"
+    preview = service.preview_plan(sql_plan(plan.sources, statement))[0]
     assert not preview.truncated and len(preview.rows) == 3000
-    assert len(service.preview_plan(replace(manual, sql=manual.sql + " LIMIT 25"))[0].rows) == 25
-    assert service.preview_plan(replace(manual, sql="select count(*) from jobs cross join range(1000)"))[0].rows == ((3000,),)
+    assert len(service.preview_plan(sql_plan(plan.sources, statement + " LIMIT 25"))[0].rows) == 25
+    assert service.preview_plan(sql_plan(plan.sources, "select count(*) from jobs cross join range(1000)"))[0].rows == ((3000,),)
     for bad in ("drop table jobs", "SELECT 1; SELECT 2", "SELECT * FROM read_csv('missing.csv')"):
         with pytest.raises(CdwError):
-            service.preview_plan(replace(manual, sql=bad))
+            service.preview_plan(sql_plan(plan.sources, bad))
     with pytest.raises(ValueError):
         save_task(replace(plan, steps=()))
 
@@ -298,7 +302,7 @@ def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources,
     register_table(target, [("value", "BIGINT")])
     task = tasks.save_task(save_task(ed.plan(target)))
     assert "LIMIT 1" not in task.plan.sql
-    assert tasks.preview_plan(replace(task.plan, manual=True))[0].rows == ((40,),)
+    assert tasks.preview_plan(sql_plan(task.plan.sources, task.plan.sql))[0].rows == ((40,),)
     dialog.reject()
     tasks.run_task(task.id)
     with duckdb.connect(target.path) as db:
@@ -542,11 +546,11 @@ def test_add_step_switches_from_saved_edit_to_last_checked_step(window, sources,
     dialog.reject()
 
 
-def test_inline_edit_reload_and_unchecked_legacy_step(window, sources):
+def test_inline_edit_reload_and_unchecked_sql_step(window, sources):
     dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
     dialog.show()
     ed = dialog.data_editor
-    step = dict(kind="limit", name="first", input="jobs", count="2", enabled=False)
+    step = dict(kind="sql", name="first", input="jobs", sql='SELECT * FROM "jobs" LIMIT 2', enabled=False)
     ed._commit([sources[0]], [step], source_index=0)
     wait_for(lambda: not ed.preview_busy)
     ed.step_table.cellDoubleClicked.emit(0, 1)
@@ -617,27 +621,6 @@ def test_inline_step_name_is_required_and_unique(window, sources):
     assert ed.steps[1]["name"] == "high cpu" and ed.step_table.item(1, 1).text() == "2"
     assert not ed.step_name.text() and not ed.has_draft
     dialog.reject()
-
-
-def test_legacy_sql_is_an_applied_step_and_draft_does_not_override_it(window, sources, tmp_path, monkeypatch):
-    service = window.service.tasks
-    target = Destination(str(tmp_path / "legacy.duckdb"), "saved")
-    register_table(target, [("id", "INTEGER")])
-    sql = "SELECT id FROM jobs WHERE cpu > 20"
-    original = service.save_task(save_task(TaskPlan((sources[0],), (), sql, True, target)))
-    dialog = TaskDialog(service, original, parent=window.page(PageId.TASKS))
-    dialog.show()
-    ed = dialog.data_editor
-    wait_for(lambda: not ed.preview_busy)
-    assert ed.preview.model().result.rows == ((2,),)
-    assert not ed.has_draft and ed.steps[0]["sql"] == sql
-    ed.sql.setPlainText("SELECT unfinished")
-    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
-    dialog.save_button.click()
-    assert dialog.saved_task, dialog.feedback.text()
-    saved = service.get_task(original.id).plan
-    assert len(saved.steps) == 1 and saved.steps[0]["sql"] == sql
-    assert service.preview_plan(saved)[0].rows == ((2,),)
 
 
 def test_task_table_shows_last_row_for_source_sql_and_step(window, sources):
@@ -1030,15 +1013,15 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     service.tasks.run_task(task.id)
     with duckdb.connect(str(target)) as db:
         assert db.execute("SELECT * FROM summary ORDER BY username").fetchall() == [("kim", 18, 10), ("lee", 22, None)]
-    sched = ScheduleDialog(service.schedules, service, service.tasks, theme=window.theme)
+    sched = ScheduleDialog(service.schedules, service.tasks, theme=window.theme)
     sched.show()
     sched.name_edit.setText("Test timer")
-    assert not sched.preset_combo.isVisible() and sched.task_combo.currentData() == task.id
+    assert sched.task_combo.currentData() == task.id
     sched.enabled_combo.setCurrentIndex(1)
     sched.save_button.click()
     assert sched.saved_schedule, sched.feedback.text()
     key = sched.saved_schedule.definition.workflow_id
-    assert service.schedules.get_workflow(key).preset_id is None
+    assert service.schedules.get_workflow(key).task_id == task.id
     assert task.plan.to_dict()["destination"] == {"path": str(target), "table": "summary",
                                                   "duplicate_policy": "error", "mode": "append"}
     assert not service.schedules.server_status()["running"]
@@ -1063,24 +1046,6 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         service.tasks.delete_task(task.id)
     dialog.deleteLater()
     sched.deleteLater()
-
-
-def test_saved_pivot_still_runs_without_creation_buttons(application, window, sources, tmp_path):
-    tasks = window.service.tasks
-    destination = Destination(str(tmp_path / "legacy.duckdb"), "summary")
-    task = tasks.save_task(save_task(TaskPlan(sources[:2], (JOIN, PIVOT), destination=destination)))
-    dialog = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
-    dialog.show()
-    try:
-        editor = dialog.data_editor
-        for area in (window.page(PageId.SQL).results, editor.actions):
-            assert tr("plan.pivot") not in [b.text() for b in area.findChildren(CdwButton)]
-        assert tr("plan.pivot") not in [action.text() for action in editor.menu.actions()]
-        assert editor.steps[-1]["kind"] == "pivot"
-        wait_for(lambda: editor.worker is None)
-        assert sorted(editor.preview.model().result.rows) == [("kim", 18, 10), ("lee", 22, None)]
-    finally:
-        dialog.reject()
 
 
 def test_result_pivot_respects_selection_and_preserves_source(application, window):
@@ -1144,14 +1109,14 @@ def test_edited_dynamic_pivot_is_a_valid_input_to_next_button(tmp_path, sources)
     service = TaskService(build_config(tmp_path))
     inputs = sources[:2]
     sql = service.plan_sql(inputs, (JOIN, PIVOT)) + " WHERE username = 'lee';"
-    original = TaskPlan(inputs, sql=sql, manual=True)
+    original = sql_plan(inputs, sql)
     expected = service.preview_plan(original)[0]
     assert expected.rows == (("lee", 22, None),)
     base = dict(kind="sql", name="current", sql=sql, input="jobs")
     step = dict(kind="select", name="picked", input="current", columns=["PEND"])
     plan = TaskPlan(inputs, (base, step))
     assert service.preview_plan(plan)[0].rows == ((22,),)
-    assert service.preview_plan(replace(original, sql=service.plan_sql(inputs, plan.steps)))[0].rows == ((22,),)
+    assert service.preview_plan(sql_plan(inputs, service.plan_sql(inputs, plan.steps)))[0].rows == ((22,),)
     for bad in ("DELETE FROM jobs", "SELECT 1; SELECT 2", "SELECT '한글'; DROP TABLE jobs"):
         with pytest.raises(CdwError):
             service.preview_plan(replace(plan, steps=(dict(base, sql=bad),)))

@@ -55,13 +55,12 @@ class ScheduleTimes:
 
 class SchedulingService:
 
-    def __init__(self, database=None, *, get_preset, get_task, clock: RecurrenceClock = default_clock,
+    def __init__(self, database=None, *, get_task, clock: RecurrenceClock = default_clock,
                  repository: ScheduleStore | None = None):
         if repository is None and database is None:
             raise TypeError("SchedulingService requires a repository or a database")
         self._repository = repository if repository is not None else default_repository(database, clock)
         self._clock = clock
-        self._get_preset = get_preset
         self._get_task = get_task
 
     @staticmethod
@@ -72,14 +71,9 @@ class SchedulingService:
         return value.astimezone(timezone.utc)
 
     def _validate_workflow(self, workflow):
-        if workflow.preset_id is not None:
-            self._get_preset(workflow.preset_id)
-        if workflow.task_id is not None:
-            task = self._get_task(workflow.task_id)
-            if not workflow.preset_id and task.requires_input and not task.plan:
-                raise ValueError(tr("plan.invalid"))
-            if workflow.preset_id and getattr(task, "plan", None):
-                raise ValueError(tr("plan.invalid"))
+        task = self._get_task(workflow.task_id)
+        if task.requires_input and not task.plan:
+            raise ValueError(tr("plan.invalid"))
 
     def _next_run(self, schedule, now):
         self._clock.zone(schedule.trigger.timezone)

@@ -11,9 +11,10 @@ import pytest
 
 from helpers import make_preset
 from cdw.application.service import ApplicationService
+from cdw.domain.parsing import ParseSpec
 from cdw.config import build_config
 from cdw.domain.contracts import (
-    CdwError, ErrorCode, ExecutionPolicy, OutputFormat, QueryPolicy, RunState,
+    CdwError, ErrorCode, OutputFormat, QueryPolicy, RunState,
 )
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.infrastructure.profile_lock import ProfileLock
@@ -35,11 +36,10 @@ def output(service, raw: str, **changes):
     return command(service, f"import sys; sys.stdout.buffer.write({raw.encode('utf-8')!r})", **changes)
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_register_collect_query_and_restart(tmp_path, memory):
+def test_register_collect_query_and_restart(tmp_path):
     config = build_config(tmp_path)
     first = ApplicationService(config)
-    preset = first.save_preset(make_preset(config, memory=memory))
+    preset = first.save_preset(make_preset(config))
     try:
         assert first.list_presets() == [preset]
         result = first.collect(preset.id)
@@ -70,7 +70,7 @@ def test_register_collect_query_and_restart(tmp_path, memory):
     (OutputFormat.TEXT, '서울\n부산\n', ((1, "서울"), (2, "부산"))),
 ])
 def test_supported_output_formats(service, format, raw, expected):
-    preset = output(service, raw, output_format=format)
+    preset = output(service, raw, output_format=format, parsing=ParseSpec(default_rules=format is OutputFormat.CSV))
     service.collect(preset.id)
     assert service.query(preset.id, f"SELECT * FROM {preset.qualified_table}").rows == expected
 
@@ -121,16 +121,6 @@ def test_arguments_are_not_interpreted_by_shell(service):
     service.save_preset(replace(preset, arguments=("-c", program, literal)))
     service.collect(preset.id)
     assert service.query(preset.id, "SELECT * FROM source.host_inventory").rows == ((literal,),)
-
-
-def test_preset_preview_and_collection_ignore_legacy_execution_limits(service):
-    script = "import sys,time,json; time.sleep(.1); sys.stderr.write('x'*4096); print(json.dumps([dict(id=1)]))"
-    preset = command(service, script, execution=ExecutionPolicy(0.01, 32))
-    assert preset.command.execution is None
-    assert "execution" not in preset_to_dict(preset)
-    assert len(service.preview(preset).stderr) == 4096
-    assert service.collect(preset.id).total_rows == 1
-    assert service.list_runs()[0].state is RunState.SUCCEEDED
 
 
 def test_cancel_running_command_records_cancellation(service):

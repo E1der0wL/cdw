@@ -67,10 +67,7 @@ class PlanEditor(CdwWidget):
         super().__init__(theme=theme)
         self.service = service
         self.sources = list(plan.sources) if plan else []
-        self.steps = list(plan.steps) if plan and not plan.manual else []
-        if plan and plan.manual:
-            name = self._new_name(tr("plan.current_sql"), [])
-            self.steps = [dict(kind="sql", name=name, input=self.sources[0].alias, sql=plan.sql)]
+        self.steps = list(plan.steps) if plan else []
         self.schemas = {}
         self.worker = None
         self._editing = None
@@ -427,7 +424,6 @@ class PlanEditor(CdwWidget):
             if kind == "sql" or self._editing:
                 self.edit_sql(index)
             else:
-                # The pencil still offers the original form for legacy operations.
                 self.configure(kind, index)
 
     def _confirm_switch(self, prompt):
@@ -605,7 +601,7 @@ class PlanEditor(CdwWidget):
         if not self.sources:
             return None
         sql = self.service.plan_sql(self.sources, self.steps)
-        return TaskPlan(tuple(self.sources), tuple(self.steps), sql, False, destination)
+        return TaskPlan(tuple(self.sources), tuple(self.steps), sql, destination)
 
     def _queue_inspection(self):
         if self.schemas:

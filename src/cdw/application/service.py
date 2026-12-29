@@ -67,7 +67,8 @@ class ApplicationService:
         return self._preview.reinterpret(preset, previous)
 
     def save_preset(self, preset: Preset) -> Preset:
-        preset = preset.in_memory()
+        if preset.storage.mode != StorageMode.MEMORY:
+            raise CdwError(ErrorCode.INVALID_PRESET)
         self._parser.load_rules(preset)
         self._check_owner(preset)
         self.metadata.save_preset(preset)
@@ -103,9 +104,6 @@ class ApplicationService:
     def recover(self) -> None:
         self._collection.recover()
 
-    def retry_recovery(self) -> None:
-        self._collection.retry_recovery()
-
     def collect(self, preset_id: str, cancel: threading.Event | None = None,
                 on_progress: Callable[[Progress], None] | None = None, *, parameters=None, table_name=None) -> CollectionResult:
         return self.collect_definition(self.get_preset(preset_id).bind(parameters, table_name), cancel, on_progress)
@@ -118,7 +116,9 @@ class ApplicationService:
     def collect_definition(self, preset: Preset, cancel: threading.Event | None = None,
                            on_progress: Callable[[Progress], None] | None = None) -> CollectionResult:
         """Run one captured definition even if the saved preset is edited later."""
-        preset = preset.bind().in_memory()
+        preset = preset.bind()
+        if preset.storage.mode != StorageMode.MEMORY:
+            raise CdwError(ErrorCode.INVALID_PRESET)
         self._check_owner(preset)
         name = preset.table_name.casefold()
         if any(s.id != preset.id and s.storage.mode == StorageMode.MEMORY and s.table_name.casefold() == name
@@ -185,9 +185,6 @@ class ApplicationService:
     def save_database(self, snapshot_id, path, name, mode, row_indices=None, keys=None):
         return self._store.save_database(snapshot_id, path, name, mode, row_indices, (self.config.metadata_database,), keys)
 
-    def save_collection_file(self, preset, path, mode, keys=None):
-        return self._store.save_collection_file(preset, path, mode, (self.config.metadata_database,), keys)
-
     def execute_change(self, preset_id, sql):
         target, sources = self._workspace(preset_id)
         count = self._store.execute_change(target, sql, sources)
@@ -212,7 +209,6 @@ class ApplicationService:
 
     def collection_snapshot(self, preset: Preset, cancel: threading.Event | None = None) -> QuerySnapshot:
         """Read the exact target used by a completed collection."""
-        preset = preset.in_memory()
         return self._store.query_workspace(preset.storage, self.COLLECTION_SQL.format(table=preset.qualified_table), [preset], cancel)
 
     def workspace_tables(self) -> list[WorkspaceTable]:

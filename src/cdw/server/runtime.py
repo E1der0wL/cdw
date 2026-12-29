@@ -46,9 +46,8 @@ class Runtime:
         self.service.recover()
         if scheduler:
             self.schedules = SchedulingService(repository=ScheduleRepository(self.service.database),
-                                               get_preset=self.service.get_preset, get_task=self.tasks.get_task)
-            self._workflows = WorkflowRunner(self.service, self.tasks, self.schedules, self._queue,
-                                             reservations, self._results)
+                                               get_task=self.tasks.get_task)
+            self._workflows = WorkflowRunner(self.tasks, self.schedules, self._queue, reservations)
             self.schedules.recover_interrupted()
             self._scheduler = threading.Thread(target=self._tick, name="cdw-scheduler", daemon=True)
             self._scheduler.start()
@@ -96,7 +95,7 @@ class Runtime:
             try:
                 self._workflows.launch(request)
             except Exception as error:
-                self.schedules.finish_run(request.id, WorkflowRunState.COLLECTION_FAILED, details=str(error))
+                self.schedules.finish_run(request.id, WorkflowRunState.TASK_FAILED, details=str(error))
                 raise
             return request.id
         prefix, _, name = method.partition(".")
@@ -137,11 +136,10 @@ class Runtime:
     def _maintain(self):
         # Cleanup may queue behind long SQL. Keep timer-based dispatch independent.
         while not self._stopping.wait(self.SESSION_CLEANUP_SECONDS):
-            for action in (self._expire_sessions, self.service.retry_recovery):
-                try:
-                    action()
-                except Exception as error:
-                    print(tr("server.scheduler_error").format(details=str(error)), flush=True)
+            try:
+                self._expire_sessions()
+            except Exception as error:
+                print(tr("server.scheduler_error").format(details=str(error)), flush=True)
 
     def _tick(self):
         while not self._stopping.wait(self.TICK_SECONDS):
@@ -150,7 +148,7 @@ class Runtime:
                     try:
                         self._workflows.launch(request)
                     except Exception as error:
-                        self.schedules.finish_run(request.id, WorkflowRunState.COLLECTION_FAILED, details=str(error))
+                        self.schedules.finish_run(request.id, WorkflowRunState.TASK_FAILED, details=str(error))
             except Exception as error:
                 # Keep the timer alive; diagnostics are captured in the server log.
                 print(tr("server.scheduler_error").format(details=str(error)), flush=True)

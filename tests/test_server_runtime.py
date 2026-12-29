@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import sys
+from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.execution import JobState
@@ -96,53 +98,14 @@ def test_one_session_cannot_cancel_or_read_another_sessions_job(runtime):
         runtime.dispatch("cancel", (identity,), {}, SESSION)
 
 
-def test_wire_preset_supports_both_v2_server_formats(tmp_path):
-    from helpers import make_preset
-    from cdw.domain.contracts import DuplicatePolicy, KeyMatch, WriteMode
-    from cdw.domain.serialization import preset_to_dict
-
-    codec = WireCodec()
-    preset = make_preset(build_config(tmp_path), memory=True)
-    message = codec.encode(preset)
-    data = message["fields"]
-    assert codec.decode(data["write_mode"]) is WriteMode.REPLACE
-    assert "write_mode" not in preset_to_dict(preset)
-    data.pop("write_mode")
-    assert codec.decode(message) == preset
-    data.update(write_mode=codec.encode(WriteMode.APPEND), unique_columns=codec.encode(("role",)),
-                key_match=codec.encode(KeyMatch.ANY), duplicate_policy=codec.encode(DuplicatePolicy.IGNORE))
-    assert codec.decode(message) == preset
-    data["unexpected_setting"] = 1
-    with pytest.raises(TypeError):
-        codec.decode(message)
-
-
-def test_wire_mappings_do_not_require_the_receiving_server_to_register_a_nested_type():
+def test_wire_mappings_round_trip():
     from cdw.domain.parsing import ParseSpec
     from cdw.domain.value_mappings import ValueMapping
 
     codec = WireCodec()
     rules = (ValueMapping("-", None), ValueMapping("?", "0", "MEM"))
     spec = ParseSpec(value_mappings=rules)
-    message = codec.encode(spec)
-    legacy = codec.encode(spec)
-    legacy["fields"]["value_mappings"] = codec.encode(rules)
-    assert codec.decode(legacy) == spec
-    assert "value_mappings" not in codec.encode(ParseSpec())["fields"]
-    codec._types.pop("cdw.domain.value_mappings.ValueMapping")
-    assert codec.decode(message) == spec
-
-
-@pytest.mark.parametrize("details", [
-    "'cdw.domain.value_mappings.ValueMapping'",
-    "cdw.domain.value_mapping.ValueMapping",
-    "ParseSpec.__init__() got an unexpected keyword argument 'value_mappings'",
-])
-def test_mapping_incompatibility_detection_is_specific(details):
-    from cdw.server.client import ServerClient
-
-    assert ServerClient._unsupported_mappings(details)
-    assert not ServerClient._unsupported_mappings("unrelated failure in cdw.domain.value_mappings.ValueMapping")
+    assert codec.decode(codec.encode(spec)) == spec
 
 
 def test_wire_preserves_sql_values_and_literal_tag_keys():
@@ -247,25 +210,21 @@ def finished_snapshot(runtime, sql="SELECT 1"):
     return snapshot
 
 
-def test_query_batches_preserve_values_order_and_legacy_response(runtime, monkeypatch):
+def test_query_batches_preserve_values_and_order(runtime, monkeypatch):
     monkeypatch.setattr(responses, "MAX_BATCH_ROWS", 2)
     identity = submit(runtime, "SELECT i, DATE '2026-12-22', NULL, 1.23 FROM range(5) t(i) ORDER BY i")
     wait_until(lambda: view(runtime, identity).finished)
     job = view(runtime, identity)
     assert job.state == JobState.SUCCEEDED
     codec = WireCodec()
-    request = {"chunked_response": True}
     left, right = socket.socketpair()
     with left, right:
         right.settimeout(2)
-        responses.send_response(codec, left, request, job)
-        assert codec.receive(right, chunked=True) == {"ok": True, "result": job}
-        request["row_batches"] = True
-        responses.send_response(codec, left, request, job)
+        responses.send_response(codec, left, job)
         reply = responses.receive_response(codec, right)
         assert reply["row_count"] == 5
         assert reply["result"] == job
-        responses.send_response(codec, left, request, job)
+        responses.send_response(codec, left, job)
         cancel = threading.Event()
         cancel.set()
         with pytest.raises(CdwError) as exc:
@@ -312,7 +271,7 @@ def test_release_failure_preserves_ownership_and_close_retries(runtime, monkeypa
             runtime.service.result_snapshot(snapshot.id)
 
 
-def test_oversized_response_drops_only_undelivered_snapshot(runtime):
+def test_large_response_is_chunked_and_preserves_other_snapshots(runtime):
     kept = finished_snapshot(runtime)
     server = LocalServer(runtime.config)
     server.runtime = runtime
@@ -327,8 +286,9 @@ def test_oversized_response_drops_only_undelivered_snapshot(runtime):
             server.codec.send(client, {"version": server.codec.VERSION, "token": server.token})
             server.codec.send(client, {"method": "job", "session": SESSION, "arguments": (identity,)})
             server._handle(connection)
-            response = server.codec.receive(client)
-            assert not response["ok"] and response["details"] == server.codec.RESULT_LIMIT
+            response = responses.receive_response(server.codec, client)
+            assert response["ok"] and response["result"].result.result.rows == (("x" * 4096,),)
+            runtime.dispatch("service.release_result", (snapshot_id,), {}, SESSION)
         runtime.dispatch("forget_job", (identity,), {}, SESSION)
         with pytest.raises(CdwError) as error:
             runtime.service.result_snapshot(snapshot_id)
@@ -400,12 +360,13 @@ def test_dashboard_omits_command_environments_and_output_logs(scheduler):
     from helpers import make_preset
     from cdw.domain.schedules import WorkflowDefinition, WorkflowRunState
 
-    preset = runtime.service.save_preset(make_preset(runtime.config, memory=True))
-    runtime.schedules.save_workflow(WorkflowDefinition("flow", "test", preset.id, None))
+    task = runtime.tasks.save_task(TaskDefinition("task", "Test", sys.executable, ("-V",), None,
+                                                 {"SECRET": "private"}, TaskInputFormat.NONE, ","))
+    runtime.schedules.save_workflow(WorkflowDefinition("flow", "test", task.id))
     request = runtime.schedules.create_manual_run("flow")
     runtime.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED, stdout="x" * 65536, stderr="diagnostic")
-    status, (_, history, _, presets, _) = runtime.dispatch("schedule_dashboard", (100,), {}, SESSION)
-    assert status["running"] and presets == {preset.id: preset.name}
+    status, (_, history, _, tasks) = runtime.dispatch("schedule_dashboard", (100,), {}, SESSION)
+    assert status["running"] and tasks == {task.id: task.name}
     assert len(history) == 1 and not history[0].stdout and not history[0].stderr
     assert runtime.schedules.get_run(history[0].id).stdout == "x" * 65536
     assert runtime._operations is None
@@ -469,9 +430,9 @@ def test_delayed_result_retry_does_not_block_schedule_claims(tmp_path, monkeypat
     server = Runtime(build_config(tmp_path), scheduler=True)
     blocked, proceed = threading.Event(), threading.Event()
     try:
-        preset = server.service.save_preset(make_preset(server.config, memory=True))
-        server.schedules.save_workflow(WorkflowDefinition("flow", "wf", preset.id, None))
-        monkeypatch.setattr(server.service._runner, "run", lambda *args: CommandOutput(b'[{"x":1}]', b"", 0))
+        task = server.tasks.save_task(TaskDefinition("task", "Test", sys.executable, ("-V",), None,
+                                                    {}, TaskInputFormat.NONE, ","))
+        server.schedules.save_workflow(WorkflowDefinition("flow", "wf", task.id))
         snapshot = server.service.query_workspace(None, "SELECT 1")
         server._results.register("scheduler", snapshot.id)
         original = server.service.release_result

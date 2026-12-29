@@ -56,7 +56,6 @@ class ParseSpec:
     column_count: int | None = None
     column_names: tuple[str, ...] = ()
     delimiter_mode: DelimiterMode = DelimiterMode.CHARACTER
-    infer_types: bool = True  # Retain the behavior of existing version 2 presets.
     unit_rules_path: str | None = None
     null_on_mismatch: bool = False
     default_rules: bool = False
@@ -65,7 +64,7 @@ class ParseSpec:
     value_mappings: tuple[ValueMapping, ...] = ()
 
     def __post_init__(self):
-        if any(type(flag) is not bool for flag in (self.has_header, self.infer_types, self.null_on_mismatch, self.default_rules)):
+        if any(type(flag) is not bool for flag in (self.has_header, self.null_on_mismatch, self.default_rules)):
             raise ValueError(tr("collection.parse.invalid_flags"))
         self._normalize_rules()
         self._validate_columns()
@@ -86,13 +85,10 @@ class ParseSpec:
         object.__setattr__(self, "value_mappings", normalize_mappings(self.value_mappings))
         if self.unit_rules_path is None and (self.column_types or self.value_mappings or self.min_match_ratio is not None):
             object.__setattr__(self, "default_rules", True)
-        if self.default_rules:
-            object.__setattr__(self, "infer_types", False)
         if self.unit_rules_path is not None:
             if (not isinstance(self.unit_rules_path, str) or "\0" in self.unit_rules_path
                     or not Path(self.unit_rules_path).is_absolute()):
                 raise ValueError(tr("units.path"))
-            object.__setattr__(self, "infer_types", False)
 
     def _validate_columns(self):
         if not isinstance(self.column_mode, ColumnCountMode) or not isinstance(self.delimiter_mode, DelimiterMode):
@@ -121,7 +117,7 @@ class ParseSpec:
     def to_dict(self) -> dict:
         return {"has_header": self.has_header, "column_mode": self.column_mode.value,
                 "column_count": self.column_count, "column_names": list(self.column_names),
-                "delimiter_mode": self.delimiter_mode.value, "infer_types": self.infer_types,
+                "delimiter_mode": self.delimiter_mode.value,
                 "unit_rules_path": self.unit_rules_path, "null_on_mismatch": self.null_on_mismatch,
                 "default_rules": self.default_rules, "min_match_ratio": self.min_match_ratio,
                 "column_types": dict(self.column_types),
@@ -129,9 +125,5 @@ class ParseSpec:
 
     @classmethod
     def from_dict(cls, data: dict) -> "ParseSpec":
-        return cls(has_header=data["has_header"], column_mode=ColumnCountMode(data["column_mode"]),
-                   column_count=data["column_count"], column_names=data["column_names"],
-                   delimiter_mode=DelimiterMode(data["delimiter_mode"]), infer_types=data["infer_types"],
-                   unit_rules_path=data.get("unit_rules_path"), null_on_mismatch=data.get("null_on_mismatch", False),
-                   default_rules=data.get("default_rules", False), min_match_ratio=data.get("min_match_ratio"),
-                   column_types=data.get("column_types", {}), value_mappings=data.get("value_mappings", ()))
+        return cls(**{**data, "column_mode": ColumnCountMode(data["column_mode"]),
+                      "delimiter_mode": DelimiterMode(data["delimiter_mode"])})

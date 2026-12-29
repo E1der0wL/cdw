@@ -10,7 +10,6 @@ import pytest
 from cdw.config import build_config
 from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyMatch, KeyPolicy, WriteMode
 from cdw.domain.parsing import ColumnUnit
-from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.infrastructure.duckdb_store import DuckDBStore
 from helpers import make_preset
 
@@ -32,15 +31,6 @@ def write(db, preset, *rows):
 
 def query(db, preset, sql="SELECT * FROM source.host_inventory ORDER BY a, b"):
     return db.query_workspace(preset.storage, sql, [preset])
-
-
-def test_legacy_preset_write_options_are_ignored(tmp_path):
-    preset = make_preset(build_config(tmp_path), memory=True)
-    doc = preset_to_dict(preset)
-    obsolete = dict(write_mode="append", unique_columns=["user, name", "b"],
-                    key_match="any", duplicate_policy="ignore")
-    assert not doc.keys() & obsolete.keys()
-    assert preset_from_dict(doc) == preset_from_dict(doc | obsolete) == preset
 
 
 @pytest.fixture
@@ -152,7 +142,7 @@ def test_mutations_and_read_only_results(store):
 def test_missing_file_cannot_redirect_writes_to_memory(tmp_path):
     config = build_config(tmp_path)
     memory = make_preset(config, memory=True)
-    missing = make_preset(config)
+    missing = make_preset(config, memory=False)
     db = DuckDBStore()
     try:
         write(db, memory, (1, 1, "old"))

@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from cdw.application.tasks import TaskService
-from cdw.domain.contracts import CdwError, CommandMode, WriteMode
+from cdw.domain.contracts import CdwError, WriteMode
 from cdw.ui.busy_overlay import BusyOverlay
 from cdw.ui.database_dialogs import CollectionDestination
 from cdw.ui.plan_editor import PlanEditor
@@ -179,18 +179,13 @@ class TaskDialog(CdwDialog):
 
     def _external_task(self, identifier):
         argv = self.command_editor.argv()
-        mode, arguments, script = CommandMode.DIRECT, argv[1:], ""
-        if (self.original and self.original.command_mode == CommandMode.SHELL
-                and len(argv) == 5 and argv[1:4] == ("-o", "pipefail", "-c")):
-            # Preserve shell-safe quoting for an existing {input} script.
-            mode, arguments, script = CommandMode.SHELL, (), argv[-1]
         fmt = TaskInputFormat(self.format_combo.currentData())
         delimiter = self.delimiter_edit.text() if fmt == TaskInputFormat.CSV else DEFAULT_EXPORT_DELIMITER
         return TaskDefinition(
-            id=identifier, name=self.name_edit.text(), executable=argv[0], arguments=arguments,
+            id=identifier, name=self.name_edit.text(), executable=argv[0], arguments=argv[1:],
             working_directory=self.cwd_edit.text().strip() or None, environment=self.environment_editor.environment(),
             input_format=fmt, csv_delimiter="\t" if delimiter == TAB_LITERAL else delimiter,
-            command_mode=mode, script=script, plan=self.data_editor.plan(),
+            plan=self.data_editor.plan(),
         )
 
     def _save(self):

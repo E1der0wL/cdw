@@ -130,7 +130,7 @@ class LocalServer:
                     result = self.runtime.dispatch(request["method"], request.get("arguments", ()),
                                                    request.get("keywords", {}), request["session"])
                 try:
-                    send_response(self.codec, connection, request, result)
+                    send_response(self.codec, connection, result)
                 except Exception:
                     if request["method"] == "job" and result.finished:
                         self.runtime.delivery_failed(result, request["session"])

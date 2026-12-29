@@ -2,7 +2,7 @@
 
 from qtpy.QtCore import Qt, Signal
 
-from cdw.domain.contracts import DuplicatePolicy, KeyMatch, KeyPolicy, WriteMode
+from cdw.domain.contracts import DuplicatePolicy
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.row_editor import RowDeleteButton, RowEditor
@@ -108,43 +108,3 @@ def duplicate_policy_combo(theme, selected=DuplicatePolicy.ERROR):
         combo.addItem(label, value)
     combo.setCurrentIndex(combo.findData(selected))
     return combo
-
-
-class WriteFields:
-    """File write settings shared by manual archives and schedules."""
-
-    def __init__(self, form, theme, policy=KeyPolicy()):
-        self.form = form
-        self.visible = True
-        self.mode_combo = CdwComboBox(theme=theme)
-        self.mode_combo.addItem(tr("ui.preset_dialog.write_labels"), WriteMode.REPLACE)
-        self.mode_combo.addItem(tr("ui.preset_dialog.write_labels_2"), WriteMode.APPEND)
-        self.key_editor = UniqueColumns(policy.unique_columns, theme=theme)
-        self.match_combo = CdwComboBox(theme=theme)
-        self.match_combo.addItem(tr("keys.all"), KeyMatch.ALL)
-        self.match_combo.addItem(tr("keys.any"), KeyMatch.ANY)
-        self.match_combo.setCurrentIndex(self.match_combo.findData(policy.key_match))
-        self.conflict_combo = duplicate_policy_combo(theme, policy.duplicate_policy)
-        form.addRow(tr("ui.preset_dialog.labels.write"), self.mode_combo)
-        form.addRow(tr("keys.columns"), self.key_editor)
-        form.addRow(tr("keys.match"), self.match_combo)
-        form.addRow(tr("keys.conflict"), self.conflict_combo)
-        self.key_editor.changed.connect(self._refresh)
-        self._refresh()
-
-    def show_fields(self, visible):
-        self.visible = visible
-        self.form.setRowVisible(self.mode_combo, visible)
-        self.form.setRowVisible(self.key_editor, visible)
-        self._refresh()
-
-    def _refresh(self):
-        count = len(self.key_editor.values())
-        self.form.setRowVisible(self.match_combo, self.visible and count > 1)
-        self.form.setRowVisible(self.conflict_combo, self.visible and count > 0)
-
-    def policy(self):
-        keys = self.key_editor.values()
-        match = KeyMatch(self.match_combo.currentData()) if len(keys) > 1 else KeyMatch.ALL
-        conflict = DuplicatePolicy(self.conflict_combo.currentData()) if keys else DuplicatePolicy.ERROR
-        return KeyPolicy(keys, match, conflict)

@@ -5,49 +5,14 @@ from weakref import ref
 
 from qtpy.QtCore import QSignalBlocker
 
-from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyPolicy, WriteMode
+from cdw.domain.contracts import CdwError, DuplicatePolicy, WriteMode
 from cdw.domain.plans import Destination
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.parameters import ParameterFields
 from cdw.ui.result_actions import ResultActionDialog
-from cdw.ui.unique_columns import WriteFields, duplicate_policy_combo
+from cdw.ui.unique_columns import duplicate_policy_combo
 from cdw.ui.widgets import CdwActionLineEdit, CdwComboBox, CdwFileDialog, CdwMessageBox
-
-
-class DatabaseDestination:
-    """Compatibility fields for direct preset schedules without a task."""
-
-    def __init__(self, form, parent, default="", *, keys=KeyPolicy()):
-        self.form = form
-        self.parent = parent
-        self.path_edit = CdwActionLineEdit(str(default), action_text=tr("common.choose"),
-                                          action_icon=IconName.FOLDER, theme=parent.theme)
-        self.path_edit.action_button.clicked.connect(self._browse)
-        form.addRow(tr("dbfile.file"), self.path_edit)
-        self.write = WriteFields(form, parent.theme, keys)
-        self.mode_combo = self.write.mode_combo
-
-    def show_fields(self, visible):
-        self.form.setRowVisible(self.path_edit, visible)
-        self.write.show_fields(visible)
-
-    def _browse(self):
-        path, _ = CdwFileDialog.getSaveFileName(self.parent, tr("dbfile.file"), self.path_edit.text(),
-                                                 tr("ui.preset_dialog.file_filter"), confirm_overwrite=False)
-        if path:
-            self.path_edit.setText(path)
-
-    def values(self):
-        text = self.path_edit.text().strip()
-        if not text or "\0" in text:
-            raise ValueError(tr("ui.result_actions.text.path_required"))
-        path = Path(text).expanduser()
-        if not path.is_absolute() or path.is_dir():
-            raise ValueError(tr("dbfile.invalid"))
-        if not path.suffix:
-            path = path.with_suffix(".duckdb")
-        return str(path), WriteMode(self.mode_combo.currentData()), self.write.policy()
 
 
 class CollectionDestination:

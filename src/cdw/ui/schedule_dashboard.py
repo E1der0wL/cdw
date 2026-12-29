@@ -3,7 +3,6 @@
 from qtpy.QtCore import QObject, QThreadPool, Qt, Signal, Slot
 from qtpy.QtWidgets import QTableWidgetItem
 
-from cdw.domain.contracts import WriteMode
 from cdw.i18n import tr
 from cdw.ui.background import ServerAction
 from cdw.ui.schedule_presentation import SchedulePresentation
@@ -53,20 +52,16 @@ class ScheduleTables:
         return self.entries.get(item.data(Qt.UserRole)) if item is not None else None
 
     @staticmethod
-    def _row(entry, workflows, presets, tasks):
+    def _row(entry, workflows, tasks):
         definition = entry.definition
         workflow = workflows.get(definition.workflow_id)
         state = tr("schedule.ui.paused")
         if definition.enabled:
             state = tr("schedule.ui.enabled") if entry.next_run_at else tr("schedule.ui.completed")
         empty = SchedulePresentation.EMPTY
-        action = tasks.get(workflow.task_id, empty) if workflow and workflow.task_id else tr("schedule.ui.collect_only")
-        if workflow and workflow.file_path:
-            action = tr("dbfile.append") if workflow.file_mode == WriteMode.APPEND else tr("dbfile.replace")
         return definition.id, (
             definition.name,
-            presets.get(workflow.preset_id, empty) if workflow else empty,
-            action,
+            tasks.get(workflow.task_id, empty) if workflow else empty,
             SchedulePresentation.trigger(definition.trigger),
             SchedulePresentation.timestamp(entry.next_run_at, definition.trigger.timezone), state,
             SchedulePresentation.state(entry.last_run.state) if entry.last_run else empty,
@@ -95,9 +90,9 @@ class ScheduleTables:
         finally:
             table.blockSignals(blocked)
 
-    def render(self, entries, history, workflows, presets, tasks):
+    def render(self, entries, history, workflows, tasks):
         selected = self.selected
-        schedules = [self._row(item, workflows, presets, tasks) for item in entries]
+        schedules = [self._row(item, workflows, tasks) for item in entries]
         runs = [(run.id, (SchedulePresentation.timestamp(run.scheduled_at), run.workflow_name,
                           SchedulePresentation.state(run.state), run.details)) for run in history]
         self._update(self.table, self._schedule_rows, schedules)

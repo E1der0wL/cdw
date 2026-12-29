@@ -56,6 +56,8 @@ class SqlCatalog:
         self.tables = tables
         self._paths = [(tuple(p.casefold() for p in parts), parts, fields)
                        for parts, fields in tables.items()]
+        self.table_labels = frozenset(display_qualified(*parts) if len(parts) == 3 else _identifier(parts[0])
+                                      for parts in tables)
         # Many files expose the same schema. Deduplicate once per catalog update.
         self._columns = tuple(dict.fromkeys(name for fields in tables.values() for name in fields))
 

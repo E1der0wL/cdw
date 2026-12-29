@@ -1,4 +1,4 @@
-"""Per-archive conflict resolution and validation of legacy indexed tables."""
+"""Validate keys and resolve conflicts in collection and archive writes."""
 
 import json
 from uuid import uuid4
@@ -10,23 +10,10 @@ from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import quote_identifier
 
 
-INDEX_PREFIX = "cdw.unique:"
-INDEX_QUERY = """SELECT index_name, comment FROM duckdb_indexes()
-    WHERE database_name=coalesce(?, current_database()) AND schema_name=? AND table_name=?
-    AND starts_with(comment, ?)"""
-
-
 def _reject_nulls(db, table, columns):
     condition = " OR ".join(f"{key} IS NULL" for key in columns)
     if db.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1").fetchone():
         raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("keys.null"))
-
-
-def validate_stored_keys(db, schema, name, table, catalog):
-    indexes = db.execute(INDEX_QUERY, [catalog, schema, name, INDEX_PREFIX]).fetchall()
-    keys = [quote_identifier(c) for _, comment in indexes for c in json.loads(comment[len(INDEX_PREFIX):])]
-    if keys:
-        _reject_nulls(db, table, keys)
 
 
 def _source_keys(db, source, columns, names):

@@ -21,7 +21,6 @@ from cdw.infrastructure.column_types import convert_columns
 class OutputParser:
     TEXT_LINE_COLUMN = "line_number"
     TEXT_VALUE_COLUMN = "text"
-    CSV_LINE_TERMINATOR = "\n"
 
     def __init__(self, *, readers=None):
         self._readers = {
@@ -120,15 +119,6 @@ class OutputParser:
             raise ValueError(tr("collection.parse.header_count").format(expected=width, actual=len(header)))
         names = policy.resolve_column_names(width, header)
         validated = self._validated_rows(chain((first,), rows), width)
-        if not policy.infer_types:
-            # Preserve legacy CSV nulls: a quoted single empty field is a string.
-            data = [row if width == 1 or "" not in row else [value or None for value in row]
-                    for row in validated]
-            return pl.DataFrame(data, schema=dict.fromkeys(names, pl.String), orient="row")
-        # Only legacy automatic inference needs Polars' CSV reader.
-        normalized = io.StringIO()
-        writer = csv.writer(normalized, lineterminator=self.CSV_LINE_TERMINATOR)
-        writer.writerows(validated)
-        normalized.seek(0)
-        return pl.read_csv(normalized, has_header=False, new_columns=list(names),
-                           infer_schema_length=None, try_parse_dates=False, truncate_ragged_lines=False)
+        data = [row if width == 1 or "" not in row else [value or None for value in row]
+                for row in validated]
+        return pl.DataFrame(data, schema=dict.fromkeys(names, pl.String), orient="row")

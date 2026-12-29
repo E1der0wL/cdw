@@ -31,11 +31,9 @@ def service(tmp_path):
     service.close()
 
 
-def collected(service, *, memory=False, name=None, database=None, payload='[{"id":1}]'):
+def collected(service, *, memory=True, name=None, payload='[{"id":1}]'):
     preset = replace(make_preset(service.config, memory=memory), id=str(uuid4()), name=name or str(uuid4()),
                      arguments=("-c", f"print({payload!r})"))
-    if database:
-        preset = replace(preset, storage=StorageTarget(StorageMode.FILE, str(database)))
     preset = service.save_preset(preset)
     service.collect(preset.id)
     return preset
@@ -245,7 +243,8 @@ def test_collected_memory_tables_disappear_after_restart_but_file_catalog_remain
     config = build_config(tmp_path)
     service = ApplicationService(config)
     preset = collected(service)
-    service.save_collection_file(preset, config.default_database, WriteMode.REPLACE)
+    snapshot = service.query_workspace(preset.id, "SELECT * FROM memory.source.host_inventory")
+    service.save_database(snapshot.id, config.default_database, preset.table_name, WriteMode.REPLACE)
     service.close()
     reopened = ApplicationService(config)
     try:

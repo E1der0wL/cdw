@@ -15,7 +15,6 @@ from cdw.i18n import tr
 from cdw.infrastructure.duckdb_mutations import _target
 from cdw.infrastructure.duckdb_session import quote_identifier as qi
 from cdw.infrastructure.duckdb_types import column_kind
-from cdw.infrastructure.unique_keys import validate_stored_keys
 
 BATCH = 65536
 
@@ -175,7 +174,6 @@ def apply_rows(db, state, grid):
     if grid.next_id > size:
         db.execute(f"INSERT INTO {target.sql} ({projection}) SELECT {projection} FROM {work} "
                    f"WHERE {ordinal} >= {size} ORDER BY {ordinal}")
-    validate_stored_keys(db, target.schema, target.name, target.sql, target.catalog)
     db.execute(f"DELETE FROM {state.table}")
     db.execute(f"INSERT INTO {state.table} SELECT p.pos, w.* EXCLUDE ({ordinal}) "
                f"FROM {work} w JOIN {positions} p ON p.id=w.{ordinal}")

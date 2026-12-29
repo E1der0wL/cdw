@@ -18,7 +18,7 @@ INVENTORY_ROWS = (
 )
 
 
-def make_preset(config, *, memory=False):
+def make_preset(config, *, memory=True):
     payload = json.dumps(INVENTORY_ROWS)
     return Preset(
         id=str(uuid4()), name="Fixture inventory", executable=sys.executable,
@@ -26,7 +26,7 @@ def make_preset(config, *, memory=False):
         environment=dict(os.environ), output_format=OutputFormat.JSON,
         encoding=DEFAULT_ENCODING, csv_delimiter=DEFAULT_CSV_DELIMITER,
         storage=StorageTarget(StorageMode.MEMORY, None) if memory else StorageTarget(StorageMode.FILE, str(config.default_database)),
-        table_name="host_inventory", execution=config.execution_policy,
+        table_name="host_inventory",
     )
 
 

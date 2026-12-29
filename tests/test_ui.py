@@ -19,7 +19,7 @@ from qtpy.QtWidgets import QApplication, QLabel, QLineEdit
 from cdw.application.service import ApplicationService
 from cdw.config import build_config
 from cdw.domain.contracts import (
-    CdwError, CommandMode, DuplicatePolicy, ErrorCode, ExecutionPolicy, KeyMatch, OutputFormat,
+    CdwError, CommandMode, DuplicatePolicy, ErrorCode, KeyMatch, OutputFormat,
     Progress, RunState, StorageMode,
 )
 from cdw.i18n import tr
@@ -62,21 +62,6 @@ def desktop_service(tmp_path):
     finally:
         service.close()
         stop_server(service.config)
-
-
-def test_edit_removes_legacy_execution_limits(application, tmp_path):
-    service = ApplicationService(build_config(tmp_path))
-    preset = service.save_preset(replace(make_preset(service.config), execution=ExecutionPolicy(0.015, 1025)))
-    try:
-        dialog = PresetDialog(service, preset)
-        dialog.show()
-        assert dialog._candidate(preview=True).command.execution is None
-        QTest.mouseClick(dialog.save_button, Qt.LeftButton)
-        assert dialog.saved_preset == preset
-        assert service.get_preset(preset.id).command.execution is None
-        dialog.close()
-    finally:
-        service.close()
 
 
 def test_exit_after_closing_preset_editor(tmp_path):
@@ -157,20 +142,6 @@ def test_command_line_quotes_and_literal_arguments_survive_edit(application, tmp
         assert reopened.saved_preset == preset
     finally:
         dialog.close()
-        service.close()
-
-
-def test_shell_preset_edit_preserves_exact_argv_as_direct_command(application, tmp_path):
-    service = ApplicationService(build_config(tmp_path))
-    preset = replace(make_preset(service.config), executable="/bin/bash", arguments=(),
-                     command_mode=CommandMode.SHELL, shell_script="printf 'a b' | cat\necho \"ok\"")
-    try:
-        dialog = PresetDialog(service, preset)
-        dialog.save_button.click()
-        assert dialog.saved_preset.command_mode is CommandMode.DIRECT
-        assert not dialog.saved_preset.shell_script
-        assert dialog.saved_preset.command.argv == ("/bin/bash", "-o", "pipefail", "-c", preset.shell_script)
-    finally:
         service.close()
 
 
@@ -338,7 +309,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         preset = dialog.saved_preset
         assert preset is not None, dialog.feedback.text()
         assert preset.command.execution is None and preset.storage.mode is StorageMode.MEMORY
-        assert preset.command_mode is CommandMode.DIRECT and not preset.shell_script
+        assert preset.command.mode is CommandMode.DIRECT
         assert preset.executable == sys.executable
         assert preset.arguments == ("-c", "print('host,count\\nalpha,2\\nbeta,3')")
         assert "CDW_REMOVE_IN_DIALOG" not in preset.environment

@@ -50,8 +50,7 @@ def _write_text(path, task, result, context):
 
 def _command(task, context, path=None):
     command = task.command_for_input(str(path)) if path else task.command
-    # Remove stale protocol fields before populating this invocation. Keep the
-    # order of other variables and any non-protocol keys in legacy tasks.
+    # Remove stale protocol fields before populating this invocation.
     env = {k: v for k, v in command.environment.items() if k.upper() not in TASK_VARIABLES}
     env.update(CDW_TASK=task.name, CDW_ID=context.run_id)
     if path:

@@ -1,4 +1,6 @@
 """Parameter definitions and shared runtime fields for presets and task sources."""
+from dataclasses import replace
+
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QCheckBox
 
@@ -25,19 +27,16 @@ HINTS = {"date": "YYYY-MM-DD", "time": "HH:MM:SS", "datetime": "YYYY-MM-DD HH:MM
 
 
 class ParameterEdit(ResultActionDialog):
-    def __init__(self, parameter, parent, *, option="", existing=(), grouped=False):
+    def __init__(self, parameter, parent, *, option="", existing=()):
         super().__init__(tr("args.edit") if parameter else tr("args.add"), parent, theme=parent.theme, scrollable=True)
-        self.parameter = parameter
         self.existing = existing
         self.name = CdwLineEdit(parameter.name if parameter else "", theme=self.theme)
         self.name.setPlaceholderText(tr("args.name_hint"))
-        self.name.setReadOnly(grouped)
         self.option = CdwLineEdit(option, theme=self.theme)
         self.option.setPlaceholderText(tr("args.option_hint"))
         self.form.addRow(tr("args.name"), self.name)
-        if not grouped:
-            self.form.addRow(tr("args.option"), self.option)
-        parameter = parameter or Parameter("arg", required=True)
+        self.form.addRow(tr("args.option"), self.option)
+        self.parameter = parameter = parameter or Parameter("arg", required=True)
         self.label = CdwLineEdit(parameter.label, theme=self.theme)
         self.label.setPlaceholderText(tr("args.label_hint"))
         self.kind = CdwComboBox(theme=self.theme)
@@ -85,9 +84,9 @@ class ParameterEdit(ResultActionDialog):
                 raise ValueError(tr("args.duplicate"))
             if any(c.isspace() for c in self.option.text().strip()):
                 raise ValueError(tr("args.option_error"))
-            self.parameter = Parameter(name, self.label.text().strip(), kind, default,
-                                       kind != "checkbox" and self.required.isChecked(), options,
-                                       self.checked.text(), self.unchecked.text())
+            self.parameter = replace(self.parameter, name=name, label=self.label.text().strip(),
+                                     kind=kind, default=default, required=kind != "checkbox" and self.required.isChecked(),
+                                     options=options, checked=self.checked.text(), unchecked=self.unchecked.text())
         except ValueError as exc:
             self.feedback.setText(str(exc))
             return
@@ -101,7 +100,7 @@ class ParameterFields(CdwWidget):
         self.fields = {}
         form = CdwFormLayout(self, role=LayoutRole.FORM, theme=theme)
         for p in preset.parameters:
-            value = values.get(p.name, p.default)
+            value = values.get(p.id, p.default)
             if p.kind == "choice":
                 widget = CdwComboBox(theme=theme)
                 widget.addItem("", "")
@@ -150,7 +149,8 @@ class ParameterFields(CdwWidget):
 
     def values(self):
         data = {}
-        for key, widget in self.fields.items():
+        for parameter in self.preset.parameters:
+            key, widget = parameter.id, self.fields[parameter.name]
             if isinstance(widget, QCheckBox):
                 data[key] = "true" if widget.isChecked() else "false"
             elif isinstance(widget, CdwComboBox):

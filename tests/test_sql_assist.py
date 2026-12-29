@@ -105,6 +105,34 @@ def test_live_editor_completes_diagnoses_and_detaches_without_querying(applicati
     assert editor.catalog.complete("SELECT * FROM jo", 16)[1] == []
 
 
+@pytest.mark.parametrize("task", [False, True])
+def test_compact_popup_for_both_sql_editors(application, window, task):
+    from cdw.ui.task_dialog import TaskDialog
+
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS)) if task else None
+    if dialog:
+        dialog.show()
+    editor = dialog.data_editor.sql if task else window.page(PageId.SQL).sql_editor
+    editor.clear()
+    editor.setFocus()
+    application.processEvents()
+    names = [f"jobs_by_project_and_submission_date_{i:03}" for i in range(25)]
+    editor.set_catalog({(name,) if task else ("memory", "source", name): ("id",) for name in names})
+    QTest.keyClicks(editor, "SELECT * FROM jo")
+    application.processEvents()
+    popup = editor.completer.popup()
+    assert popup.isVisible() and popup.font().pointSizeF() < editor.font().pointSizeF()
+    assert popup.width() >= 400 and editor.completer.maxVisibleItems() >= 12
+    assert popup.height() >= popup.sizeHintForRow(0) * 12
+    assert not popup.grab().isNull()
+    QTest.keyClick(popup, Qt.Key_Down)
+    QTest.keyClick(popup, Qt.Key_Return)
+    expected = names[1] if task else "memory.source." + names[1]
+    assert editor.toPlainText() == "SELECT * FROM " + expected
+    if dialog:
+        dialog.reject()
+
+
 def test_slow_diagnostic_cannot_replace_newer_draft(application, window, monkeypatch):
     page = window.page(PageId.SQL)
     started, release = threading.Event(), threading.Event()

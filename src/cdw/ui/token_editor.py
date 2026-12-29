@@ -10,7 +10,7 @@ from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.parameters import ParameterEdit
 from cdw.ui.preset_inputs import Chip, TokenCommand
-from cdw.ui.widgets import CdwFieldActionButton, CdwMenu, StyledWidgetMixin
+from cdw.ui.widgets import CdwFieldActionButton, StyledWidgetMixin
 
 OBJECT = QTextFormat.UserObject + 1
 REFERENCE = QTextFormat.UserProperty + 1
@@ -145,10 +145,10 @@ class CommandTokenEdit(StyledWidgetMixin, QTextEdit):
         self.document().clearUndoRedoStacks()
 
     def add_parameter(self):
-        names = {p.name for _, chip in self._objects() for p in chip.parameters}
+        names = {chip.parameter.name for _, chip in self._objects()}
         dialog = ParameterEdit(None, self, existing=names)
         if dialog.exec():
-            chip = Chip((dialog.parameter,), dialog.option.text().strip())
+            chip = Chip(dialog.parameter, dialog.option.text().strip())
             cursor = self.textCursor()
             start, end = cursor.selectionStart(), cursor.selectionEnd()
             before = self.document().characterAt(start - 1) if start else ""
@@ -165,28 +165,19 @@ class CommandTokenEdit(StyledWidgetMixin, QTextEdit):
     def edit_parameter(self, position):
         objects = dict(self._objects())
         chip = objects[position]
-        spec = chip.parameters[0]
-        if len(chip.parameters) > 1:
-            menu = CdwMenu(self, theme=self.theme)
-            choices = {menu.addAction(p.title): p for p in chip.parameters}
-            spec = choices.get(menu.exec(self.mapToGlobal(self.cursorRect().bottomLeft())))
-            menu.deleteLater()
-            if spec is None:
-                return
-        names = {p.name for c in objects.values() for p in c.parameters}
-        grouped = any(c.legacy_group and spec in c.parameters for c in objects.values())
-        dialog = ParameterEdit(spec, self, option=chip.option, existing=names - {spec.name}, grouped=grouped)
+        spec = chip.parameter
+        names = {c.parameter.name for c in objects.values()}
+        dialog = ParameterEdit(spec, self, option=chip.option, existing=names - {spec.name})
         if dialog.exec():
             cursor = self.textCursor()
             cursor.beginEditBlock()
             for pos, old in objects.items():
-                if spec not in old.parameters:
+                if spec.id != old.parameter.id:
                     continue
-                params = tuple(dialog.parameter if p == spec else p for p in old.parameters)
                 option = dialog.option.text().strip() if pos == position else old.option
                 cursor.setPosition(pos)
                 cursor.setPosition(pos + 1, QTextCursor.KeepAnchor)
-                cursor.setCharFormat(self._format(replace(old, parameters=params, option=option)))
+                cursor.setCharFormat(self._format(Chip(dialog.parameter, option)))
             cursor.endEditBlock()
             cursor.setPosition(position + 1)
             self.setTextCursor(cursor)
@@ -233,11 +224,13 @@ class CommandTokenEdit(StyledWidgetMixin, QTextEdit):
 
     def insertFromMimeData(self, mime):
         if self._copied and bytes(mime.data(MIME_TYPE)) == self._copied[0]:
-            current = {p.name: p for _, c in self._objects() for p in c.parameters}
+            current = {c.parameter.id: c.parameter for _, c in self._objects()}
+
             def restore(part):
                 if not isinstance(part, Chip):
                     return part
-                return replace(part, parameters=tuple(current.get(p.name, p) for p in part.parameters))
+                return replace(part, parameter=current.get(part.parameter.id, part.parameter))
+
             self._insert(tuple(restore(part) for part in self._copied[1].parts))
         elif mime.hasText():
             self._insert((" ".join(mime.text().splitlines()),))

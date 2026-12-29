@@ -34,10 +34,14 @@ def _decode(comment):
     try:
         data = json.loads(comment.rsplit("\n", 1)[-1].removeprefix(MARKER))
         policy = data["keys"]
+        if set(data) != {"name", "columns", "keys", "indexes", "revision", "index_id"} or set(policy) != {
+            "unique_columns", "key_match",
+        }:
+            raise _invalid()
         keys = UniqueKey(tuple(policy["unique_columns"]), KeyMatch(policy["key_match"]))
         return TableSchema(data["name"], tuple(Column(**c) for c in data["columns"]),
                            keys, tuple(data["indexes"]), data["revision"],
-                           data.get("index_id", data["revision"]))
+                           data["index_id"])
     except (KeyError, ValueError, TypeError, CdwError) as exc:
         raise _invalid() from exc
 

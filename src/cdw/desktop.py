@@ -15,7 +15,7 @@ class DesktopSchedules(SchedulingService):
 
     def __init__(self, service, tasks):
         super().__init__(repository=ScheduleRepository(service.database),
-                         get_preset=service.get_preset, get_task=tasks.get_task)
+                         get_task=tasks.get_task)
         self._scheduler = ServerClient(service.config)
 
     def dashboard(self, limit):

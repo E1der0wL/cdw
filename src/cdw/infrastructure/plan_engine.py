@@ -13,7 +13,7 @@ from cdw.infrastructure.duckdb_queries import fetch_result, preview_source
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.parsers import OutputParser
-from cdw.infrastructure.plan_sql import execution_steps, query_body, repeated_join_keys, requires_materialization, step_sql
+from cdw.infrastructure.plan_sql import execution_steps, repeated_join_keys, requires_materialization, step_sql
 from cdw.infrastructure.runner import SubprocessRunner
 from cdw.infrastructure.unique_keys import write_archive_rows
 
@@ -141,17 +141,13 @@ class PlanEngine:
             for alias, table in inputs.items():
                 db.register(alias, table)
                 schemas[alias] = tuple(table.column_names)
-            if plan.manual:
-                query, generated = query_body(plan.sql), ""
-                validate_query(db, query)
-            else:
-                query, generated = self._steps(db, plan, schemas, cancel, source_index,
-                                               warnings if preview and not schema_only else None)
+            query, generated = self._steps(db, plan, schemas, cancel, source_index,
+                                           warnings if preview and not schema_only else None)
             check(cancel)
             if preview:
                 if schema_only:
                     result = None
-                elif not plan.manual and not plan.steps:
+                elif not plan.steps:
                     table = inputs[plan.sources[source_index].alias]
                     result = preview_source(db, query, table, started, cancel)
                 else:

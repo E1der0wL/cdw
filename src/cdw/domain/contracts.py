@@ -6,7 +6,7 @@ from cdw.i18n import tr
 
 import codecs
 import re
-from dataclasses import InitVar, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from cdw.branding import APP_NAME
 from cdw.domain.filtering import ColumnKind
-from cdw.domain.parameters import ArgumentToken, Parameter, expand, import_legacy, validate_template
+from cdw.domain.parameters import ArgumentToken, Parameter, expand, validate_template
 from cdw.domain.parsing import ColumnUnit, ParseSpec, validate_csv_delimiter
 from cdw.domain.sql_names import MEMORY_STORAGE_KEY, SOURCE_SCHEMA, source_table_name
 
@@ -268,17 +268,11 @@ class Preset:
     csv_delimiter: str
     storage: StorageTarget
     table_name: str
-    execution: InitVar[ExecutionPolicy | None] = None
-    command_mode: CommandMode = CommandMode.DIRECT
-    shell_script: str = ""
     parsing: ParseSpec = field(default_factory=ParseSpec)
     parameters: tuple[Parameter, ...] = ()
     tokens: tuple[ArgumentToken, ...] = ()
 
-    def __post_init__(self, execution):
-        # Accept legacy constructors without carrying their limits into a collection.
-        if execution is not None and not isinstance(execution, ExecutionPolicy):
-            raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["policies"])
+    def __post_init__(self):
         name = validate_definition_identity(self.id, self.name)
         command = self.command
         if not isinstance(self.parameters, (tuple, list)) or not isinstance(self.tokens, (tuple, list)):
@@ -288,11 +282,6 @@ class Preset:
         arguments = command.arguments
         if self.parameters or self.tokens:
             try:
-                if self.command_mode != CommandMode.DIRECT:
-                    raise ValueError(tr("args.invalid"))
-                if not self.tokens:
-                    arguments, tokens = import_legacy(arguments)
-                    object.__setattr__(self, "tokens", tokens)
                 validate_template(arguments, self.parameters, self.tokens)
             except ValueError as exc:
                 raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc
@@ -321,7 +310,7 @@ class Preset:
     def command(self) -> CommandSpec:
         # A derived immutable view; preset fields remain the only stored source.
         return CommandSpec(self.executable, self.arguments, self.working_directory,
-                           self.environment, None, self.encoding, self.command_mode, self.shell_script)
+                           self.environment, None, self.encoding)
 
     def bind(self, values=None, table_name=None) -> Preset:
         if not self.parameters and not values and not table_name:
@@ -332,14 +321,8 @@ class Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, str(exc)) from exc
         return replace(self, arguments=arguments, parameters=(), tokens=(), table_name=table_name or self.table_name)
 
-    def in_memory(self) -> Preset:
-        if self.storage.mode == StorageMode.MEMORY:
-            return self
-        return replace(self, storage=StorageTarget(StorageMode.MEMORY, None))
-
     @property
     def qualified_table(self) -> str:
-        # Collection also normalizes legacy file presets to memory.
         return source_table_name(self.table_name)
 
 

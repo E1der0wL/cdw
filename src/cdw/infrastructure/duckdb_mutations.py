@@ -10,7 +10,6 @@ from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import (
     DuckDBSession, INTERNAL_SCHEMA, RESULT_SCHEMA, MAIN_SCHEMA, MEMORY_CATALOG, qualified, quote_identifier, transaction,
 )
-from cdw.infrastructure.unique_keys import validate_stored_keys
 
 
 IDENTIFIER = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
@@ -118,7 +117,6 @@ def execute_change(session, storage, sql, sources):
                 if [field[0] for field in cursor.description] != ["Count"]:
                     raise CdwError(ErrorCode.INVALID_QUERY, tr("data.invalid"))
                 count = cursor.fetchone()[0]
-                validate_stored_keys(db, target.schema, target.name, target.sql, target.catalog)
         session.record_change(*target.parts, dropped=drop)
         return count
     except duckdb.Error as exc:
@@ -159,7 +157,6 @@ def save_cells(session, state, edits):
                 # An editable snapshot is a temporary table. DuckDB can commit
                 # it together with the file-backed target in one transaction.
                 db.execute(f"UPDATE {state.table} SET {assignments} WHERE {ordinal} = ?", parameters)
-            validate_stored_keys(db, target.schema, target.name, target.sql, target.catalog)
         session.record_change(*target.parts)
         return updated
     except duckdb.Error as exc:

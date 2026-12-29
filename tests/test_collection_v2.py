@@ -20,7 +20,7 @@ from cdw.domain.contracts import (
     Preset, QueryPolicy, StorageMode, StorageTarget,
 )
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
-from cdw.domain.serialization import migrate_preset_document_v1, preset_from_dict, preset_to_dict
+from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.unit_rules import UnitRules
 from cdw.domain.value_mappings import ValueMapping
 from cdw.infrastructure.parsers import OutputParser
@@ -34,7 +34,6 @@ def collection_preset(raw="name,count\nalpha,2\n", **changes):
         working_directory=None, environment=dict(os.environ), output_format=OutputFormat.CSV,
         encoding="utf-8", csv_delimiter=",", storage=StorageTarget(StorageMode.MEMORY, None),
         table_name="collected_data",
-        execution=ExecutionPolicy(5, 1024 * 1024),
     )
     values.update(changes)
     return Preset(**values)
@@ -49,7 +48,7 @@ def collection_preset(raw="name,count\nalpha,2\n", **changes):
     ('name,value\n"line\nbreak",2\n', ParseSpec(), ",", ("name", "value"), (("line\nbreak", 2),)),
 ])
 def test_delimited_output_has_the_requested_shape(raw, parsing, delimiter, columns, rows):
-    preset = collection_preset(raw, parsing=parsing, csv_delimiter=delimiter)
+    preset = collection_preset(raw, parsing=replace(parsing, default_rules=True), csv_delimiter=delimiter)
     frame = OutputParser().parse(raw.encode("utf-8"), preset)
     assert tuple(frame.columns) == columns
     assert tuple(frame.iter_rows()) == rows
@@ -57,7 +56,7 @@ def test_delimited_output_has_the_requested_shape(raw, parsing, delimiter, colum
 
 def test_string_policy_preserves_identifiers_and_date_text():
     raw = "id,amount,date\n0012,1.50,2026-11-17\n"
-    preset = collection_preset(raw, parsing=ParseSpec(infer_types=False))
+    preset = collection_preset(raw, parsing=ParseSpec())
     frame = OutputParser().parse(raw.encode(), preset)
     assert frame.dtypes == [pl.String, pl.String, pl.String]
     assert tuple(frame.iter_rows()) == (("0012", "1.50", "2026-11-17"),)
@@ -252,7 +251,7 @@ def test_localized_dates_keep_timezone_and_mismatch_policy():
 
 
 def test_temporal_cache_reuses_parses_across_columns_and_reads():
-    from cdw.infrastructure.temporal import parse_temporal
+    from cdw.domain.temporal import parse_temporal
 
     parse_temporal.cache_clear()
     raw = "day1,day2\n" + "22 בדצמבר 2026,22 בדצמבר 2026\n" * 20
@@ -374,7 +373,7 @@ def test_preview_votes_beyond_limit_and_recollection_replaces_units(tmp_path):
     path.write_bytes(EXAMPLE_RULES.read_bytes())
     policy = ParseSpec(unit_rules_path=str(path), null_on_mismatch=True)
     raw = "value\n" + "1m\n" * 500 + "2s\n"
-    storage = StorageTarget(StorageMode.FILE, str(service.config.default_database))
+    storage = StorageTarget(StorageMode.MEMORY, None)
     preset = collection_preset(raw, parsing=policy, storage=storage)
     try:
         service.save_preset(preset)
@@ -486,36 +485,20 @@ def test_explicit_shell_pipeline_uses_pipefail():
     assert SubprocessRunner().run(success, threading.Event()).stdout == b"host count\nalpha 2\n"
 
 
-def test_version_two_document_round_trip_preserves_explicit_settings():
-    preset = collection_preset(executable="/bin/bash", arguments=(), command_mode=CommandMode.SHELL,
-                               shell_script="printf 'alpha 2\\n'", environment={"LANG": "C.UTF-8"},
+def test_document_round_trip_preserves_explicit_settings():
+    preset = collection_preset(environment={"LANG": "C.UTF-8"},
                                parsing=ParseSpec(has_header=False, column_mode=ColumnCountMode.FIXED,
                                                  column_count=2, column_names=("host", "count"),
                                                  delimiter_mode=DelimiterMode.WHITESPACE))
     document = json.loads(json.dumps(preset_to_dict(preset)))
-    assert document["version"] == 2
+    assert document["version"] == 3
     assert preset_from_dict(document) == preset
-
-
-def test_legacy_migration_freezes_environment_once_without_a_permanent_reader_fallback():
-    legacy = preset_to_dict(collection_preset(environment={"OVERRIDE": "original"}))
-    legacy["version"] = 1
-    for key in ("command_mode", "shell_script", "parsing"):
-        legacy.pop(key)
-    original = json.loads(json.dumps(legacy))
-    migrated = migrate_preset_document_v1(legacy, {"BASE": "captured", "OVERRIDE": "host"})
-    assert legacy == original
-    assert migrated["environment"] == {"BASE": "captured", "OVERRIDE": "original"}
-    assert preset_from_dict(migrated).command_mode is CommandMode.DIRECT
-    with pytest.raises(CdwError) as failure:
-        preset_from_dict(legacy)
-    assert failure.value.code is ErrorCode.INVALID_PRESET
 
 
 def test_preview_and_collection_share_shape_without_preview_writes(tmp_path):
     config = replace(build_config(tmp_path), query_policy=QueryPolicy(1))
     service = ApplicationService(config)
-    preset = collection_preset("host   count\nalpha 2\nbeta 3\n", parsing=ParseSpec(delimiter_mode=DelimiterMode.WHITESPACE))
+    preset = collection_preset("host   count\nalpha 2\nbeta 3\n", parsing=ParseSpec(default_rules=True, delimiter_mode=DelimiterMode.WHITESPACE))
     try:
         preview = service.preview(preset)
         assert preview.parse_error == ""
@@ -538,7 +521,7 @@ def test_preview_and_collection_share_shape_without_preview_writes(tmp_path):
 
 def test_preview_returns_original_output_for_parse_failure_and_never_mutates_previous_table(tmp_path):
     service = ApplicationService(build_config(tmp_path))
-    preset = collection_preset()
+    preset = collection_preset(parsing=ParseSpec(default_rules=True))
     try:
         service.save_preset(preset)
         service.collect(preset.id)

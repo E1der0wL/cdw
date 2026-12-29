@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from cdw.domain.contracts import DuplicatePolicy, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.parameters import valid_parameter_id
 from cdw.i18n import tr
 
 
@@ -32,7 +33,7 @@ class PlanSource:
         if (not isinstance(pairs, (tuple, list)) or (pairs and not self.preset_id)
                 or any(not isinstance(p, (list, tuple)) or len(p) != 2 or
                        any(not isinstance(v, str) or "\0" in v for v in p) for p in pairs)
-                or len(dict(pairs)) != len(pairs)):
+                or any(not valid_parameter_id(key) for key, _ in pairs) or len(dict(pairs)) != len(pairs)):
             raise ValueError(tr("args.invalid"))
         object.__setattr__(self, "parameters", tuple(sorted(dict(pairs).items())))
         if self.preset_id:
@@ -66,12 +67,10 @@ class TaskPlan:
     sources: tuple[PlanSource, ...]
     steps: tuple[dict, ...] = ()
     sql: str = ""
-    manual: bool = False
     destination: Destination | None = None
 
     def __post_init__(self):
-        if (not self.sources or not isinstance(self.sql, str) or type(self.manual) is not bool
-                or (self.manual and not self.sql.strip())
+        if (not self.sources or not isinstance(self.sql, str)
                 or self.destination is not None and not isinstance(self.destination, Destination)
                 or not all(isinstance(s, PlanSource) for s in self.sources)):
             raise ValueError(tr("plan.invalid"))
@@ -98,8 +97,6 @@ class TaskPlan:
         return asdict(self)
 
     def check_connections(self):
-        if self.manual:
-            return
         required = {self.steps[-1]["name"] if self.steps else self.sources[0].alias}
         for step in reversed(self.steps):
             if step["name"] not in required:
@@ -115,16 +112,13 @@ class TaskPlan:
 
     @classmethod
     def from_dict(cls, data):
-        if not isinstance(data, dict) or set(data) != {"sources", "steps", "sql", "manual", "destination"}:
+        if not isinstance(data, dict) or set(data) != {"sources", "steps", "sql", "destination"}:
             raise ValueError(tr("plan.invalid"))
         target = data["destination"]
         if target is not None:
-            # Older tasks stored the action alongside the key definition.
-            legacy = target.get("keys", {})
-            if not isinstance(legacy, dict):
+            if not isinstance(target, dict) or set(target) != {"path", "table", "duplicate_policy", "mode"}:
                 raise ValueError(tr("plan.invalid"))
-            action = target.get("duplicate_policy", legacy.get("duplicate_policy", DuplicatePolicy.ERROR))
-            mode = WriteMode(target.get("mode", WriteMode.APPEND))
-            target = Destination(target["path"], target["table"], DuplicatePolicy(action), mode)
+            target = Destination(target["path"], target["table"], DuplicatePolicy(target["duplicate_policy"]),
+                                 WriteMode(target["mode"]))
         return cls(tuple(PlanSource(**s) for s in data["sources"]), tuple(data["steps"]),
-                   data["sql"], data["manual"], target)
+                   data["sql"], destination=target)

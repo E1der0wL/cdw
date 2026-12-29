@@ -20,8 +20,7 @@ BASE = datetime(2026, 1, 5, tzinfo=timezone.utc)
 
 
 def service_at(path):
-    presets = {"preset": SimpleNamespace(id="preset")}
-    tasks = {"task": SimpleNamespace(id="task")}
+    tasks = {"task": SimpleNamespace(id="task", requires_input=False)}
 
     def resolve(values, identity):
         if identity not in values:
@@ -29,7 +28,7 @@ def service_at(path):
         return values[identity]
 
     return SchedulingService(MetadataDatabase(path),
-        get_preset=lambda identity: resolve(presets, identity), get_task=lambda identity: resolve(tasks, identity))
+        get_task=lambda identity: resolve(tasks, identity))
 
 
 @pytest.fixture
@@ -38,7 +37,7 @@ def service(tmp_path):
 
 
 def interval_schedule(*, grace=60, enabled=True):
-    workflow = WorkflowDefinition("workflow", "Collect then process", "preset", "task")
+    workflow = WorkflowDefinition("workflow", "Run task", "task")
     trigger = TriggerSpec(TriggerKind.INTERVAL, interval_seconds=60, anchor_at=BASE.isoformat())
     schedule = ScheduleDefinition("schedule", "Every minute", workflow.id, trigger, enabled, grace)
     return workflow, schedule
@@ -76,13 +75,13 @@ def test_naive_and_incompatible_trigger_fields_are_rejected():
     with pytest.raises(ValueError):
         TriggerSpec(TriggerKind.WEEKLY, wall_time="09:00:00+09:00")
     with pytest.raises(ValueError):
-        WorkflowDefinition.from_dict({"version": True, "id": "w", "name": "name", "preset_id": "preset", "task_id": None})
+        WorkflowDefinition.from_dict({"version": True, "id": "w", "name": "name", "task_id": "task"})
 
 
 def test_save_validates_workflow_references_and_is_atomic(service):
     workflow, schedule = interval_schedule()
     with pytest.raises(CdwError) as missing:
-        service.save_bundle(replace(workflow, preset_id="missing"), schedule, now=BASE)
+        service.save_bundle(replace(workflow, task_id="missing"), schedule, now=BASE)
     assert missing.value.code is ErrorCode.NOT_FOUND
     assert service.list_workflows() == []
     assert service.list_schedules() == []

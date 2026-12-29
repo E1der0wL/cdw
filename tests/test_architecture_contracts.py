@@ -127,7 +127,7 @@ def test_metadata_initializes_complete_schema_without_repository_order(tmp_path)
     with sqlite3.connect(config.metadata_database) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"presets", "runs", "app_settings", "workspace_tasks", "workflows", "schedules", "workflow_runs"} <= tables
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
     service = ApplicationService(config)
     try:
         assert TaskService(config, database=service.database).get_task("task") == task

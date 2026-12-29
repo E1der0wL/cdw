@@ -10,8 +10,8 @@ from typing import Callable, Protocol
 from uuid import uuid4
 
 from cdw.domain.contracts import (
-    CdwError, CollectionResult, ErrorCode, MEMORY_STORAGE_KEY, Preset, Progress,
-    RunRecord, RunState, StorageMode, StorageTarget,
+    CdwError, CollectionResult, ErrorCode, Preset, Progress,
+    RunRecord, RunState,
 )
 from cdw.application.ports import CommandRunner, OutputFrame, OutputReader
 from cdw.i18n import tr
@@ -24,13 +24,11 @@ class RunJournal(Protocol):
     def finish_run(self, run_id: str, state: RunState, timestamp: str, *, rows: int | None,
                    elapsed: float | None, error_code: str | None = None,
                    details: str = "", stderr: str = "") -> None: ...
-    def defer_recovery(self, run_id: str, details: str) -> None: ...
     def pending_runs(self) -> list[RunRecord]: ...
 
 
 class CollectionStore(Protocol):
     def write(self, preset: Preset, frame: OutputFrame, run_id: str, units) -> tuple[int, int]: ...
-    def committed(self, target: StorageTarget, run_id: str) -> tuple[int, int] | None: ...
 
 
 def utc_now() -> str:
@@ -43,7 +41,6 @@ class CollectionService:
         RunState.PARSING: tr('application.service.stage_messages_2'),
         RunState.SAVING: tr('application.service.stage_messages_3'),
     }
-    RECOVERED_MESSAGE = tr('application.service.recovered_message')
     INTERRUPTED_MESSAGE = tr('application.service.interrupted_message')
 
     def __init__(self, journal: RunJournal, store: CollectionStore, runner: CommandRunner, parser: OutputReader):
@@ -51,35 +48,11 @@ class CollectionService:
         self._store = store
         self._runner = runner
         self._parser = parser
-        self._deferred: dict[str, RunRecord] = {}
 
     def recover(self) -> None:
-        self._reconcile(self._journal.pending_runs())
-
-    def retry_recovery(self) -> None:
-        # Only revisit interrupted startup records. New runs may currently be writing.
-        self._reconcile(tuple(self._deferred.values()))
-
-    def _reconcile(self, runs) -> None:
-        for run in runs:
-            commit = None
-            if run.state is RunState.SAVING and run.storage_key != MEMORY_STORAGE_KEY:
-                try:
-                    target = StorageTarget(StorageMode.FILE, run.storage_key)
-                    commit = self._store.committed(target, run.id)
-                except (CdwError, OSError) as error:
-                    # Only a successful lookup can establish that no commit exists.
-                    details = getattr(error, "details", "") or str(error)
-                    if run.id not in self._deferred:
-                        self._journal.defer_recovery(run.id, details)
-                    self._deferred[run.id] = run
-                    continue
-            self._journal.finish_run(
-                run.id, RunState.SUCCEEDED if commit else RunState.INTERRUPTED, utc_now(),
-                rows=commit[0] if commit else None, elapsed=None,
-                details=self.RECOVERED_MESSAGE if commit else self.INTERRUPTED_MESSAGE,
-            )
-            self._deferred.pop(run.id, None)
+        for run in self._journal.pending_runs():
+            self._journal.finish_run(run.id, RunState.INTERRUPTED, utc_now(), rows=None,
+                                     elapsed=None, details=self.INTERRUPTED_MESSAGE)
 
     def collect(self, preset: Preset, cancel: threading.Event | None = None,
                 on_progress: Callable[[Progress], None] | None = None) -> CollectionResult:

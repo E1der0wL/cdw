@@ -18,7 +18,7 @@ class SchedulerPage(BasePage):
     server_activity = Signal(str)
     REFRESH_INTERVAL_MS = 2500
     HISTORY_LIMIT = 100
-    HEADERS = (tr("common.name"), tr("schedule.ui.preset"), tr("schedule.ui.task"),
+    HEADERS = (tr("common.name"), tr("schedule.ui.task"),
                tr("schedule.ui.trigger"), tr("schedule.ui.next"), tr("schedule.ui.state"), tr("schedule.ui.last"))
     HISTORY_HEADERS = (tr("schedule.ui.history_time"), tr("schedule.ui.history_workflow"),
                        tr("schedule.ui.history_result"), tr("schedule.ui.history_detail"))
@@ -192,7 +192,7 @@ class SchedulerPage(BasePage):
     def _edit(self, entry=None):
         self._timer.stop()
         try:
-            dialog = ScheduleDialog(self.service, self.application_service, self.task_service, entry, self, theme=self.theme)
+            dialog = ScheduleDialog(self.service, self.task_service, entry, self, theme=self.theme)
             if dialog.exec() == QDialog.Accepted:
                 self.refresh()
             dialog.deleteLater()

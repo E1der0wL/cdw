@@ -148,7 +148,7 @@ def test_remote_interrupt_only_signals_the_selected_query(tmp_path, monkeypatch)
 ])
 def test_direct_string_frames_preserve_csv_semantics(tmp_path, raw, expected):
     preset = replace(make_preset(build_config(tmp_path)), output_format=OutputFormat.CSV,
-                     parsing=ParseSpec(infer_types=False))
+                     parsing=ParseSpec())
     assert OutputParser().parse(raw.encode(), preset).rows() == expected
 
 

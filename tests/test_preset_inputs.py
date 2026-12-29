@@ -23,11 +23,11 @@ def test_hidden_fields_and_preview_defaults():
     )
     preset_id = str(uuid4())
     preset = inputs.build(preset_id, preview=True)
-    assert preset.name and preset.command_mode is CommandMode.DIRECT
+    assert preset.name and preset.command.mode is CommandMode.DIRECT
     assert preset.command.argv == ("some executable", "two words", "")
     assert preset.working_directory is None and preset.storage.path is None
     assert preset.csv_delimiter == DEFAULT_CSV_DELIMITER and preset.parsing.column_count is None
-    assert not preset.parsing.default_rules and not preset.parsing.infer_types
+    assert not preset.parsing.default_rules
     with pytest.raises(InvalidCommandLine):
         replace(inputs, command='"unfinished').build(preset_id, preview=True)
     hidden = replace(parsing, output_format=OutputFormat.JSON, column_mode=ColumnCountMode.FIXED)

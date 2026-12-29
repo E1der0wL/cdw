@@ -17,14 +17,11 @@ import struct
 from uuid import UUID
 
 from cdw.infrastructure.result_pages import PagedRows
-from cdw.domain.contracts import Preset, WriteMode
-from cdw.domain.parsing import ParseSpec
 from cdw.i18n import tr
 
 
 class WireCodec:
-    VERSION = 2
-    LEGACY_PRESET_FIELDS = frozenset(("write_mode", "unique_columns", "key_match", "duplicate_policy"))
+    VERSION = 3
     MAX_MESSAGE_BYTES = 128 * 1024 * 1024
     HEADER = struct.Struct("!I")
     ENCODING = "utf-8"
@@ -41,12 +38,7 @@ class WireCodec:
     def __init__(self):
         self._types = {}
         for name in self.CONTRACT_MODULES:
-            try:
-                module = importlib.import_module(name)
-            except ModuleNotFoundError as error:
-                if error.name == name:
-                    continue
-                raise
+            module = importlib.import_module(name)
             for value in vars(module).values():
                 if isinstance(value, type) and value.__module__ == name and (is_dataclass(value) or issubclass(value, Enum)):
                     self._types[f"{name}.{value.__name__}"] = value
@@ -60,19 +52,7 @@ class WireCodec:
         if isinstance(value, Enum):
             return {"$enum": f"{type(value).__module__}.{type(value).__name__}", "value": value.value}
         if is_dataclass(value) and not isinstance(value, type):
-            data = {}
-            for field in fields(value):
-                item = getattr(value, field.name)
-                if type(value) is ParseSpec and field.name == "value_mappings":
-                    # The receiving ParseSpec validates plain rule records. Avoid
-                    # requiring a separate Python class registration on both ends.
-                    if not item:
-                        continue
-                    item = [rule.to_dict() for rule in item]
-                data[field.name] = self.encode(item)
-            if type(value) is Preset:
-                # Older v2 peers require this argument. Keep it out of persisted presets.
-                data["write_mode"] = self.encode(WriteMode.REPLACE)
+            data = {f.name: self.encode(getattr(value, f.name)) for f in fields(value)}
             return {"$type": f"{type(value).__module__}.{type(value).__name__}", "fields": data}
         if isinstance(value, Mapping):
             return {"$map": [[self.encode(key), self.encode(item)] for key, item in value.items()]}
@@ -110,8 +90,6 @@ class WireCodec:
         if "$type" in value:
             cls = self._types[value["$type"]]
             data = value["fields"]
-            if cls is Preset:
-                data = {key: item for key, item in data.items() if key not in self.LEGACY_PRESET_FIELDS}
             return cls(**{key: self.decode(item) for key, item in data.items()})
         if "$enum" in value:
             return self._types[value["$enum"]](value["value"])

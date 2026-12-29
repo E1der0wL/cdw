@@ -151,11 +151,6 @@ class MetadataRepository:
         with self.database.connect() as connection:
             return [self._run(row) for row in connection.execute(MetadataRepository.HISTORY_SQL, (limit,))]
 
-    def defer_recovery(self, run_id: str, details: str) -> None:
-        with self.database.connect() as connection:
-            connection.execute("UPDATE runs SET error_code=?,details=? WHERE id=? AND state=?",
-                               (ErrorCode.STORAGE_FAILED.value, details, run_id, RunState.SAVING.value))
-
     def pending_runs(self) -> list[RunRecord]:
         with self.database.connect() as connection:
             candidates = [self._run(row) for row in connection.execute(MetadataRepository.PENDING_SQL, (

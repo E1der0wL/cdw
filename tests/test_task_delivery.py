@@ -69,18 +69,6 @@ def test_real_child_gets_only_its_file(tmp_path, fmt, alias):
                                      (("name", "count"), ("a<b", "1"), ("한글", ""))]
 
 
-def test_previous_documents_keep_envelope_and_path_without_limits(tmp_path):
-    service = TaskService(build_config(tmp_path))
-    old = replace(task(TaskInputFormat.JSON), arguments=("-c",
-        "import json,sys; print(json.load(open(sys.argv[1], encoding='utf8'))['protocol'])", "{input}"))
-    document = dict(old.to_dict(), version=2, execution={"timeout_seconds": 1, "max_output_bytes": 2})
-    restored = service.save_task(TaskDefinition.from_dict(document))
-    assert restored.input_format == TaskInputFormat.CDW_JSON and restored.execution is None
-    assert service.run_task(restored.id, table()).stdout.strip() == "cdw.table"
-    document.update(version=3, plan=TaskPlan((PlanSource("jobs", preset_id="example"),)).to_dict())
-    assert TaskDefinition.from_dict(document).input_format == TaskInputFormat.CDW_JSON
-
-
 def test_plan_and_filtered_result_export_duckdb_on_server(window, tmp_path):
     source = str(tmp_path / "jobs.duckdb")
     with duckdb.connect(source) as db:
