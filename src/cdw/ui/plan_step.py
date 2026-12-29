@@ -231,9 +231,7 @@ class StepDialog(ResultActionDialog):
             operation = add("operation", tr("list.method"), LIST_OPERATIONS)
             add("value", tr("plan.value"))
             add("piece", tr("plan.piece")).setPlaceholderText("1")
-            separator = add("separator", tr("list.separator"))
-            if "separator" not in self.initial:
-                separator.setText(":")
+            add("separator", tr("list.separator")).setPlaceholderText(tr("list.join_hint"))
             add("label", tr("plan.output"))
             operation.currentIndexChanged.connect(self._list_options)
             column.currentIndexChanged.connect(self._list_options)

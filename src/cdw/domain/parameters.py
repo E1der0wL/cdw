@@ -6,9 +6,20 @@ from math import isfinite
 import re
 from uuid import UUID, uuid4
 
+from cdw.domain.command_line import split_arguments
 from cdw.i18n import tr
 
-KINDS = ("text", "integer", "float", "choice", "checkbox", "date", "time", "datetime", "file", "directory")
+CHOICE_KINDS = ("choice", "mapping")
+KINDS = ("text", "integer", "float", *CHOICE_KINDS, "checkbox", "date", "time", "datetime", "file", "directory")
+
+
+def validate_option(option):
+    """Only an explicit trailing space separates the prefix from its value."""
+    if not isinstance(option, str) or "\0" in option:
+        raise ValueError(tr("args.invalid"))
+    prefix = option.rstrip(" ")
+    if option and (not prefix or any(c.isspace() for c in prefix)):
+        raise ValueError(tr("args.option_error"))
 
 
 def valid_parameter_id(value):
@@ -47,9 +58,12 @@ class Parameter:
                any(not isinstance(x, str) or "\0" in x or not x.strip() for x in pair) for pair in self.options):
             raise ValueError(tr("args.invalid"))
         object.__setattr__(self, "options", tuple(tuple(p) for p in self.options))
-        if self.kind == "choice" and (not self.options or
+        if self.kind in CHOICE_KINDS and (not self.options or
                 any(len({p[i] for p in self.options}) != len(self.options) for i in (0, 1))):
             raise ValueError(tr("args.options_error").format(name=self.title))
+        if self.kind == "mapping":
+            for _, option in self.options:
+                split_arguments(option)
         if self.kind == "checkbox" and (not self.checked or self.checked == self.unchecked):
             raise ValueError(tr("args.invalid"))
         if self.default:
@@ -71,8 +85,10 @@ class Parameter:
                 raise ValueError
             if self.kind == "float" and ("_" in value or not isfinite(float(value))):
                 raise ValueError
-            if self.kind == "choice" and value not in dict(self.options).values():
+            if self.kind in CHOICE_KINDS and not any(arg == value for _, arg in self.options):
                 raise ValueError
+            if self.kind == "mapping":
+                return split_arguments(value)
             if self.kind == "date":
                 date.fromisoformat(value)
             if self.kind == "time":
@@ -111,9 +127,9 @@ class ArgumentToken:
 
     def __post_init__(self):
         if (type(self.index) is not int or type(self.offset) is not int or self.index < 0 or self.offset < 0
-                or not valid_parameter_id(self.parameter_id)
-                or not isinstance(self.option, str) or "\0" in self.option or any(c.isspace() for c in self.option)):
+                or not valid_parameter_id(self.parameter_id)):
             raise ValueError(tr("args.invalid"))
+        validate_option(self.option)
 
 
 def validate_template(arguments, parameters, tokens):
@@ -164,15 +180,26 @@ def render_arguments(arguments, tokens, resolved):
             output.append(literal)
             continue
         parts, start = [], 0
+        mapped = False
         while slot is not None and slot.index == index:
             parts.append(literal[start:slot.offset])
             value = resolved[slot.parameter_id]
-            if slot.option and value:
-                output.append(slot.option)
-            parts.append(value)
+            if value and slot.option.endswith(" "):
+                output.append(slot.option.rstrip(" "))
+            elif value:
+                parts.append(slot.option)
+            if isinstance(value, tuple):
+                # Only preconfigured mappings can introduce argument boundaries.
+                mapped = True
+                for word in value[:-1]:
+                    output.append("".join(parts) + word)
+                    parts.clear()
+                parts.append(value[-1])
+            else:
+                parts.append(value)
             start = slot.offset
             slot = next(remaining, None)
         value = "".join(parts) + literal[start:]
-        if value:
+        if value or mapped:
             output.append(value)
     return tuple(output)

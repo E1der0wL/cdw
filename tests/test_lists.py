@@ -60,17 +60,17 @@ def test_literal_split_and_mismatch_policy(service):
                             value_mappings=(ValueMapping("missing", None, "items"),))
         return service.preview(collection_preset(raw, parsing=parsing)).rows
 
-    assert rows(ListSpec(trim=False, drop_empty=False)) == ((1, [" 1 ", "bad", "", "3", ""]), (2, None))
-    assert rows(ListSpec(element_type="integer"), True) == ((1, [1, None, 3]), (2, None))
-    assert rows(ListSpec(element_type="integer"))[0][1] == " 1 :bad::3:"
+    assert rows(ListSpec(":", trim=False, drop_empty=False)) == ((1, [" 1 ", "bad", "", "3", ""]), (2, None))
+    assert rows(ListSpec(":", element_type="integer"), True) == ((1, [1, None, 3]), (2, None))
+    assert rows(ListSpec(":", element_type="integer"))[0][1] == " 1 :bad::3:"
     with pytest.raises(ValueError):
         ListSpec("")
     with pytest.raises(ValueError):
-        ListSpec(element_type="list")
+        ListSpec(":", element_type="list")
 
 
 def test_native_lists_in_memory_task_sql_and_file(service, tmp_path):
-    spec = ParseSpec(column_types={"hosts": ListSpec()})
+    spec = ParseSpec(column_types={"hosts": ListSpec(":")})
     preset = collection_preset("id,hosts\n1,a:b::b\n2,NULL\n3,::\n4,bb\n", parsing=spec)
     assert WireCodec().decode(WireCodec().encode(preset)) == preset
     assert preset_from_dict(json.loads(json.dumps(preset_to_dict(preset)))) == preset
@@ -108,7 +108,7 @@ def test_preset_list_menu_reuses_preview_and_persists(application, service, tmp_
     dialog.show()
 
     def submit(options):
-        options.separator.clear()
+        assert not options.separator.text() and options.separator.placeholderText()
         options.submit_button.click()
         assert options.feedback.text()
         options.separator.setText("|")
@@ -127,6 +127,9 @@ def test_preset_list_menu_reuses_preview_and_persists(application, service, tmp_
         dialog.save_button.click()
         preset = service.get_preset(dialog.saved_preset.id)
         assert preset.parsing.column_types == {"EXEC_HOST": ListSpec("|")}
+        options = ListOptionsDialog(dialog, preset.parsing.column_types["EXEC_HOST"])
+        assert options.separator.text() == "|"
+        options.close()
         reopened = PresetDialog(service, preset)
         assert reopened._candidate() == preset
         reopened.close()
@@ -143,6 +146,9 @@ def test_workspace_list_helper_chains_without_running(application, window, monke
         def fill(dialog):
             field = dialog.fields["operation"]
             field.setCurrentIndex(field.findData(operation))
+            if operation == "join":
+                separator = dialog.fields["separator"]
+                assert not separator.text() and separator.placeholderText()
             for key, value in values.items():
                 dialog.fields[key].setText(value)
         return helper(application, window, monkeypatch, "list", fill)
@@ -157,7 +163,7 @@ def test_workspace_list_helper_chains_without_running(application, window, monke
 
 def test_task_register_and_edit_list_helper(application, window, monkeypatch):
     preset = collection_preset("id,slots\n1,8:2\n2,1\n",
-                               parsing=ParseSpec(column_types={"slots": ListSpec(element_type="integer")}))
+                               parsing=ParseSpec(column_types={"slots": ListSpec(":", element_type="integer")}))
     window.service.save_preset(preset)
     dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
     dialog.show()

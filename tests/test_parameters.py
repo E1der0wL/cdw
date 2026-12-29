@@ -34,7 +34,7 @@ def template(service):
     flag = Parameter("flag", kind="checkbox", checked="-r")
     return replace(make_preset(service.config, memory=True),
                    arguments=("-c", program, "", "", ""), parameters=(user, queue, flag),
-                   tokens=(ArgumentToken(2, 0, user.id), ArgumentToken(3, 0, queue.id, "-q"),
+                   tokens=(ArgumentToken(2, 0, user.id), ArgumentToken(3, 0, queue.id, "-q "),
                            ArgumentToken(4, 0, flag.id)))
 
 
@@ -75,7 +75,7 @@ def test_only_explicit_tokens_expand_and_survive_reopening(application, window):
     editor.moveCursor(QTextCursor.End)
     def queue(form):
         form.name.setText("queue")
-        form.option.setText("-q")
+        form.option.setText("-q ")
         form.required.setChecked(False)
     modal(application, editor.action_button.click, ParameterEdit, queue)
     def status(form):
@@ -99,6 +99,126 @@ def test_only_explicit_tokens_expand_and_survive_reopening(application, window):
     reopened.show()
     assert reopened._candidate().bind({"queue": "{status}"}).arguments == (*literals, "-q", "{status}", "-r")
     reopened.reject()
+
+
+def test_prefix_spacing_is_explicit_and_survives_editing(application, window):
+    dialog = PresetDialog(window.service, parent=window)
+    dialog.show()
+    editor = dialog.command_edit
+    editor.setText("tool")
+
+    def add(form):
+        form.name.setText("user")
+        form.option.setText("-u")
+        form.default.setText("all")
+        form.required.setChecked(False)
+
+    try:
+        modal(application, editor.action_button.click, ParameterEdit, add)
+        assert editor.text() == "tool -uuser"
+        assert dialog._candidate(preview=True).bind().arguments == ("-uall",)
+        for prefix, expected in (("-u ", ("-u", "a b")), ("--user=", ("--user=a b",))):
+            pos, _ = next(editor._objects())
+            modal(application, lambda: editor.edit_parameter(pos), ParameterEdit,
+                  lambda form: form.option.setText(prefix))
+            preset = dialog._candidate(preview=True)
+            assert preset.bind({"user": "a b"}).arguments == expected
+            assert preset.bind({"user": ""}).arguments == ()
+            editor.load(preset_from_dict(json.loads(json.dumps(preset_to_dict(preset)))))
+            assert editor.text() == "tool " + prefix + "user"
+            assert dialog._candidate(preview=True).tokens[0].option == prefix
+        with pytest.raises(ValueError):
+            replace(preset.tokens[0], option="-u all")
+    finally:
+        dialog.reject()
+
+
+def test_mapping_default_follows_row_changes_and_choice_values_stay_literal(application, window):
+    param = Parameter("mode", kind="mapping", options=(("전체", "-a"), ("실행", "-u all -r")),
+                      default="-u all -r")
+    dialog = ParameterEdit(param, window)
+    dialog.show()
+    try:
+        assert dialog.mapping_default.currentText() == "실행"
+        dialog.options.rows[1][1].setText('-q "long queue"')
+        first = dialog.options.rows[0]
+        dialog.options.remove(first[0].parentWidget(), first)
+        assert dialog.mapping_default.currentText() == "실행"
+        assert dialog.options.default_value() == '-q "long queue"'
+        dialog.kind.setCurrentIndex(dialog.kind.findData("choice"))
+        assert dialog.options.rows[0][1].text() == '-q "long queue"'
+        dialog.kind.setCurrentIndex(dialog.kind.findData("mapping"))
+        dialog.submit_button.click()
+        assert dialog.result()
+        edited = dialog.parameter
+        assert edited.resolve(edited.default) == ("-q", "long queue")
+        assert replace(edited, kind="choice").resolve(edited.default) == '-q "long queue"'
+    finally:
+        dialog.close()
+
+
+def test_mapping_dropdown_runs_registered_options_in_collection_and_task(application, window):
+    service = window.service
+    dialog = PresetDialog(service, parent=window)
+    editor = dialog.command_edit
+    editor.setText("tool")
+    dialog.show()
+    option = '-u all -q "long queue" -r'
+
+    def add(form):
+        form.name.setText("status")
+        form.kind.setCurrentText("인자 매핑")
+        form.required.setChecked(False)
+        label, value = form.options.rows[0]
+        label.setText("전체 실행")
+        value.setText(option)
+        form.options.add_button.click()
+        label, value = form.options.rows[1]
+        label.setText("대기 중")
+        value.setText("-p")
+        form.mapping_default.setCurrentText("대기 중")
+        label.setText("대기")
+        assert form.mapping_default.currentText() == "대기"
+
+    try:
+        modal(application, editor.action_button.click, ParameterEdit, add)
+        candidate = dialog._candidate(preview=True)
+        assert candidate.bind().arguments == ("-p",)
+        param = candidate.parameters[0]
+        with pytest.raises(ValueError):
+            replace(param, options=(("오류", '"broken'),), default="")
+        with pytest.raises(CdwError):
+            candidate.bind({"status": "-unregistered"})
+        script = "import json,sys;print(json.dumps([dict(args='|'.join(sys.argv[1:]))]))"
+        saved = service.save_preset(replace(make_preset(service.config, memory=True),
+                                     arguments=("-c", script, ""), parameters=(param,),
+                                     tokens=(replace(candidate.tokens[0], index=2),)))
+        preset = service.get_preset(saved.id)
+        assert preset == saved
+        picker = ParameterDialog(preset, window, table="jobs")
+        field = picker.inputs.fields["status"]
+        assert field.currentText() == "대기" and field.currentData() == "-p"
+        field.setCurrentIndex(0)
+        assert picker.inputs.bind()[2].arguments == ("-c", script)
+        field.setCurrentText("전체 실행")
+        assert split_arguments(picker.inputs.preview.toPlainText())[3:] == ("-u", "all", "-q", "long queue", "-r")
+        values, _, bound = picker.inputs.bind()
+        assert bound.command.argv == split_arguments(picker.inputs.preview.toPlainText())
+        service.collect(preset.id, parameters=values)
+        expected = (("-u|all|-q|long queue|-r",),)
+        assert service.query(preset.id, "select args from source.host_inventory").rows == expected
+        picker.reject()
+        source = SourcePicker(service.tasks, None, window)
+        source.alias_edit.setText("jobs")
+        source.inputs.fields["status"].setCurrentText("전체 실행")
+        source._run()
+        selected = source.selected()
+        again = SourcePicker(service.tasks, selected, window)
+        assert again.inputs.fields["status"].currentText() == "전체 실행"
+        again.reject()
+        assert service.tasks.preview_plan(TaskPlan((selected,), ()))[0].rows == expected
+    finally:
+        dialog.reject()
 
 
 def test_editor_delete_undo_and_clipboard(application, window):
@@ -296,7 +416,7 @@ def test_argument_labels_and_command_fit_when_resized(application, window, task)
 def test_only_argument_rows_scroll_and_command_stays_visible(application, window, table):
     params = tuple(Parameter(f"arg{i}", kind="integer", required=i == 0) for i in range(24))
     preset = replace(template(window.service), executable="example", arguments=("",) * len(params),
-                     parameters=params, tokens=tuple(ArgumentToken(i, 0, p.id, f"--arg{i}")
+                     parameters=params, tokens=tuple(ArgumentToken(i, 0, p.id, f"--arg{i} ")
                                                      for i, p in enumerate(params)))
     dialog = ParameterDialog(preset, window, table=table)
     dialog.show()

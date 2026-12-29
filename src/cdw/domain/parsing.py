@@ -48,7 +48,7 @@ class ColumnUnit:
 
 @dataclass(frozen=True)
 class ListSpec:
-    separator: str = ":"
+    separator: str
     element_type: str = "string"
     trim: bool = True
     drop_empty: bool = True

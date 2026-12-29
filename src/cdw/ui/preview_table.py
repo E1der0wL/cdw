@@ -13,22 +13,24 @@ from cdw.ui.widgets import CdwCheckBox, CdwComboBox, CdwHBoxLayout, CdwLineEdit,
 
 
 class ListOptionsDialog(ResultActionDialog):
-    def __init__(self, parent, spec):
+    def __init__(self, parent, spec: ListSpec | None = None):
         super().__init__(tr("list.title"), parent, theme=parent.theme)
         self.spec = spec
-        self.separator = CdwLineEdit(TAB_LITERAL if spec.separator == "\t" else spec.separator, theme=self.theme)
+        separator = spec.separator if spec else ""
+        self.separator = CdwLineEdit(TAB_LITERAL if separator == "\t" else separator, theme=self.theme)
+        self.separator.setPlaceholderText(tr("list.separator_hint"))
         self.form.addRow(tr("list.separator"), self.separator)
         self.element = CdwComboBox(theme=self.theme)
         for key, label in COLUMN_TYPE_LABELS.items():
             self.element.addItem(label, key)
-        self.element.setCurrentIndex(self.element.findData(spec.element_type))
+        self.element.setCurrentIndex(self.element.findData(spec.element_type if spec else ListSpec.element_type))
         self.form.addRow(tr("list.element_type"), self.element)
         options = CdwWidget(theme=self.theme)
         row = CdwHBoxLayout(options, role=LayoutRole.ROW, theme=self.theme)
         self.trim = CdwCheckBox(tr("list.trim"), theme=self.theme)
-        self.trim.setChecked(spec.trim)
+        self.trim.setChecked(spec.trim if spec else ListSpec.trim)
         self.drop_empty = CdwCheckBox(tr("list.drop_empty"), theme=self.theme)
-        self.drop_empty.setChecked(spec.drop_empty)
+        self.drop_empty.setChecked(spec.drop_empty if spec else ListSpec.drop_empty)
         row.addWidget(self.trim)
         row.addWidget(self.drop_empty)
         row.addStretch()
@@ -149,7 +151,7 @@ class PreviewTable(CdwTableWidget):
         key = action.data() if action else None
         menu.deleteLater()
         if key == "list":
-            dialog = ListOptionsDialog(self, current if isinstance(current, ListSpec) else ListSpec())
+            dialog = ListOptionsDialog(self, current if isinstance(current, ListSpec) else None)
             try:
                 if not dialog.exec():
                     return

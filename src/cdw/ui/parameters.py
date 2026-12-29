@@ -6,7 +6,7 @@ from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QLayout, QStyledItemDelegate
 
 from cdw.domain.contracts import CdwError
-from cdw.domain.parameters import Parameter, render_arguments
+from cdw.domain.parameters import CHOICE_KINDS, Parameter, render_arguments, validate_option
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
@@ -20,11 +20,48 @@ from cdw.ui.widgets import (
 
 LABELS = {
     "text": tr("args.text"), "integer": tr("args.integer"), "float": tr("args.float"),
-    "choice": tr("args.choice"), "checkbox": tr("args.checkbox"), "date": tr("args.date"),
+    "choice": tr("args.choice"), "mapping": tr("args.mapping"),
+    "checkbox": tr("args.checkbox"), "date": tr("args.date"),
     "time": tr("args.time"), "datetime": tr("args.datetime"), "file": tr("args.file"),
     "directory": tr("args.directory"),
 }
 HINTS = {"date": "YYYY-MM-DD", "time": "HH:MM:SS", "datetime": "YYYY-MM-DD HH:MM:SS"}
+
+
+class _OptionRows(FieldRows):
+    """Keep the default selection attached to its row while either field is edited."""
+
+    def __init__(self, theme, parameter, defaults):
+        self.defaults = defaults
+        defaults.addItem(tr("args.no_default"))
+        super().__init__(theme, [tr("args.label"), tr("args.actual_option")], parameter.options)
+        for index, (_, value) in enumerate(parameter.options, 1):
+            if value == parameter.default:
+                defaults.setCurrentIndex(index)
+
+    def add(self, values):
+        super().add(values)
+        row = self.rows[-1]
+        label = row[0]
+        self.defaults.addItem(label.text() or tr("args.label"))
+        label.textChanged.connect(lambda text: self.defaults.setItemText(
+            self.rows.index(row) + 1, text or tr("args.label")))
+
+    def remove(self, row, widgets):
+        index = self.rows.index(widgets) + 1
+        if self.defaults.currentIndex() == index:
+            self.defaults.setCurrentIndex(0)
+        self.defaults.removeItem(index)
+        super().remove(row, widgets)
+
+    def default_value(self):
+        index = self.defaults.currentIndex()
+        return self.rows[index - 1][1].text() if index > 0 else ""
+
+    def set_mapping(self, mapping):
+        self.choices[1] = tr("args.actual_option") if mapping else tr("args.value")
+        for _, field in self.rows:
+            field.setPlaceholderText(self.choices[1])
 
 
 class ParameterEdit(ResultActionDialog):
@@ -49,12 +86,14 @@ class ParameterEdit(ResultActionDialog):
         self.default = CdwPathEdit(parameter.default, kind=None, caption=tr("args.default"), theme=self.theme)
         self.initial = CdwCheckBox(theme=self.theme)
         self.initial.setChecked(parameter.default == "true")
-        self.options = FieldRows(self.theme, [tr("args.label"), tr("args.value")], parameter.options)
+        self.mapping_default = CdwComboBox(theme=self.theme)
+        self.options = _OptionRows(self.theme, parameter, self.mapping_default)
         self.checked = CdwLineEdit(parameter.checked, theme=self.theme)
         self.unchecked = CdwLineEdit(parameter.unchecked, theme=self.theme)
         for key, widget in ((tr("args.label"), self.label), (tr("args.kind"), self.kind),
-                            (tr("args.options"), self.options), (tr("args.checked"), self.checked),
-                            (tr("args.unchecked"), self.unchecked), (tr("args.default"), self.default)):
+                            (tr("args.options"), self.options),
+                            (tr("args.checked"), self.checked), (tr("args.unchecked"), self.unchecked),
+                            (tr("args.default"), self.default), (tr("args.default"), self.mapping_default)):
             self.form.addRow(key, widget)
         for title, box in ((tr("args.default"), self.initial), (tr("args.required"), self.required)):
             box.setAccessibleName(title)
@@ -69,24 +108,31 @@ class ParameterEdit(ResultActionDialog):
         check = kind == "checkbox"
         for field in (self.initial, self.checked, self.unchecked):
             self.form.setRowVisible(field, check)
-        self.form.setRowVisible(self.default, not check)
+        self.form.setRowVisible(self.default, not check and kind != "mapping")
+        self.form.setRowVisible(self.mapping_default, kind == "mapping")
         self.form.setRowVisible(self.required, not check)
-        self.form.setRowVisible(self.options, kind == "choice")
+        self.form.setRowVisible(self.options, kind in CHOICE_KINDS)
+        if kind in CHOICE_KINDS:
+            self.options.set_mapping(kind == "mapping")
+            height = min(self.theme.current.metric("dialog_height"), self.screen().availableGeometry().height())
+            if height > self.height():
+                self.resize(self.width(), height)
         self.default.set_path_kind(kind if kind in ("file", "directory") else None)
         self.default.setPlaceholderText(tr("args.value") if kind == "choice" else HINTS.get(kind, ""))
 
     def _submit(self):
         kind = self.kind.currentData()
-        options = self.options.values() if kind == "choice" else ()
+        options = self.options.values() if kind in CHOICE_KINDS else ()
         default = self.default.text()
-        if kind == "checkbox":
+        if kind == "mapping":
+            default = self.options.default_value()
+        elif kind == "checkbox":
             default = "true" if self.initial.isChecked() else "false"
         try:
             name = self.name.text().strip()
             if name in self.existing:
                 raise ValueError(tr("args.duplicate"))
-            if any(c.isspace() for c in self.option.text().strip()):
-                raise ValueError(tr("args.option_error"))
+            validate_option(self.option.text())
             self.parameter = replace(self.parameter, name=name, label=self.label.text().strip(),
                                      kind=kind, default=default, required=kind != "checkbox" and self.required.isChecked(),
                                      options=options, checked=self.checked.text(), unchecked=self.unchecked.text())
@@ -233,7 +279,7 @@ class ParameterFields(CdwWidget):
         form = CdwFormLayout(body, role=LayoutRole.FORM, theme=theme)
         for p in preset.parameters:
             value = values.get(p.id, p.default)
-            if p.kind == "choice":
+            if p.kind in CHOICE_KINDS:
                 widget = _ChoiceInput(p, value, theme=theme)
             elif p.kind == "checkbox":
                 widget = CdwCheckBox(theme=theme)

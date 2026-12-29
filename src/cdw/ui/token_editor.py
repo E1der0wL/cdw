@@ -148,7 +148,7 @@ class CommandTokenEdit(StyledWidgetMixin, QTextEdit):
         names = {chip.parameter.name for _, chip in self._objects()}
         dialog = ParameterEdit(None, self, existing=names)
         if dialog.exec():
-            chip = Chip(dialog.parameter, dialog.option.text().strip())
+            chip = Chip(dialog.parameter, dialog.option.text())
             cursor = self.textCursor()
             start, end = cursor.selectionStart(), cursor.selectionEnd()
             before = self.document().characterAt(start - 1) if start else ""
@@ -174,7 +174,7 @@ class CommandTokenEdit(StyledWidgetMixin, QTextEdit):
             for pos, old in objects.items():
                 if spec.id != old.parameter.id:
                     continue
-                option = dialog.option.text().strip() if pos == position else old.option
+                option = dialog.option.text() if pos == position else old.option
                 cursor.setPosition(pos)
                 cursor.setPosition(pos + 1, QTextCursor.KeepAnchor)
                 cursor.setCharFormat(self._format(Chip(dialog.parameter, option)))

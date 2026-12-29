@@ -5,6 +5,7 @@ import os
 import shlex
 
 from cdw.config import DEFAULT_CSV_DELIMITER
+from cdw.domain.command_line import InvalidCommandLine, split_arguments
 from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget
 from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ListSpec, ParseSpec
@@ -16,10 +17,6 @@ COLUMN_TYPE_LABELS = {
     "string": tr("units.string"), "integer": tr("units.integer"), "float": tr("units.float"),
     "date": tr("units.date"), "datetime": tr("units.datetime"), "time": tr("units.time"),
 }
-
-
-class InvalidCommandLine(ValueError):
-    """The command field needs correction."""
 
 
 def format_command_line(argv: tuple[str, ...]) -> str:
@@ -36,20 +33,6 @@ def format_command_line(argv: tuple[str, ...]) -> str:
     return " ".join(quote(value) for value in argv)
 
 
-def split_arguments(text: str) -> tuple[str, ...]:
-    """Tokenize arguments only. Never expand variables, globs or shell operators."""
-    lexer = shlex.shlex(text, posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    if os.name == "nt":
-        # Paths such as C:\tools\app.exe must keep their backslashes.
-        lexer.escape = ""
-    try:
-        return tuple(lexer)
-    except ValueError as error:
-        raise InvalidCommandLine(tr("collection.preset.invalid_quotes")) from error
-
-
 def split_command_line(text: str) -> tuple[str, ...]:
     argv = split_arguments(text)
     if not argv or not argv[0].strip():
@@ -64,7 +47,7 @@ class Chip:
 
     @property
     def label(self):
-        return (self.option + " " if self.option else "") + self.parameter.name
+        return self.option + self.parameter.name
 
 
 def _separator(text):
