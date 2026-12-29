@@ -181,7 +181,7 @@ def test_reader_without_arrow_export_supports_preview_and_collection(tmp_path):
         def load_rules(self, preset):
             return None
 
-        def parse_with_units(self, raw, preset, rules):
+        def parse_with_units(self, raw, preset, rules, *, hidden_types=None):
             return Frame(), ()
 
     class Runner:

@@ -120,6 +120,18 @@ class Grid:
     order: range | tuple[int, ...] | RowOrder
     next_id: int
     structural: bool = False
+    helpers: tuple[Field, ...] = ()
+
+    @property
+    def calculation_fields(self):
+        return self.fields + self.helpers
+
+    def hide_last(self):
+        return replace(self, fields=self.fields[:-1], helpers=(*self.helpers, self.fields[-1]))
+
+    def reveal(self, name):
+        field = next(f for f in self.helpers if f.name == name)
+        return replace(self, fields=(*self.fields, field), helpers=tuple(f for f in self.helpers if f is not field))
 
     @classmethod
     def start(cls, result):
@@ -212,8 +224,11 @@ class Grid:
             order = self._splice(at, at, range(self.next_id, end))
         grid = replace(self, order=order, next_id=end, structural=True)
         if duplicate:
-            cols = range(len(self.fields))
-            grid = grid.write(range(at, at + count), cols, ((self.cell(r, c) for r in duplicate) for c in cols))
+            source = replace(self, fields=self.calculation_fields)
+            cols = range(len(source.fields))
+            expanded = replace(grid, fields=source.fields)
+            updated = expanded.write(range(at, at + count), cols, ((source.cell(r, c) for r in duplicate) for c in cols))
+            grid = replace(grid, fields=updated.fields[:len(self.fields)], helpers=updated.fields[len(self.fields):])
         return grid
 
     def delete(self, rows):
@@ -240,7 +255,7 @@ class Grid:
 
     def columns(self, fields):
         names = {f.name.casefold() for f in fields if f.name.strip() and "\0" not in f.name}
-        if not fields or len(names) != len(fields):
+        if not fields or len(names) != len(fields) or any(f.name.casefold() in names for f in self.helpers):
             invalid(tr("schema.invalid_columns"))
         return replace(self, fields=tuple(fields), structural=True)
 

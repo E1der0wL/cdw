@@ -290,12 +290,20 @@ class SheetActions(QObject):
             (tr("sheet.dedup_selected"), lambda: self.dedup(cols)), (tr("sheet.calc"), lambda: self.column_dialog("calc"))])
 
     def tools(self, menu):
-        return {menu.addAction(key): callback for key, callback in (
+        actions = {menu.addAction(key): callback for key, callback in (
             (tr("sheet.copy_sheet"), self.copy_sheet), (tr("sheet.headers"), lambda: self.paste(True)),
             (tr("sheet.empty"), self.append_row), (tr("sheet.add_right"), lambda: self.column_dialog(
                 "add_right", max(0, self.view.currentIndex().column()))),
             (tr("sheet.search"), self.search), (tr("sheet.dedup"), self.dedup),
             (tr("sheet.calc"), lambda: self.column_dialog("calc")))}
+
+        if self.model.grid.helpers:
+            submenu = CdwMenu(menu, theme=self.theme)
+            submenu.setTitle(tr("calc.hidden_columns"))
+            menu.addMenu(submenu)
+            for field in self.model.grid.helpers:
+                actions[submenu.addAction(field.name)] = lambda name=field.name: self.change(lambda g: g.reveal(name))
+        return actions
 
     def copy_sheet(self):
         grid = self.model.grid
@@ -311,7 +319,8 @@ class SheetActions(QObject):
 
     def ask(self, title, fields):
         if title == "calc":
-            dialog = CalculationDialog(self.pane, self.model.result.columns)
+            fields = self.model.grid.calculation_fields
+            dialog = CalculationDialog(self.pane, {f.name: f.dtype for f in fields})
             try:
                 if dialog.exec():
                     spec = dialog.spec
@@ -353,7 +362,7 @@ class SheetActions(QObject):
         fields = []
         if command not in ("type", "calc"):
             index = len(grid.fields)
-            names = {field.name.casefold() for field in grid.fields}
+            names = {field.name.casefold() for field in grid.calculation_fields}
             while column_label(index).casefold() in names:
                 index += 1
             fields.append(("name", f.name if command == "rename" else column_label(index), None))

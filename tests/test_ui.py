@@ -300,8 +300,10 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         assert not dialog._preview_busy
         assert dialog.tabs.currentWidget() is dialog.parsing_page
         assert dialog.preview_table.isVisible()
-        assert dialog.preview_table.rowCount() == 2, dialog.feedback.text()
-        assert dialog.preview_table.horizontalHeaderItem(0).text() == "host"
+        model = dialog.preview_table.model()
+        assert model.rowCount() == 2, dialog.feedback.text()
+        assert model.headerData(0, Qt.Horizontal) == "host"
+        assert dialog.preview_table.horizontalHeader().button_rect(0).isEmpty()
         dialog.preview_format.setCurrentIndex(dialog.preview_views.indexOf(dialog.raw_output))
         assert dialog.preview_views.currentWidget() is dialog.raw_output
         assert dialog.raw_output.toPlainText() == "host,count\nalpha,2\nbeta,3\n"
@@ -421,13 +423,21 @@ def test_json_unit_rules_preview_and_collect_locally(application, desktop_servic
             application.processEvents()
             time.sleep(.01)
         assert not dialog._preview_busy
-        assert dialog.preview_table.rowCount() == 12, dialog.feedback.text()
-        assert dialog.preview_table.horizontalHeaderItem(0).text() == tr("units.type_header").format(column="size", type="kb")
-        assert dialog.preview_table.item(2, 0).text() == "0.0"
-        assert dialog.preview_table.item(3, 0).text() == "NULL"
-        assert dialog.preview_table.item(4, 0).text() == "NULL"
-        assert not dialog.preview_table.horizontalHeaderItem(0).toolTip()
-        assert not dialog.preview_table.horizontalHeader().toolTip()
+        table = dialog.preview_table
+        model = table.model()
+        header = table.horizontalHeader()
+        assert model.rowCount() == 12, dialog.feedback.text()
+        assert model.headerData(0, Qt.Horizontal) == tr("units.type_header").format(column="size", type="kb")
+        assert not model.headerData(0, Qt.Horizontal, Qt.ToolTipRole)
+        assert not header.toolTip()
+        assert header.button_rect(0).isValid()
+        assert header.text_rect(0).right() < header.button_rect(0).left()
+        assert model.index(2, 0).data() == "0.0"
+        assert model.index(2, 0).data(Qt.TextAlignmentRole) == Qt.AlignRight | Qt.AlignVCenter
+        assert model.index(3, 0).data() == model.index(4, 0).data() == "NULL"
+        assert model.index(3, 0).data(Qt.ForegroundRole).name() == table.theme.current.colors["muted"].lower()
+        assert table.property("cdwAttached") and table.alternatingRowColors()
+        assert dialog.preview_panel.toolbar.geometry().bottom() + 1 == dialog.preview_views.y()
         assert tr("units.unmatched").format(count=1) in dialog.preview_status.text()
         dialog.save_button.click()
         saved = desktop_service.get_preset(dialog.saved_preset.id)

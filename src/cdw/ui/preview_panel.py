@@ -3,22 +3,26 @@
 from cdw.i18n import tr
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.preview_table import PreviewTable
+from cdw.ui.workspace_toolbar import AttachedToolbar, ToolbarComboBox
 from cdw.ui.widgets import (
-    CdwComboBox, CdwHBoxLayout, CdwLabel, CdwPlainTextEdit, CdwStackedWidget, CdwVBoxLayout, CdwWidget,
+    CdwHBoxLayout, CdwLabel, CdwPlainTextEdit, CdwStackedWidget, CdwVBoxLayout, CdwWidget,
 )
 
 
 class PreviewPanel(CdwWidget):
     def __init__(self, *, theme):
         super().__init__(theme=theme)
-        panel = CdwVBoxLayout(self, role=LayoutRole.CONTENT, theme=self.theme)
-        toolbar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
+        panel = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
+        self.toolbar = AttachedToolbar(tr("collection.preset.preview_title"), theme=self.theme)
+        controls = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         self.preview_status = CdwLabel(role=TextRole.MUTED, theme=self.theme)
         self.preview_status.setWordWrap(True)
-        self.preview_format = CdwComboBox(theme=self.theme)
-        toolbar.addWidget(self.preview_format)
-        toolbar.addWidget(self.preview_status, 1)
-        panel.addLayout(toolbar)
+        self.preview_format = ToolbarComboBox(theme=self.theme)
+        self.preview_format.setMinimumContentsLength(7)
+        controls.addWidget(self.preview_format)
+        controls.addWidget(self.preview_status, 1)
+        self.toolbar.row.addLayout(controls, 1)
+        panel.addWidget(self.toolbar)
         self.preview_views = CdwStackedWidget(theme=self.theme)
         self.raw_output = CdwPlainTextEdit(code=True, theme=self.theme)
         self.raw_output.setReadOnly(True)
@@ -28,6 +32,7 @@ class PreviewPanel(CdwWidget):
         for view, label in ((self.preview_table, tr("collection.preset.parsed_output")),
                             (self.raw_output, tr("collection.preset.raw_output")),
                             (self.stderr_output, tr("collection.preset.stderr"))):
+            view.setProperty("cdwAttached", True)
             self.preview_views.addWidget(view)
             self.preview_format.addItem(label)
         self.preview_format.currentIndexChanged.connect(self.preview_views.setCurrentIndex)

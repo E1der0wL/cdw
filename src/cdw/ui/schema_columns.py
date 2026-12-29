@@ -26,7 +26,6 @@ class SchemaColumns(CdwListTable):
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.verticalHeader().show()
         self.horizontalHeader().setHighlightSections(False)
-        self.verticalHeader().setDefaultAlignment(Qt.AlignCenter)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         for column in (self.REQUIRED, self.UNIQUE, self.INDEX, self.PRIMARY):
             self.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)

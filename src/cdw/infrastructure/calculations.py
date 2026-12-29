@@ -1,6 +1,6 @@
 """Scalar calculation engine shared by preset conversion, plan steps and local sheets."""
 import ast
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import lru_cache
 import getpass
@@ -13,10 +13,14 @@ from uuid import uuid4
 import duckdb
 import pyarrow as pa
 
-from cdw.domain.calculations import Calculation
+from cdw.domain.calculations import AUTO_TYPE, Calculation
 from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.domain.parsing import ColumnUnit, ParseSpec
+from cdw.domain.unit_rules import UnitRules
+from cdw.domain.filtering import FilterOperator
 from cdw.domain.schema import column_type
 from cdw.i18n import tr
+from cdw.infrastructure.column_types import interpret_calculated
 from cdw.infrastructure.duckdb_session import DuckDBSession, quote_identifier as qi, quote_literal
 from cdw.infrastructure.row_function import RowFunction
 
@@ -27,6 +31,9 @@ class CalculationContext:
     environment: dict = field(default_factory=lambda: os.environ)
     run_id: str = field(default_factory=lambda: str(uuid4()))
     clock: datetime = field(default_factory=datetime.now)
+    rules: UnitRules | None = None
+    policy: ParseSpec | None = None
+    reports: list[ColumnUnit] = field(default_factory=list)
 
     def info(self, key):
         if key == "host":
@@ -112,20 +119,106 @@ def _sql(text):
     return "(" + text + "\n)", frozenset(names)
 
 
+_COMPARISONS = {
+    FilterOperator.EQUAL: "=", FilterOperator.NOT_EQUAL: "<>",
+    FilterOperator.LESS: "<", FilterOperator.LESS_EQUAL: "<=",
+    FilterOperator.GREATER: ">", FilterOperator.GREATER_EQUAL: ">=",
+}
+_TEXT_CHECKS = {
+    FilterOperator.CONTAINS: "contains", FilterOperator.STARTS_WITH: "starts_with",
+    FilterOperator.ENDS_WITH: "ends_with",
+}
+
+
+def _value(item):
+    if item.kind == "column":
+        return qi(item.value)
+    if item.kind == "null":
+        return "NULL"
+    return quote_literal(item.value)
+
+
+@lru_cache(maxsize=128)
+def _validate_regex(rule):
+    # Use the same regex dialect for validation, execution and generated SQL.
+    try:
+        with private_engine() as db:
+            if rule.mode == "extract" and rule.group:
+                names = [str(i) for i in range(rule.group)]
+                db.execute("SELECT regexp_extract('', ?, ?)", [rule.pattern, names])
+            else:
+                db.execute("SELECT regexp_matches('', ?)", [rule.pattern])
+    except duckdb.Error as exc:
+        raise ValueError(tr("domain.filtering.errors.regex").format(details=exc)) from exc
+
+
+def _regex(text, rule):
+    if not rule:
+        return text
+    _validate_regex(rule)
+    pattern = quote_literal(rule.pattern)
+    if rule.mode == "extract":
+        return f"regexp_extract({text}, {pattern}, {rule.group})"
+    return f"regexp_replace({text}, {pattern}, {quote_literal(rule.replacement)}, 'g')"
+
+
+def _predicate(condition):
+    left, op = qi(condition.column), condition.operator
+    if op == FilterOperator.IS_NULL:
+        return f"{left} IS NULL"
+    if op == FilterOperator.NOT_NULL:
+        return f"{left} IS NOT NULL"
+    if op == FilterOperator.IS_EMPTY:
+        return f"CAST({left} AS VARCHAR) = ''"
+    right = _value(condition.operand)
+    if op in _TEXT_CHECKS:
+        return f"{_TEXT_CHECKS[op]}(lower(CAST({left} AS VARCHAR)), lower(CAST({right} AS VARCHAR)))"
+    return f"{left} {_COMPARISONS[op]} {right}"
+
+
+def _operation(value):
+    source = qi(value.column)
+    op = value.operator
+    if value.operand:
+        other = value.operand
+        right = qi(other.value) if other.kind == "column" else other.value.strip()
+        if op in ("/", "%"):
+            right = f"CASE WHEN ({right}) = 0 THEN error('Division by zero') ELSE ({right}) END"
+        return f"({source} {op} ({right}))"
+    if op == "is_null":
+        return f"({source} IS NULL)"
+    if op == "not":
+        return f"(NOT {source})"
+    return f"{op}({source})"
+
+
 def _typed(spec, body):
     dtype = column_type(spec.dtype)
-    value = f"CAST({body} AS {dtype})"
+    if spec.mode == "condition":
+        # Cast each branch separately so DuckDB never coerces a text label to the other branch's type.
+        rule = spec.expression
+        value = (f"CASE WHEN {body} THEN CAST({_value(rule.when_true)} AS {dtype}) "
+                 f"ELSE CAST({_value(rule.when_false)} AS {dtype}) END")
+    else:
+        value = f"CAST({body} AS {dtype})"
     return f"TRY({value})" if spec.null_on_error else value
 
 
 def expression(spec: Calculation, context=None):
     value = spec.expression
-    if spec.mode == "formula":
+    if spec.mode == "operation":
+        body = _operation(value)
+    elif spec.mode == "formula":
         body = _formula(value, spec.null_on_error)
     elif spec.mode == "sql":
         body = _sql(value)[0]
     elif spec.mode == "fixed":
         body = quote_literal(value)
+    elif spec.mode == "concat":
+        parts = (_regex(f"CAST({_value(part)} AS VARCHAR)", part.regex) for part in value)
+        body = _regex("concat(" + ", ".join(parts) + ")", spec.regex)
+    elif spec.mode == "condition":
+        body = _predicate(value)
     elif spec.mode == "date":
         body = f"CAST({qi(value)} AS TIMESTAMP) + INTERVAL '{spec.offset} {spec.unit}'"
     elif spec.mode == "info" and context:
@@ -145,15 +238,24 @@ def inputs(spec):
         return {key.casefold() for key in RowFunction(spec.expression).columns}
     if spec.mode in ("env", "info", "fixed"):
         return set()
-    return _sql(expression(spec))[1]
+    if spec.mode == "operation":
+        op = spec.expression
+        refs = {op.column.casefold()}
+        if op.operand and op.operand.kind == "column":
+            refs.add(op.operand.value.casefold())
+        return refs
+    if spec.mode == "concat":
+        return {p.value.casefold() for p in spec.expression if p.kind == "column"}
+    return _sql(expression(replace(spec, dtype="VARCHAR") if spec.interpret else spec))[1]
 
 
 def validate_calculation(spec: Calculation):
-    column_type(spec.dtype)
+    if spec.dtype != AUTO_TYPE:
+        column_type(spec.dtype)
     if spec.mode == "python":
         RowFunction(spec.expression)
     elif spec.mode not in ("env", "info"):
-        expression(spec)
+        expression(replace(spec, dtype="VARCHAR") if spec.interpret else spec)
 
 
 def calculate_table(db, table, spec, context, offset=0):
@@ -161,14 +263,17 @@ def calculate_table(db, table, spec, context, offset=0):
     alias = "input_" + uuid4().hex
     try:
         spec.check_name(table.column_names)
+        if spec.mode in ("operation", "date"):
+            spec.check_types({f.name: str(f.type) for f in table.schema})
+        raw = replace(spec, dtype="VARCHAR") if spec.interpret else spec
         if spec.mode == "python":
             function = RowFunction(spec.expression)
             values = pa.array(function.values(table, spec, offset), type=pa.string())
             source = pa.table({"v": values})
-            sql = _typed(spec, "v")
+            sql = _typed(raw, "v")
         else:
             source = table
-            sql = expression(spec, context)
+            sql = expression(raw, context)
         db.register(alias, source)
         try:
             # An ungrouped ordinal also makes aggregates fail binding instead of collapsing rows.
@@ -180,16 +285,23 @@ def calculate_table(db, table, spec, context, offset=0):
             db.unregister(alias)
         if len(values) != table.num_rows:
             raise ValueError(tr("calc.scalar"))
+        if spec.interpret:
+            values, reports = interpret_calculated(values, spec, context.rules, context.policy)
+            if not spec.hidden:
+                context.reports.extend(reports)
         return table.append_column(spec.name, values)
     except (ValueError, TypeError, duckdb.Error, OverflowError, OSError) as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, tr("calc.error").format(name=spec.name, error=exc)) from exc
 
 
-def apply_calculations(frame, specs, context):
+def apply_calculations(frame, specs, context, *, hidden_types=None):
     import polars as pl
 
     table = frame.to_arrow()
     with private_engine() as db:
         for spec in specs:
             table = calculate_table(db, table, spec, context)
-    return pl.from_arrow(table)
+    hidden = [spec.name for spec in specs if spec.hidden]
+    if hidden_types is not None:
+        hidden_types.update((name, str(table.schema.field(name).type)) for name in hidden)
+    return pl.from_arrow(table.drop(hidden))

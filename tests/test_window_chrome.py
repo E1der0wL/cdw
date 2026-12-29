@@ -143,6 +143,9 @@ def test_common_window_types_show_one_opaque_shared_frame(application, chrome_ho
     assert bar.parentWidget() is host and not bar.isWindow()
     assert len(host.findChildren(CdwWidget, "cdw_window_titlebar")) == 1
     assert bar.isVisible() and bar.title_label.text() == "Shared frame"
+    assert bar.height() == 34
+    assert host.contentsRect().top() == 35
+    assert bar.close_button.geometry().center().y() == bar.rect().center().y()
     assert bar.close_button.isVisible()
     assert bar.minimize_button.isVisible() == (kind == "main")
     assert bar.maximize_button.isVisible() == (kind == "main")
@@ -302,9 +305,11 @@ def test_window_controls_preserve_minimize_maximize_restore_and_close_veto(appli
     QTest.mouseClick(bar.maximize_button, Qt.LeftButton)
     wait_for(application, host.isMaximized)
     assert bar.maximize_button.toolTip() == tr("window.restore")
+    assert bar.maximize_button.icon_name is IconName.RESTORE
     QTest.mouseClick(bar.maximize_button, Qt.LeftButton)
     wait_for(application, lambda: not host.isMaximized())
     assert bar.maximize_button.toolTip() == tr("window.maximize")
+    assert bar.maximize_button.icon_name is IconName.MAXIMIZE
     QTest.mouseClick(bar.minimize_button, Qt.LeftButton)
     wait_for(application, host.isMinimized)
     host.showNormal()

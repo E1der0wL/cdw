@@ -1,15 +1,17 @@
 """Present a command preview and emit column choices without running commands."""
 
 from qtpy.QtCore import QPoint, Qt, Signal
-from qtpy.QtWidgets import QTableWidgetItem
 
+from cdw.domain.contracts import QueryResult
+from cdw.domain.filtering import ColumnKind
 from cdw.domain.parsing import ListSpec
 from cdw.i18n import tr
 from cdw.ui.models import ResultTableModel
 from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS, TAB_LITERAL
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.result_table import CdwColumnHeader, CdwResultTableView
 from cdw.ui.design.spec import DialogSize, LayoutRole
-from cdw.ui.widgets import CdwCheckBox, CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwMenu, CdwTableWidget, CdwWidget
+from cdw.ui.widgets import CdwCheckBox, CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwMenu, CdwWidget
 
 
 class ListOptionsDialog(ResultActionDialog):
@@ -51,70 +53,63 @@ class ListOptionsDialog(ResultActionDialog):
         self.accept()
 
 
-class PreviewTable(CdwTableWidget):
-    column_type_selected = Signal(str, object)
-    calculation_selected = Signal(int)
-    calculated = ()
-    TYPE_LABELS = COLUMN_TYPE_LABELS
-    PREVIEW_TYPES = {"String": "string", "Int64": "integer", "Float64": "float",
-                     "Date": "date", "Datetime": "datetime", "Time": "time"}
+class _PreviewHeader(CdwColumnHeader):
+    def has_menu(self, column):
+        return column in self.model().menu_columns if self.model() else False
 
-    def __init__(self, *, theme):
-        super().__init__(0, 0, theme=theme)
-        self.setObjectName("command_preview_table")
-        self._result = None
-        self._column_types = {}
-        self.horizontalHeader().sectionClicked.connect(self._choose_column_type)
 
-    @property
-    def columns(self):
-        return self._result.columns if self._result is not None else ()
+class _PreviewModel(ResultTableModel):
+    """Use the workspace cell renderer, keeping unit labels separate from source names."""
 
-    def reset_preview(self):
-        self._result = None
-        self.setRowCount(0)
-        self.setColumnCount(0)
+    menu_columns = frozenset()
+    _headings = ()
+    _KINDS = {"String": ColumnKind.TEXT, "Date": ColumnKind.DATE, "Datetime": ColumnKind.DATETIME,
+              "Time": ColumnKind.TIME, "Boolean": ColumnKind.BOOLEAN}
+    _LABELS = {ColumnKind.TEXT: "string", ColumnKind.DATE: "date",
+               ColumnKind.DATETIME: "datetime", ColumnKind.TIME: "time"}
 
-    def show_preview(self, result, column_types):
-        self._result = result
-        self._column_types = dict(column_types)
-        self.setUpdatesEnabled(False)
-        try:
-            self._populate(result)
-            self.fit_columns()
-        finally:
-            self.setUpdatesEnabled(True)
+    @classmethod
+    def _kind(cls, dtype):
+        if dtype.startswith(("Int", "UInt", "Float", "Decimal")):
+            return ColumnKind.NUMBER
+        return cls._KINDS.get(dtype, ColumnKind.OTHER)
 
-    def _populate(self, result):
-        header = self.horizontalHeader()
-        header.setSectionsClickable(bool(result.categories or self.calculated))
-        header.setAccessibleDescription(tr("units.menu_hint") if result.categories else "")
-        self.setColumnCount(len(result.columns))
-        self.setRowCount(len(result.rows))
-        self.setHorizontalHeaderLabels(result.columns)
-        if result.categories:
-            units = {info.column: info for info in result.units}
-            for index, name in enumerate(result.columns):
-                self._set_heading(result, index, name, units.get(name))
-        for row, values in enumerate(result.rows):
-            for column, value in enumerate(values):
-                text = ResultTableModel.display_text(value)
-                self.setItem(row, column, QTableWidgetItem(text))
+    def show_preview(self, result, column_types, calculated):
+        dtypes = tuple(dtype.split("(")[0] for dtype in result.types)
+        kinds = tuple(self._kind(dtype) for dtype in dtypes)
+        self.menu_columns = frozenset(i for i, name in enumerate(result.columns)
+                                      if result.categories or name in calculated)
+        units = {info.column: info for info in result.units}
+        self._headings = tuple(
+            self._heading(name, dtypes[i], kinds[i], column_types.get(name), units.get(name))
+            if i in self.menu_columns else (name, result.types[i])
+            for i, name in enumerate(result.columns)
+        )
+        self.set_result(QueryResult(result.columns, result.types, result.rows, result.total_rows > len(result.rows),
+                                    result.elapsed_seconds, kinds))
 
-    def _set_heading(self, result, index, name, info):
-        item = self.horizontalHeaderItem(index)
-        dtype = result.types[index].split("(")[0]
-        label = self.TYPE_LABELS.get(self.PREVIEW_TYPES.get(dtype), dtype)
-        choice = self._column_types.get(name)
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if self.result is not None and orientation == Qt.Horizontal and 0 <= section < len(self._headings):
+            if role == Qt.DisplayRole:
+                return self._headings[section][0]
+            if role == Qt.AccessibleDescriptionRole:
+                return self._headings[section][1]
+        return super().headerData(section, orientation, role)
+
+    @classmethod
+    def _heading(cls, name, dtype, kind, choice, info):
+        label_key = cls._LABELS.get(kind)
+        if kind == ColumnKind.NUMBER:
+            label_key = "integer" if dtype.startswith(("Int", "UInt")) else "float"
+        label = COLUMN_TYPE_LABELS.get(label_key, dtype)
         if dtype == "List" and isinstance(choice, ListSpec):
             label = COLUMN_TYPE_LABELS[choice.element_type] + "[]"
         if info and info.converted and info.unit:
             label = info.unit
-        item.setText(tr("units.type_header").format(column=name, type=label))
         details = []
         if choice is not None:
             display = (tr("list.title") if isinstance(choice, ListSpec)
-                       else self.TYPE_LABELS.get(choice, choice.removeprefix("unit:")))
+                       else COLUMN_TYPE_LABELS.get(choice, choice.removeprefix("unit:")))
             details.append(tr("units.manual").format(type=display))
         if info and info.unit:
             details.append(tr("units.details").format(category=info.category, unit=info.unit))
@@ -122,7 +117,42 @@ class PreviewTable(CdwTableWidget):
                 details.append(tr("units.match").format(ratio=(info.eligible - info.unmatched) / info.eligible))
         if info and info.unmatched:
             details.append(tr("units.unmatched").format(count=info.unmatched))
-        item.setData(Qt.AccessibleDescriptionRole, "\n".join(details))
+        return tr("units.type_header").format(column=name, type=label), "\n".join(details)
+
+
+class PreviewTable(CdwResultTableView):
+    column_type_selected = Signal(str, object)
+    calculation_selected = Signal(int)
+    calculated = ()
+
+    def __init__(self, *, theme):
+        super().__init__(theme=theme)
+        self.setObjectName("command_preview_table")
+        self._result = None
+        self._column_types = {}
+        self.setModel(_PreviewModel(self, theme=theme))
+        header = _PreviewHeader(self, theme=theme)
+        self.setHorizontalHeader(header)
+        header.sectionClicked.connect(self._choose_column_type)
+        header.menuRequested.connect(self._choose_column_type)
+        self.menuRequested.connect(self._choose_column_type)
+
+    @property
+    def columns(self):
+        return self._result.columns if self._result is not None else ()
+
+    def reset_preview(self):
+        self._result = None
+        self.model().set_result(None)
+
+    def show_preview(self, result, column_types):
+        self._result = result
+        self._column_types = dict(column_types)
+        self.model().show_preview(result, self._column_types, self.calculated)
+        header = self.horizontalHeader()
+        header.setSectionsClickable(bool(self.model().menu_columns))
+        header.setAccessibleDescription(tr("units.menu_hint") if result.categories else "")
+        self.fit_columns()
 
     def _choose_column_type(self, index):
         result = self._result
@@ -144,7 +174,7 @@ class PreviewTable(CdwTableWidget):
             action.setChecked(key == current or (key == "list" and isinstance(current, ListSpec)))
 
         option(menu, "auto", tr("units.auto"))
-        for key, label in self.TYPE_LABELS.items():
+        for key, label in COLUMN_TYPE_LABELS.items():
             option(menu, key, label)
         option(menu, "list", tr("list.title"))
         categories = CdwMenu(tr("units.category"), menu, theme=self.theme)

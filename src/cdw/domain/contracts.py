@@ -365,6 +365,7 @@ class CollectionPreview:
     units: tuple[ColumnUnit, ...] = ()
     categories: tuple[tuple[str, str], ...] = ()
     return_code: int = 0
+    hidden_types: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

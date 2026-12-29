@@ -1,20 +1,30 @@
 """Full-column conversions shared by interactive previews and scheduled collections."""
 
+from dataclasses import replace
 from datetime import date, datetime, time
+from functools import lru_cache
+from importlib.resources import files
 
 import polars as pl
 
+from cdw.domain.calculations import TEMPORAL_TYPES
 from cdw.domain.parsing import ColumnUnit, ListSpec, ParseSpec
 from cdw.domain.temporal import MAX_TEMPORAL_LENGTH, TEMPORAL, parse_temporal
 from cdw.domain.unit_rules import UnitRules
 from cdw.domain.value_mappings import index_mappings
+from cdw.i18n import tr
 
 
 QUANTITY = (r"^(?<number>[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
             r"\s*(?<unit>[^0-9\s.].*)$")
 
 
-def _temporal(source, kind=None):
+@lru_cache(maxsize=1)
+def default_rules():
+    return UnitRules.from_json(files("cdw").joinpath("assets/units.json").read_text(encoding="utf-8-sig"))
+
+
+def _temporal(source, kind=None, *, project=False):
     # Automatic inference needs a single type for every non-null cell. Stop
     # at the first mismatch so ordinary text and unit columns stay cheap.
     expected = TEMPORAL.get(kind)
@@ -25,6 +35,15 @@ def _temporal(source, kind=None):
             values.append(None)
             continue
         value = parse_temporal(text) if len(text) <= MAX_TEMPORAL_LENGTH else None
+        if project and isinstance(value, datetime):
+            if expected is date:
+                value = value.date()
+            elif expected is time:
+                value = value.time()
+            else:
+                value = value.replace(tzinfo=None)
+        elif project and type(value) is date and expected is datetime:
+            value = datetime.combine(value, time.min)
         if expected is None and value is not None:
             expected = type(value)
         if value is None or type(value) is not expected:
@@ -226,3 +245,31 @@ def convert_columns(frame: pl.DataFrame, rules: UnitRules, policy: ParseSpec):
         if report:
             reports.append(report)
     return pl.DataFrame(columns), tuple(reports)
+
+
+def interpret_calculated(values, spec, rules=None, policy=None):
+    """Classify the entire generated column, including all worksheet batches."""
+    rules = rules or default_rules()
+    policy = policy or ParseSpec(default_rules=True)
+    column = pl.from_arrow(values).rename(spec.name)
+    kind = TEMPORAL_TYPES.get(spec.dtype)
+    if not kind:
+        if spec.null_on_error and not policy.null_on_mismatch:
+            policy = replace(policy, null_on_mismatch=True)
+        frame, reports = convert_columns(column.to_frame(), rules, policy)
+        return frame.to_series().to_arrow(), reports
+
+    # An explicit timestamp can promote a date, and DATE/TIME can select a
+    # component. Automatic inference above still requires a homogeneous type.
+    index = index_mappings(rules.value_mappings, policy.value_mappings)
+    mappings = index.get(None, {}) | index.get(spec.name.casefold(), {})
+    _, text, nulls, _, _, _ = _map_cells(column, rules, mappings)
+    if policy.default_rules and spec.name.casefold() == "finish_time" and "-" not in mappings:
+        nulls = nulls | text.eq("-")
+    source = text.set(nulls.fill_null(True), None)
+    result = _temporal(source, kind, project=True)
+    failures = result.null_count() - source.null_count()
+    if failures and not spec.null_on_error:
+        raise ValueError(tr("calc.temporal_failed").format(count=failures, dtype=spec.dtype))
+    report = ColumnUnit(spec.name, kind, "", failures, True, len(source) - source.null_count())
+    return result.to_arrow(), (report,)

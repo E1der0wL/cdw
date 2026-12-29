@@ -166,7 +166,10 @@ class PresetEditor(WorkspaceEditor):
         fields = self.parsing.calculations
         self.preview_table.calculated = tuple(spec.name for spec in fields.specs)
         if not result.parse_error:
-            fields.columns = result.columns[:len(result.columns) - len(fields.specs)]
+            fields.columns = tuple(name for name in result.columns if name not in self.preview_table.calculated)
+            fields.has_preview = True
+            fields.types = dict(zip(result.columns, result.types))
+            fields.types.update(result.hidden_types)
         self.preview_panel.display(result, self.parsing.rules.column_types, reinterpret=self._preview_result is not None)
         self._preview_result = result
         if result.total_rows > len(result.rows):

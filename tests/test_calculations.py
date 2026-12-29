@@ -2,12 +2,15 @@
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 
+from threading import Event
+
 import duckdb
 import pytest
-from qtpy.QtCore import QTimer
+from qtpy.QtCore import Qt, QTimer
+from qtpy.QtTest import QTest
 
 from cdw.application.calculations import prepare_calculation
-from cdw.domain.calculations import Calculation
+from cdw.domain.calculations import Calculation, ColumnValue, Condition, Operation, RegexRule
 from cdw.domain.contracts import CdwError, OutputFormat
 from cdw.domain.parsing import ParseSpec
 from cdw.domain.plans import Destination, PlanSource, TaskPlan
@@ -15,11 +18,13 @@ from cdw.domain.schema import Column, TableSchema
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.sheets import Grid
 from cdw.infrastructure.parsers import OutputParser
+from cdw.infrastructure.plan_engine import PlanEngine
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.calculations import CalculationDialog
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.task_editor import TaskEditor
+from cdw.ui.widgets import CdwMenu
 from test_collection_v2 import collection_preset
 from test_result_workflow_ui import application, idle, query, window
 from test_table_schema import service
@@ -66,6 +71,38 @@ def test_preset_to_task_and_database(service, tmp_path):
         assert db.execute("FROM items ORDER BY JOBID").fetchall() == list(result.rows)
 
 
+def test_derived_values_share_row_and_date_semantics_across_editors(service):
+    raw = "JOBID,HOST,SUBMIT_TIME\n1201,compute-01,Dec 25 13:04:27 2026\n"
+    specs = (
+        EXPIRY,
+        Calculation("sql_due", "TIMESTAMP", "sql", "SUBMIT_TIME + INTERVAL '7 days'"),
+        Calculation("py_due", "TIMESTAMP", "python",
+                    'def due(row):\n    return row["SUBMIT_TIME"] + timedelta(weeks=1)'),
+        Calculation("label", "VARCHAR", "sql", "concat_ws('-', HOST, JOBID)"),
+        Calculation("filename", "VARCHAR", "sql", "label || '.log'"),
+        Calculation("py_filename", "VARCHAR", "python",
+                    'def label(row):\n    return row["HOST"] + "-" + str(row["JOBID"]) + ".log"'),
+    )
+    base = service.save_preset(collection_preset(raw, parsing=ParseSpec(default_rules=True)))
+    preview = service.preview(replace(base, parsing=replace(base.parsing, calculations=specs)))
+    assert not preview.parse_error
+    expected = (1201, "compute-01", datetime(2026, 12, 25, 13, 4, 27),
+                *([datetime(2027, 1, 1, 13, 4, 27)] * 3),
+                "compute-01-1201", "compute-01-1201.log", "compute-01-1201.log")
+    assert preview.rows == (expected,)
+    service.collect(base.id)
+    grid = Grid.start(service.query(base.id, "FROM " + base.qualified_table))
+    steps = []
+    source = "jobs"
+    for i, spec in enumerate(specs):
+        grid = service.transform_sheet(grid, name=spec.name, dtype=spec.dtype, calculation=spec)
+        steps.append(dict(kind="calculate", input=source, name=f"step_{i}", calculation=asdict(spec)))
+        source = steps[-1]["name"]
+    assert grid[0] == expected
+    plan = TaskPlan((PlanSource("jobs", preset_id=base.id),), tuple(steps))
+    assert service.tasks.preview_plan(plan)[0].rows[0] == expected
+
+
 def test_dynamic_columns_and_error_policy(service):
     specs = (Calculation("job_run", "VARCHAR", "info", "id"),
              Calculation("CLUSTER", "VARCHAR", "env", "CLUSTER_NAME"),
@@ -84,6 +121,66 @@ def test_dynamic_columns_and_error_policy(service):
         with pytest.raises(CdwError):
             service.collect_definition(strict)
         assert service.query(p.id, "FROM " + p.qualified_table).rows == values
+
+
+def test_visual_columns_in_preset_sheet_and_saved_task(service, tmp_path):
+    raw = "JOBID,HOST,CPU\n1201,compute-01,91\n1202,compute-02,9\n"
+    base = service.save_preset(collection_preset(raw, parsing=ParseSpec(default_rules=True)))
+    filename = Calculation("LOG_FILE", "VARCHAR", "concat", (
+        ColumnValue("column", "HOST"), ColumnValue("text", "-"),
+        ColumnValue("column", "JOBID"), ColumnValue("text", ".log")))
+    flag = Calculation("FLAG", "VARCHAR", "condition", Condition(
+        "CPU", "greater", ColumnValue("text", "90"), ColumnValue("column", "LOG_FILE"), ColumnValue("null")))
+    preset = replace(base, parsing=replace(base.parsing, calculations=(filename, flag)))
+    expected = ((1201, "compute-01", 91, "compute-01-1201.log", "compute-01-1201.log"),
+                (1202, "compute-02", 9, "compute-02-1202.log", None))
+    wire = WireCodec()
+    assert wire.decode(wire.encode(preset)) == preset_from_dict(preset_to_dict(preset)) == preset
+    assert service.preview(preset).rows == expected
+    service.collect(base.id)
+    grid = Grid.start(service.query(base.id, "FROM " + base.qualified_table))
+    for spec in (filename, flag):
+        grid = service.transform_sheet(grid, name=spec.name, dtype=spec.dtype, calculation=spec)
+    assert tuple(grid[i] for i in range(len(grid))) == expected
+
+    path = service.create_database(tmp_path / "logs.duckdb")
+    service.save_schema(path, TableSchema("logs", (Column("JOBID", "BIGINT"), Column("HOST", "VARCHAR"),
+                                                 Column("CPU", "BIGINT"), Column("LOG_FILE", "VARCHAR"),
+                                                 Column("FLAG", "VARCHAR"))))
+    steps = (dict(kind="calculate", name="named", input="jobs", calculation=filename.to_dict()),
+             dict(kind="calculate", name="flagged", input="named", calculation=flag.to_dict()))
+    plan = TaskPlan((PlanSource("jobs", preset_id=base.id),), steps, destination=Destination(path, "logs"))
+    saved = service.tasks.save_task(save_task(plan))
+    assert service.tasks.get_task(saved.id).plan == plan
+    assert tuple(service.tasks.preview_plan(plan)[0].rows) == expected
+    service.tasks.run_task(saved.id)
+    with duckdb.connect(path, read_only=True) as db:
+        assert db.execute("FROM logs ORDER BY JOBID").fetchall() == list(expected)
+    service.save_preset(preset)
+    assert service.get_preset(base.id) == preset
+    service.collect(base.id)
+    assert service.query(base.id, "FROM " + base.qualified_table).rows == expected
+
+
+def test_visual_values_keep_literals_and_handle_nulls():
+    raw = '[{"a\\\"b":"Host", "x":7,"limit":5},{"a\\\"b":null,"x":2,"limit":3}]'
+    specs = (
+        Calculation("label", "VARCHAR", "concat", (ColumnValue("text", " x '["), ColumnValue("column", 'a"b'),
+                                                    ColumnValue("text", "] "))),
+        Calculation("larger", "INTEGER", "condition", Condition(
+            "x", "greater", ColumnValue("column", "limit"), ColumnValue("column", "x"), ColumnValue("text", "bad")), True),
+        Calculation("present", "BOOLEAN", "condition", Condition(
+            'a"b', "not_null", None, ColumnValue("text", "true"), ColumnValue("text", "false"))),
+        Calculation("word", "VARCHAR", "condition", Condition(
+            "label", "contains", ColumnValue("text", "HOST"), ColumnValue("text", "NULL"), ColumnValue("null"))),
+    )
+    p = collection_preset(raw, output_format=OutputFormat.JSON, parsing=ParseSpec(calculations=specs))
+    assert [r[-4:] for r in OutputParser().parse(raw.encode(), p).rows()] == [
+        (" x '[Host] ", 7, True, "NULL"), (" x '[] ", None, False, None)]
+    with pytest.raises(ValueError):
+        Condition("x", "unsupported", None, ColumnValue("null"), ColumnValue("null"))
+    with pytest.raises(ValueError):
+        Calculation("empty", "VARCHAR", "concat", ())
 
 
 @pytest.mark.parametrize("mode,expression", [
@@ -142,9 +239,55 @@ def test_sheet_reuses_calculations_on_edited_rows(service):
 
 def fill_date(fields):
     fields.name.setText("EXPIRY_TIME")
-    fields.mode.setCurrentIndex(fields.mode.findData("date"))
+    fields.mode.setCurrentIndex(fields.mode.findData("operation"))
     fields.source.setCurrentText("SUBMIT_TIME")
     fields.unit.setCurrentIndex(fields.unit.findData("weeks"))
+
+
+def test_visual_column_forms_edit_and_reopen(application, window):
+    columns = ("HOST", "JOBID", "CPU")
+    dialog = CalculationDialog(window, columns)
+    dialog.show()
+    try:
+        fields = dialog.fields
+        fields.name.setText("LOG_FILE")
+        fields.mode.setCurrentIndex(fields.mode.findData("concat"))
+        parts = fields.concat
+        assert parts.isVisible() and not fields.condition.test.isVisible()
+        parts.add_button.click()
+        parts.parts[1].literal.setText("-")
+        parts.add_button.click()
+        parts.parts[2].column.setCurrentText("JOBID")
+        parts.add_button.click()
+        parts.parts[3].literal.setText(".log")
+        filename = fields.value()
+        assert [item.value for item in filename.expression] == ["HOST", "-", "JOBID", ".log"]
+
+        fields.mode.setCurrentIndex(fields.mode.findData("condition"))
+        rule = fields.condition
+        assert not parts.isVisible() and rule.operand.isVisible()
+        rule.column.setCurrentText("CPU")
+        rule.operator.setCurrentIndex(rule.operator.findData("greater"))
+        rule.operand.literal.setText("90")
+        rule.yes.kind.setCurrentIndex(rule.yes.kind.findData("column"))
+        rule.yes.column.setCurrentText("JOBID")
+        rule.operator.setCurrentIndex(rule.operator.findData("is_null"))
+        assert not rule.operand.isVisible() and fields.value().expression.operand is None
+        rule.operator.setCurrentIndex(rule.operator.findData("greater"))
+        condition = fields.value()
+        assert condition.expression == Condition("CPU", "greater", ColumnValue("text", "90"),
+                                                 ColumnValue("column", "JOBID"), ColumnValue("null"))
+        for spec in (filename, condition):
+            step = dict(kind="calculate", name="extra", input="jobs", calculation=spec.to_dict())
+            edit = StepDialog("calculate", {"jobs": columns}, step, dialog)
+            try:
+                edit.show()
+                edit.submit_button.click()
+                assert edit.step == step
+            finally:
+                edit.reject()
+    finally:
+        dialog.reject()
 
 
 def test_preset_editor_reinterprets_without_launch(application, window, monkeypatch):
@@ -167,6 +310,11 @@ def test_preset_editor_reinterprets_without_launch(application, window, monkeypa
         wait_for(lambda: not editor._preview_busy)
         assert editor._candidate().parsing.calculations == (EXPIRY,)
         assert editor._preview_result.rows[0][-1] == datetime(2026, 12, 30, 18, 59, 4)
+        opened = []
+        monkeypatch.setattr(CalculationDialog, "exec", lambda dialog: opened.append(dialog.fields.value()))
+        header = editor.preview_table.horizontalHeader()
+        QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=header.button_rect(2).center())
+        assert opened == [EXPIRY]
         fields.delete_button.click()
         wait_for(lambda: not editor._preview_busy)
         assert editor._preview_result.columns == ("JOBID", "SUBMIT_TIME")
@@ -201,7 +349,8 @@ def test_sheet_and_task_editor_use_shared_fields(application, window, sources):
             if isinstance(dialog, StepDialog):
                 f = dialog.calculation
                 f.name.setText("cpu_twice")
-                f.mode.setCurrentIndex(f.mode.findData("python"))
+                f.mode.setCurrentIndex(f.mode.findData("advanced"))
+                f.submode.setCurrentIndex(f.submode.findData("python"))
                 f.dtype.setCurrentText("INTEGER")
                 f.python.setPlainText('def calculate(row):\n    return row["cpu"] * 2')
             dialog.submit_button.click()
@@ -215,5 +364,192 @@ def test_sheet_and_task_editor_use_shared_fields(application, window, sources):
         ed.edit_sql(0)
         wait_for(lambda: not ed.preview_busy)
         assert len(ed.steps) == 1
+
+        def hide():
+            dialog = application.activeModalWidget()
+            dialog.calculation.hidden.setChecked(True)
+            dialog.submit_button.click()
+
+        QTimer.singleShot(40, hide)
+        ed.edit_sql(0)
+        wait_for(lambda: not ed.preview_busy)
+        assert "cpu_twice" in ed.schemas[ed.steps[0]["name"]]
+        assert "cpu_twice" not in dict(ed.output_columns())
+        assert ed.output_columns() and ed.validated
     finally:
         editor.reject()
+
+
+def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch):
+    raw = "JOBID,STAMP\n1,start=Dec 23 18:59:04 2026 L\n2,start=Dec 25 13:04:27 2026 L\n"
+    base = service.save_preset(collection_preset(raw, parsing=ParseSpec(default_rules=True)))
+    parsed = Calculation("submitted", "AUTO", "concat", (
+        ColumnValue("column", "STAMP", RegexRule(r"start=(.+)", group=1)), ColumnValue("text", "!")),
+        regex=RegexRule("!$", "replace"), hidden=True)
+    expiry = replace(EXPIRY, expression="submitted")
+    twice = Calculation("twice", "BIGINT", "operation",
+                        Operation("JOBID", "*", ColumnValue("text", "2")), hidden=True)
+    total = Calculation("total", "BIGINT", "operation",
+                        Operation("twice", "+", ColumnValue("column", "JOBID")))
+    specs = (parsed, expiry, twice, total)
+    preset = replace(base, parsing=replace(base.parsing, calculations=specs))
+    assert preset_from_dict(preset_to_dict(preset)) == preset
+    wire = WireCodec()
+    assert wire.decode(wire.encode(preset)) == preset
+    preview = service.preview(preset)
+    expected = ("JOBID", "STAMP", "EXPIRY_TIME", "total")
+    assert preview.columns == expected, preview.parse_error
+    assert preview.rows[0][-2:] == (datetime(2026, 12, 30, 18, 59, 4), 3)
+    assert set(dict(preview.hidden_types)) == {"submitted", "twice"}
+    assert all(r.column in expected for r in preview.units)
+    service.collect(base.id)
+    grid = Grid.start(service.query(base.id, "FROM " + base.qualified_table))
+    monkeypatch.setattr("cdw.infrastructure.sheet_store.BATCH", 1)
+    for spec in specs:
+        grid = service.transform_sheet(grid, name=spec.name, dtype=spec.dtype, calculation=spec)
+    assert grid.result().columns == expected
+    assert tuple(grid) == preview.rows
+    assert [f.name for f in grid.helpers] == ["submitted", "twice"]
+    assert grid.reveal("twice")[0][-1] == 2
+    assert grid.insert(1, duplicate=(0,)).reveal("twice")[1][-1] == 2
+    path = service.create_database(tmp_path / "helpers.duckdb")
+    service.save_schema(path, TableSchema("jobs_out", tuple(Column(k, t) for k, t in zip(
+        expected, ("BIGINT", "VARCHAR", "TIMESTAMP", "BIGINT")))))
+    steps = tuple(dict(kind="calculate", name=f"s{i+1}", input=f"s{i}", calculation=spec.to_dict())
+                  for i, spec in enumerate(specs))
+    plan = TaskPlan((PlanSource("s0", preset_id=base.id),), steps, destination=Destination(path, "jobs_out"))
+    saved = service.tasks.save_task(save_task(plan))
+    result, schemas, _, _ = service.tasks.preview_plan(plan)
+    assert result.columns == expected and tuple(result.rows) == preview.rows
+    assert "twice" in schemas["s3"]
+    service.tasks.run_task(saved.id)
+    with duckdb.connect(path, read_only=True) as db:
+        assert db.execute("FROM jobs_out ORDER BY JOBID").fetchall() == list(preview.rows)
+    follow = dict(kind="sql", input="s4", name="checked", sql="SELECT *, twice + 1 AS extra FROM s4")
+    result = service.tasks.preview_plan(replace(plan, steps=(*steps, follow)))[0]
+    assert result.columns == (*expected, "extra") and result.rows[0][-1] == 3
+    engine = PlanEngine(service.get_preset, service.config)
+    cancel = Event()
+    path = tmp_path / "delivery.duckdb"
+    engine.evaluate(replace(plan, destination=None), engine.capture(plan.sources, cancel), cancel, database=path)
+    with duckdb.connect(str(path), read_only=True) as db:
+        assert db.sql("FROM result").columns == list(expected)
+    service.save_preset(preset)
+    service.collect(base.id)
+    assert service.query(base.id, "FROM " + base.qualified_table).columns == expected
+
+
+def test_operation_menu_and_saved_operand(application, window):
+    schema = {"id": "BIGINT", "qty": "Int64", "name": "String", "flag": "BOOLEAN", "t": "timestamp[us]"}
+    dialog = CalculationDialog(window, schema)
+    try:
+        dialog.show()
+        f = dialog.fields
+        assert [f.mode.itemData(i) for i in range(f.mode.count())] == [
+            "operation", "concat", "condition", "value", "advanced"]
+        for key, allowed, absent in (("t", "date", "*"), ("flag", "not", "date"),
+                                     ("name", "upper", "/"), ("id", "*", "lower")):
+            f.source.setCurrentText(key)
+            assert f.operator.findData(allowed) >= 0 and f.operator.findData(absent) < 0
+        f.operator.setCurrentIndex(f.operator.findData("*"))
+        f.name.setText("amount")
+        f.hidden.setChecked(True)
+        f.operand.kind.setCurrentIndex(f.operand.kind.findData("column"))
+        assert f.operand.column.count() == 2
+        f.operand.column.setCurrentText("qty")
+        spec = f.value()
+        assert spec.expression == Operation("id", "*", ColumnValue("column", "qty"))
+        assert spec.hidden
+        edited = CalculationDialog(window, schema, spec)
+        try:
+            assert edited.fields.value() == spec
+        finally:
+            edited.reject()
+    finally:
+        dialog.reject()
+
+
+def test_type_and_pattern_validation():
+    with pytest.raises(ValueError):
+        prepare_calculation("x", "VARCHAR", {"i": "BIGINT"}, mode="operation", expression=Operation("i", "trim"))
+    with pytest.raises(ValueError):
+        Operation("i", "+", ColumnValue("text", "1+2"))
+    with pytest.raises(ValueError):
+        prepare_calculation("x", "AUTO", ("i",), mode="concat",
+                            expression=(ColumnValue("column", "i", RegexRule("(")),))
+    with pytest.raises(ValueError):
+        prepare_calculation("x", "AUTO", ("i",), mode="concat",
+                            expression=(ColumnValue("column", "i"),), regex=RegexRule("(a)", group=2))
+
+
+def test_combination_uses_custom_units_and_date_policy(tmp_path):
+    path = tmp_path / "units.json"
+    path.write_text('{"size":[{"units":["piece"],"typical":true},{"units":["box"],"factor":6}]}')
+    amount = Calculation("amount", "AUTO", "concat", (ColumnValue("column", "qty"), ColumnValue("text", "box")))
+    stamp = Calculation("due", "TIMESTAMP", "concat", (ColumnValue("column", "stamp"),), null_on_error=True)
+    raw = "qty,stamp\n2,Dec 23 18:59:04 2026 L\n1,unknown\n"
+    spec = ParseSpec(unit_rules_path=str(path), column_types={"stamp": "string"}, calculations=(amount, stamp))
+    p = collection_preset(raw, parsing=spec)
+    parser = OutputParser()
+    frame, units = parser.parse_with_units(raw, p, parser.load_rules(p))
+    assert [r[-2:] for r in frame.rows()] == [(12, datetime(2026, 12, 23, 18, 59, 4)), (6, None)]
+    assert any(unit.column == "amount" and unit.unit == "piece" for unit in units)
+    strict = replace(spec, calculations=(replace(stamp, null_on_error=False),))
+    with pytest.raises(CdwError):
+        parser.parse(raw.encode(), replace(p, parsing=strict))
+
+
+def test_regex_fields_round_trip_and_switch_off(application, window):
+    spec = Calculation("number", "AUTO", "concat", (
+        ColumnValue("column", "code", RegexRule(r"job-(\d+)", group=1)), ColumnValue("text", " KB")),
+        regex=RegexRule("KB", "replace", replacement="MB"), hidden=True)
+    dialog = CalculationDialog(window, {"code": "VARCHAR"}, spec)
+    try:
+        dialog.show()
+        fields = dialog.fields
+        assert fields.value() == spec
+        fields.concat.parts[0].regex.toggle.click()
+        fields.concat.regex.toggle.click()
+        plain = fields.value()
+        assert not plain.expression[0].regex and not plain.regex
+    finally:
+        dialog.reject()
+
+
+def test_hidden_column_is_available_in_sheet_and_restorable(application, window):
+    pane = query(application, window, "SELECT 3 AS n")
+
+    def add_hidden():
+        dialog = application.activeModalWidget()
+        f = dialog.fields
+        f.name.setText("subtotal")
+        f.operand.literal.setText("1")
+        f.hidden.setChecked(True)
+        dialog.submit_button.click()
+
+    QTimer.singleShot(40, add_hidden)
+    pane.sheet_actions.column_dialog("calc")
+    idle(application, window)
+    model = pane.source_model
+    assert model.result.columns == ("n",)
+    assert model.grid.helpers[0].name == "subtotal"
+
+    def reuse():
+        dialog = application.activeModalWidget()
+        f = dialog.fields
+        f.name.setText("total")
+        f.source.setCurrentText("subtotal")
+        f.operand.literal.setText("2")
+        dialog.submit_button.click()
+
+    QTimer.singleShot(40, reuse)
+    pane.sheet_actions.column_dialog("calc")
+    idle(application, window)
+    assert model.grid[0] == (3, 6)
+    menu = CdwMenu(pane, theme=window.theme)
+    actions = pane.sheet_actions.tools(menu)
+    next(callback for action, callback in actions.items() if action.text() == "subtotal")()
+    assert model.grid[0] == (3, 6, 4)
+    model.undo()
+    assert model.grid[0] == (3, 6)
+    menu.deleteLater()

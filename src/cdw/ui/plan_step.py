@@ -1,11 +1,9 @@
 """Column pickers for a single transformation, shared by tasks and result pivots."""
-from dataclasses import asdict
-
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QPalette
 from qtpy.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
-from cdw.domain.calculations import RUNTIME_MODES
+from cdw.domain.calculations import AUTO_TYPE, RUNTIME_MODES, TEMPORAL_TYPES
 from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
 from cdw.ui.calculations import CalculationFields
@@ -283,14 +281,20 @@ class StepDialog(ResultActionDialog):
                 add("old", tr("plan.before"))
             add("value", tr("plan.after"))
         elif kind == "calculate":
-            self.calculation = CalculationFields(self.form, cols, self.theme, self.initial.get("calculation"),
+            self.calculation = CalculationFields(self.form, schema, self.theme, self.initial.get("calculation"),
                                                  runtime=self.runtime)
             self.calculation.mode.currentIndexChanged.connect(self._calculation_mode)
+            self.calculation.submode.currentIndexChanged.connect(self._calculation_mode)
+            self.calculation.hidden.toggled.connect(self._calculation_mode)
+            self.calculation.dtype.currentTextChanged.connect(self._calculation_mode)
             self._calculation_mode()
 
     def _calculation_mode(self):
         if hasattr(self, "sql_button"):
-            self.sql_button.setVisible(self.calculation.mode.currentData() not in RUNTIME_MODES)
+            mode = self.calculation.active_mode()
+            dtype = self.calculation.selected_type().upper()
+            self.sql_button.setVisible(mode not in RUNTIME_MODES and not self.calculation.hidden.isChecked()
+                                       and dtype != AUTO_TYPE and (dtype not in TEMPORAL_TYPES or mode == "date"))
 
     def _list_availability(self):
         available = self.fields["column"].count() > 0
@@ -324,7 +328,7 @@ class StepDialog(ResultActionDialog):
                 if self.form.isRowVisible(field):
                     step[key] = list(field.values()) if hasattr(field, "values") else field_value(field)
             if self.kind == "calculate":
-                step["calculation"] = asdict(self.calculation.value())
+                step["calculation"] = self.calculation.value().to_dict()
             if self.kind == "list":
                 if "label" in step:
                     step["label"] = step["label"].strip() or self.fields["label"].placeholderText()

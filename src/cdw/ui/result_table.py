@@ -311,31 +311,37 @@ class _RowNumberHeader(QHeaderView):
         return self.sectionSizeFromContents(self.count() - 1)
 
 
-class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
-    """A common header boundary: native sizing plus a Heroicons filter button."""
+class CdwColumnHeader(StyledWidgetMixin, QHeaderView):
+    """Shared column labels and trailing menu buttons for tables with column actions."""
 
     HEADER_RESIZE_GRIP = 4
     HEADER_MINIMUM_CHARACTERS = 6
-    SORT_SUFFIXES = {Qt.AscendingOrder: " ↑", Qt.DescendingOrder: " ↓"}
+    menuRequested = Signal(int)
 
-
-    filterRequested = Signal(int)
-
-    def __init__(self, proxy: ResultFilterProxyModel, parent=None, *, theme=None):
+    def __init__(self, parent=None, *, theme=None):
         super().__init__(Qt.Horizontal, parent)
-        self.proxy = proxy
         self._hover_column = -1
         self._pressed_column = -1
         self.setSectionsClickable(True)
         self.setMouseTracking(True)
         self.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.setAccessibleDescription(TEXT["tip"])
         self._bind_theme(theme)
-        proxy.changed.connect(self.viewport().update)
+
+    def has_menu(self, column):
+        return True
+
+    def _marker(self, column):
+        return ""
+
+    def _active(self, column):
+        return False
+
+    def _label_width(self, font, text):
+        return font.horizontalAdvance(text)
 
     def apply_style(self, style):
         super().apply_style(style)
-        minimum = (QFontMetrics(self.font()).horizontalAdvance("M" * CdwFilterHeader.HEADER_MINIMUM_CHARACTERS)
+        minimum = (QFontMetrics(self.font()).horizontalAdvance("M" * self.HEADER_MINIMUM_CHARACTERS)
                    + style.metric("filter_header_button_width") + 2 * style.metric("padding_y"))
         self.setMinimumSectionSize(minimum)
         self.setMinimumHeight(max(style.metric("control_height"), QFontMetrics(self.font()).height() + 2 * style.metric("padding_y")))
@@ -351,28 +357,30 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         if hasattr(self, "theme"):
             font = QFontMetrics(self.font())
             text = self._column_text(logical_index)
-            # Reserve sort text before sorting so a full heading does not become
-            # elided when the user clicks its sort/filter controls.
-            label_width = max(font.horizontalAdvance(text + suffix + str(self.count())) for suffix in CdwFilterHeader.SORT_SUFFIXES.values())
-            left, right = self._text_insets()
+            label_width = self._label_width(font, text)
+            left, right = self._text_insets(logical_index)
             size.setWidth(max(size.width(), label_width + left + right))
         return size
 
     def _column_text(self, column):
         return str(self.model().headerData(column, Qt.Horizontal, Qt.DisplayRole) or "") if self.model() else ""
 
-    def _text_insets(self):
+    def _text_insets(self, column):
         style = self.theme.current
         padding = style.metric("padding_y")
-        return padding, style.metric("filter_header_button_width") + CdwFilterHeader.HEADER_RESIZE_GRIP + padding
+        if not self.has_menu(column):
+            return padding, padding
+        return padding, style.metric("filter_header_button_width") + self.HEADER_RESIZE_GRIP + padding
 
     def text_rect(self, column: int) -> QRect:
-        left, right = self._text_insets()
+        left, right = self._text_insets(column)
         return QRect(self.sectionViewportPosition(column), 0, self.sectionSize(column), self.height()).adjusted(left, 0, -right, 0)
 
     def button_rect(self, column: int) -> QRect:
+        if not self.has_menu(column):
+            return QRect()
         width = self.theme.current.metric("filter_header_button_width")
-        return QRect(self.sectionViewportPosition(column) + self.sectionSize(column) - width - CdwFilterHeader.HEADER_RESIZE_GRIP,
+        return QRect(self.sectionViewportPosition(column) + self.sectionSize(column) - width - self.HEADER_RESIZE_GRIP,
                      0, width, self.height())
 
     def paintSection(self, painter, rect, logical_index):
@@ -386,19 +394,9 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         option.section = logical_index
         option.text = ""
         self.style().drawControl(QStyle.CE_HeaderSection, option, painter, self)
-        button = QRect(self.button_rect(logical_index))
-        button.setTop(rect.top())
-        button.setHeight(rect.height())
-        if self._hover_column == logical_index:
-            painter.fillRect(button, style.colors["hover"])
-        active = self.proxy.filter_for(logical_index).active
+        active = self._active(logical_index)
         text = self._column_text(logical_index)
-        marker = ""
-        levels = self.proxy.sort_levels
-        for priority, (column, order) in enumerate(levels, 1):
-            if column == logical_index:
-                marker = self.SORT_SUFFIXES[order] + (str(priority) if len(levels) > 1 else "")
-                break
+        marker = self._marker(logical_index)
         text_rect = self.text_rect(logical_index)
         text_rect.setTop(rect.top())
         text_rect.setHeight(rect.height())
@@ -409,10 +407,16 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         width = max(0, text_rect.width() - metrics.horizontalAdvance(marker))
         painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter,
                          metrics.elidedText(text, Qt.ElideRight, width) + marker)
-        icon_size = min(style.metric("icon"), button.width(), button.height())
-        icon_rect = QRect(0, 0, icon_size, icon_size)
-        icon_rect.moveCenter(button.center())
-        self.theme.icons.icon(IconName.CHEVRON_DOWN, color).paint(painter, icon_rect)
+        button = self.button_rect(logical_index)
+        if button.isValid():
+            button.setTop(rect.top())
+            button.setHeight(rect.height())
+            if self._hover_column == logical_index:
+                painter.fillRect(button, style.colors["hover"])
+            icon_size = min(style.metric("icon"), button.width(), button.height())
+            icon_rect = QRect(0, 0, icon_size, icon_size)
+            icon_rect.moveCenter(button.center())
+            self.theme.icons.icon(IconName.CHEVRON_DOWN, color).paint(painter, icon_rect)
         painter.restore()
 
     def mouseMoveEvent(self, event):
@@ -441,14 +445,38 @@ class CdwFilterHeader(StyledWidgetMixin, QHeaderView):
         if self._pressed_column >= 0:
             column, self._pressed_column = self._pressed_column, -1
             if event.button() == Qt.LeftButton and self.button_rect(column).contains(event.position().toPoint()):
-                self.filterRequested.emit(column)
+                self.menuRequested.emit(column)
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
 
+class CdwFilterHeader(CdwColumnHeader):
+    SORT_SUFFIXES = {Qt.AscendingOrder: " ↑", Qt.DescendingOrder: " ↓"}
+
+    def __init__(self, proxy: ResultFilterProxyModel, parent=None, *, theme=None):
+        self.proxy = proxy
+        super().__init__(parent, theme=theme)
+        self.setAccessibleDescription(TEXT["tip"])
+        proxy.changed.connect(self.viewport().update)
+
+    def _active(self, column):
+        return self.proxy.filter_for(column).active
+
+    def _label_width(self, font, text):
+        # Keep a full heading visible when sort priorities change.
+        return max(font.horizontalAdvance(text + suffix + str(self.count())) for suffix in self.SORT_SUFFIXES.values())
+
+    def _marker(self, column):
+        levels = self.proxy.sort_levels
+        for priority, (index, order) in enumerate(levels, 1):
+            if index == column:
+                return self.SORT_SUFFIXES[order] + (str(priority) if len(levels) > 1 else "")
+        return ""
+
+
 class CdwResultTableView(CdwTableView):
-    filterRequested = Signal(int)
+    menuRequested = Signal(int)
     SAMPLE_CELLS = 1024
     SAMPLE_ROWS = 48
     SAMPLE_CHARACTERS = 80
@@ -480,7 +508,7 @@ class CdwResultTableView(CdwTableView):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Down and event.modifiers() == Qt.AltModifier and self.model().columnCount():
-            self.filterRequested.emit(max(0, self.currentIndex().column()))
+            self.menuRequested.emit(max(0, self.currentIndex().column()))
             event.accept()
             return
         super().keyPressEvent(event)
@@ -700,8 +728,8 @@ class ResultTablePane(CdwWidget):
         self.header = CdwFilterHeader(self.proxy, self.view, theme=self.theme)
         self.view.setHorizontalHeader(self.header)
         self.header.setSectionResizeMode(QHeaderView.Interactive)
-        self.header.filterRequested.connect(self.open_filter)
-        self.view.filterRequested.connect(self.open_filter)
+        self.header.menuRequested.connect(self.open_filter)
+        self.view.menuRequested.connect(self.open_filter)
         self.filter_popup = None
         layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
         layout.addWidget(self.view)

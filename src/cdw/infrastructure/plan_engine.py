@@ -15,9 +15,38 @@ from cdw.infrastructure.duckdb_queries import fetch_result, preview_source, rela
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.parsers import OutputParser
+from cdw.infrastructure.plan_references import query_sources
 from cdw.infrastructure.plan_sql import execution_steps, repeated_join_keys, requires_materialization, step_sql
 from cdw.infrastructure.runner import SubprocessRunner
 from cdw.infrastructure.unique_keys import write_archive_rows
+
+
+def _hidden_columns(db, step, helpers, columns):
+    """Follow helper names through the source branches, including duplicate join labels."""
+    kind = step["kind"]
+    hidden = helpers.get(step["input"], set()).copy()
+    if kind == "calculate":
+        spec = Calculation.read(step["calculation"])
+        if spec.hidden:
+            hidden.add(spec.name)
+    elif kind == "rename":
+        names = dict(step["pairs"])
+        hidden = {names.get(c, c) for c in hidden}
+    elif kind == "merge":
+        right = helpers.get(step["right"], set())
+        pairs = step.get("pairs")
+        hidden.update({new for old, new in pairs if old in right} if pairs else right)
+    elif kind == "join" and step["mode"] not in ("ANTI", "SEMI"):
+        right = helpers.get(step["right"], set())
+        if right:
+            labels = step["columns"] or db.sql(f"FROM {col(step['right'])}").columns
+            hidden.update(c for key, c in zip(labels, columns[-len(labels):]) if key in right)
+    elif kind == "sql":
+        # Explicit aliases create new outputs. SELECT * keeps the original labels.
+        refs = query_sources(db, step["sql"])
+        hidden = {c for name, keys in helpers.items() if refs is None or name.casefold() in refs for c in keys}
+    folded = {key.casefold() for key in hidden}
+    return {key for key in columns if key.casefold() in folded}
 
 
 def check(cancel):
@@ -108,15 +137,20 @@ class PlanEngine:
     def _steps(db, plan, schemas, cancel, source_index, warnings, context):
         statements = []
         generated = True
+        helpers = {}
         last = plan.sources[source_index].alias
         for step in execution_steps(plan.steps):
             check(cancel)
             last = step["name"]
             name = col(last)
+            track = bool(helpers)
             if step["kind"] == "calculate":
                 spec = Calculation.read(step["calculation"])
+                track = track or spec.hidden
                 source = f"SELECT * FROM {col(step['input'])}"
-                spec.check_name(db.sql(source).columns)
+                bound = db.sql(source)
+                spec.check_name(bound.columns)
+                spec.check_types(relation_schema(bound))
                 if runtime_step(step):
                     context.table = step["input"]
                     table = db.execute(source).fetch_arrow_table()
@@ -124,6 +158,8 @@ class PlanEngine:
                     db.register(last, output)
                     if schemas is not None:
                         schemas[last] = relation_schema(db.sql(f"SELECT * FROM {name}"))
+                    if track:
+                        helpers[last] = _hidden_columns(db, step, helpers, output.column_names)
                     generated = False
                     continue
             sql = step_sql(step)
@@ -145,8 +181,16 @@ class PlanEngine:
                 db.execute(f"CREATE TEMP {storage} {name} AS {sql}\n")
             if schemas is not None:
                 schemas[last] = relation_schema(db.sql(f"SELECT * FROM {name}"))
+            if track:
+                columns = list(schemas[last]) if schemas is not None else db.sql(f"FROM {name}").columns
+                helpers[last] = _hidden_columns(db, step, helpers, columns)
             statements.append(f"{name} AS (\n  {sql}\n)")
-        query = f"SELECT * FROM {col(last)}"
+        exclude = ""
+        if hidden := helpers.get(last):
+            if len(hidden) == len(db.sql(f"FROM {col(last)}").columns):
+                raise ValueError(tr("calc.all_hidden"))
+            exclude = " EXCLUDE (" + ", ".join(map(col, sorted(hidden))) + ")"
+        query = f"SELECT *{exclude} FROM {col(last)}"
         prefix = "WITH " + ",\n".join(statements) + "\n" if statements else ""
         return query, prefix + query if generated else ""
 

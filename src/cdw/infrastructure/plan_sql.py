@@ -214,7 +214,9 @@ def standalone_step_sql(step, relation=col):
 
 def plan_sql(sources, steps, *, base=None):
     """Render transformations as one executable, editable query."""
-    if not sources or any(runtime_step(step) for step in execution_steps(steps)):
+    if not sources or any(runtime_step(step) or (step["kind"] == "calculate" and
+                                                 Calculation.read(step["calculation"]).hidden)
+                          for step in execution_steps(steps)):
         return ""
     return _render_query(execution_steps(steps), base or sources[0].alias, col)
 

@@ -1,17 +1,19 @@
 """Stage batches on the database thread. Calculate sheet values in a private database."""
 from contextlib import contextmanager
+from dataclasses import replace
 from itertools import islice
 from uuid import uuid4
 
 import duckdb
 import pyarrow as pa
 
-from cdw.domain.calculations import Calculation
+from cdw.domain.calculations import AUTO_TYPE, Calculation
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.schema import column_type
 from cdw.domain.sheets import Field, invalid, text
 from cdw.i18n import tr
 from cdw.infrastructure.calculations import CalculationContext, calculate_table, inputs, private_engine
+from cdw.infrastructure.column_types import interpret_calculated
 from cdw.infrastructure.duckdb_mutations import _target
 from cdw.infrastructure.duckdb_session import quote_identifier as qi, quote_literal
 from cdw.infrastructure.duckdb_types import column_kind
@@ -51,7 +53,8 @@ def materialize(db, table, ordinal, grid):
             db.execute(f"INSERT INTO {table} SELECT * FROM {alias}")
 
 
-def _calculated_values(grid, spec, title):
+def _calculated_chunks(grid, spec, title):
+    grid = replace(grid, fields=grid.calculation_fields, helpers=())
     needed = inputs(spec)
     refs = [i for i, f in enumerate(grid.fields) if f.name.casefold() in needed]
     fields = [f"CAST(c{i} AS {column_type(grid.fields[i].dtype)}) AS {qi(grid.fields[i].name)}" for i in refs]
@@ -64,11 +67,31 @@ def _calculated_values(grid, spec, title):
             with batch(db, data) as alias:
                 table = db.execute(f"SELECT {projection} FROM {alias}").fetch_arrow_table()
             result = calculate_table(db, table, spec, context, offset)
-            yield from result.column(-1).to_pylist()
+            yield from result.column(-1).chunks
             offset += table.num_rows
 
 
+def _calculated_values(grid, spec, title):
+    for chunk in _calculated_chunks(grid, spec, title):
+        yield from chunk.to_pylist()
+
+
 def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=None, title=""):
+    if calculation and calculation.dtype == AUTO_TYPE:
+        # Keep only the new column between batches. Resolve ambiguous units
+        # once across all rows before constructing the typed sheet field.
+        try:
+            raw = replace(calculation, dtype="VARCHAR")
+            parts = list(_calculated_chunks(grid, raw, title))
+            values, _ = interpret_calculated(pa.chunked_array(parts, type=pa.string()), calculation)
+            del parts
+            resolved = str(db.from_arrow(pa.table({"v": values})).types[0])
+            output = grid.add(len(grid.fields), name, resolved, column_kind(resolved))
+            rows = (v for start in range(0, len(values), BATCH) for v in values.slice(start, BATCH).to_pylist())
+            output = output.write(range(len(grid)), [len(grid.fields)], [rows])
+            return output.hide_last() if calculation.hidden else output
+        except (ValueError, duckdb.Error) as exc:
+            raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
     dtype = column_type(dtype)
     kind = column_kind(dtype)
     if col is not None:
@@ -81,7 +104,8 @@ def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=N
         return output
     try:
         spec = calculation or Calculation(name, dtype, "formula", expression)
-        return output.write(range(len(grid)), [len(grid.fields)], [_calculated_values(grid, spec, title)])
+        output = output.write(range(len(grid)), [len(grid.fields)], [_calculated_values(grid, spec, title)])
+        return output.hide_last() if spec.hidden else output
     except (ValueError, duckdb.Error) as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
 

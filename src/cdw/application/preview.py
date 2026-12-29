@@ -19,12 +19,14 @@ class PreviewReader:
         return self.render(preset, previous.stdout, previous.stdout, previous.stderr, rules, started)
 
     def render(self, preset, raw, stdout, stderr, rules, started):
+        hidden = {}
         try:
-            frame, units = self._parser.parse_with_units(raw, preset, rules)
+            frame, units = self._parser.parse_with_units(raw, preset, rules, hidden_types=hidden)
         except CdwError as error:
             return CollectionPreview(stdout, stderr, (), (), (), 0, time.monotonic() - started,
                                      f"{error}\n{error.details}".strip())
         return CollectionPreview(stdout, stderr, tuple(frame.columns), tuple(str(dtype) for dtype in frame.dtypes),
                                  tuple(frame.head(self._limit).iter_rows()), frame.height,
                                  time.monotonic() - started, units=units,
+                                 hidden_types=tuple(hidden.items()),
                                  categories=tuple(rules.typical.items()) if rules else ())

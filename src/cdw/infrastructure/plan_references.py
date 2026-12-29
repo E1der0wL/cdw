@@ -28,6 +28,12 @@ def _references(node, old, new, scope=frozenset()):
             yield from _references(child, old, new, scope)
 
 
+def query_sources(db, sql):
+    """Read relation names without expanding bound views or evaluating the query."""
+    tree = json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+    return None if tree["error"] else _source_names(tree)
+
+
 def unused_sources(plan):
     """Trace only the reachable checked output, including SQL aliases and bypassed steps."""
     from cdw.infrastructure.plan_sql import execution_steps
@@ -46,10 +52,7 @@ def unused_sources(plan):
                         required.add(step["right"].casefold())
                     continue
                 # Parse only. Never evaluate an expression or read a file to identify dependencies.
-                tree = json.loads(db.execute("SELECT json_serialize_sql(?)", [step["sql"]]).fetchone()[0])
-                if tree["error"]:
-                    return ()
-                names = _source_names(tree)
+                names = query_sources(db, step["sql"])
                 if names is None:
                     return ()
                 required.update(names)

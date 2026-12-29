@@ -153,7 +153,7 @@ class ParseSpec:
                 "default_rules": self.default_rules, "min_match_ratio": self.min_match_ratio,
                 "column_types": {name: {"type": "list", **asdict(kind)} if isinstance(kind, ListSpec) else kind
                                  for name, kind in self.column_types.items()},
-                "calculations": [asdict(spec) for spec in self.calculations],
+                "calculations": [spec.to_dict() for spec in self.calculations],
                 "value_mappings": [rule.to_dict() for rule in self.value_mappings]}
 
     @classmethod

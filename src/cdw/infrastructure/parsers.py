@@ -59,7 +59,8 @@ class OutputParser:
     def parse(self, raw: bytes, preset: Preset) -> pl.DataFrame:
         return self.parse_with_units(raw, preset, self.load_rules(preset))[0]
 
-    def parse_with_units(self, raw: bytes | str, preset: Preset, rules: UnitRules | None, *, run_id=None, started=None):
+    def parse_with_units(self, raw: bytes | str, preset: Preset, rules: UnitRules | None, *,
+                         run_id=None, started=None, hidden_types=None):
         if not raw.strip():
             raise CdwError(ErrorCode.EMPTY_OUTPUT)
         try:
@@ -74,12 +75,14 @@ class OutputParser:
             if preset.output_format is OutputFormat.CSV and rules is not None:
                 frame, units = convert_columns(frame, rules, preset.parsing)
             if preset.parsing.calculations:
-                context = CalculationContext(preset.table_name, preset.environment)
+                context = CalculationContext(preset.table_name, preset.environment, rules=rules,
+                                             policy=preset.parsing if rules else None)
                 if run_id:
                     context.run_id = run_id
                 if started:
                     context.clock = datetime.fromisoformat(started).astimezone().replace(tzinfo=None)
-                frame = apply_calculations(frame, preset.parsing.calculations, context)
+                frame = apply_calculations(frame, preset.parsing.calculations, context, hidden_types=hidden_types)
+                units += tuple(context.reports)
             return frame, units
         except (ValueError, UnicodeError, pl.exceptions.PolarsError, StopIteration, csv.Error) as exc:
             raise CdwError(ErrorCode.PARSE_FAILED, str(exc)) from exc

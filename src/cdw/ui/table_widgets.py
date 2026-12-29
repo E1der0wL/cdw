@@ -62,8 +62,9 @@ class _SelectAllMarker(CdwWidget):
     def paintEvent(self, event):
         style = self.theme.current
         size = min(self.width(), self.height(), style.metric("row_number_icon"))
-        rect = QRect(0, 0, size, size)
-        rect.moveCenter(self.rect().center())
+        # Match the row labels' center inside the right separator.
+        border = style.metric("border")
+        rect = QRect((self.width() - border - size) // 2, (self.height() - size) // 2, size, size)
         painter = QPainter(self)
         self.theme.icons.icon(IconName.HASH, style.colors["table_header_text"]).paint(painter, rect)
         painter.end()
@@ -155,6 +156,7 @@ class TableStyleMixin(StyledWidgetMixin):
         self.setAlternatingRowColors(True)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.horizontalHeader().setDefaultAlignment(CONTENT_ALIGNMENT)
+        self.verticalHeader().setDefaultAlignment(Qt.AlignCenter)
         self._bind_theme(theme)
         # Qt shows the select-all corner only when both headers are visible.
         corner = self.findChild(QAbstractButton, options=Qt.FindDirectChildrenOnly)

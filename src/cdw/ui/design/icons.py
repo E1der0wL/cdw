@@ -37,8 +37,8 @@ class IconName(StrEnum):
     DELETE = "trash"
     CLOSE = "x-mark"
     MINIMIZE = "minus"
-    MAXIMIZE = "arrows-pointing-out"
-    RESTORE = "square-2-stack"
+    MAXIMIZE = "window-maximize"
+    RESTORE = "window-restore"
     FOLDER = "folder-open"
     DOCUMENT = "document-text"
     SAVE = "save"
@@ -74,6 +74,13 @@ class IconName(StrEnum):
 class IconVariant(StrEnum):
     OUTLINE = "outline"
     SOLID = "solid"
+
+
+# Align single-pixel outlines with the default 20px window control icon.
+WINDOW_PATHS = {
+    IconName.MAXIMIZE: "M5.5 5.5h9v9h-9Z",
+    IconName.RESTORE: "M4.5 7.5h8v8h-8ZM7.5 7.5v-3h8v8h-3",
+}
 
 
 # Original CDW paths use the same 24-unit grid as the bundled icons.
@@ -115,6 +122,9 @@ WORKSPACE_PATHS = {
 
 @lru_cache(maxsize=ASSET_CACHE_SIZE)
 def svg_source(name: IconName, variant: IconVariant) -> bytes:
+    if name in WINDOW_PATHS:
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" '
+                f'stroke="currentColor" stroke-width="1"><path d="{WINDOW_PATHS[name]}"/></svg>').encode("ascii")
     if name in WORKSPACE_PATHS:
         weight = 1.85 if variant == IconVariant.OUTLINE else 2.4
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '

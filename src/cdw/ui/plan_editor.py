@@ -89,6 +89,7 @@ class PlanEditor(CdwWidget):
         self.sources = list(plan.sources) if plan else []
         self.steps = list(plan.steps) if plan else []
         self.schemas = {}
+        self._output_columns = ()
         self.worker = None
         self._editing = None
         self._validated = None
@@ -363,6 +364,7 @@ class PlanEditor(CdwWidget):
         self.sources, self.steps = sources, steps
         if sources_changed:
             self.schemas = {}
+            self._output_columns = ()
         self._refresh()
         if not sources:
             self._validated = None
@@ -597,7 +599,7 @@ class PlanEditor(CdwWidget):
         """Use the final validated relation, even while inspecting an earlier step."""
         if not self.validated or not self.sources:
             return ()
-        return tuple(self.schemas.get(self._base_name(), {}).items())
+        return self._output_columns
 
     def plan(self, destination=None):
         if not self.sources:
@@ -702,6 +704,8 @@ class PlanEditor(CdwWidget):
         (result, schemas, _, warnings), unused = value
         if self._validating:
             self._unused = unused
+            self._output_columns = (tuple(zip(result.columns, result.types, strict=True)) if self._running_plan.steps
+                                    else tuple(schemas[self._running_plan.sources[0].alias].items()))
             self._validated = self._running_plan.sources, self._running_plan.steps
         self._schema_plan = self._running_plan
         self.schemas.update(schemas)

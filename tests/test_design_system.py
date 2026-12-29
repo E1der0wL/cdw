@@ -536,6 +536,8 @@ def test_row_number_marker_follows_headers_and_keeps_select_all(application):
         table.verticalHeader().show()
         application.processEvents()
         assert corner.isVisible()
+        assert table.verticalHeader().defaultAlignment() == Qt.AlignCenter
+        assert corner.width() == table.verticalHeader().width()
         image = corner.grab().toImage()
         background = table.theme.current.colors["table_header"]
         # A hash has two strokes either side of the open center on both axes.
