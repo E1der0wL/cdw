@@ -123,6 +123,8 @@ class TaskDialog(CdwDialog):
     def _preview_busy_changed(self, running):
         self.save_button.setDisabled(running)
         if running:
+            if self.feedback.text() == tr("plan.validate_first"):
+                self.feedback.clear()
             self.busy_overlay.present(tr("plan.loading"), cancellable=True)
         else:
             self.busy_overlay.finish()
@@ -192,6 +194,10 @@ class TaskDialog(CdwDialog):
         )
 
     def _save(self):
+        if self.data_editor.preview_busy or not self.data_editor.validated:
+            self.tabs.setCurrentIndex(0)
+            self.feedback.setText(tr("plan.validate_first"))
+            return
         if self.data_editor.has_unapplied_changes and CdwMessageBox.question(
                 self, tr("plan.sql_title"), tr("plan.unapplied")) != CdwMessageBox.Yes:
             self.tabs.setCurrentIndex(0)

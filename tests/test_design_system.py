@@ -123,13 +123,14 @@ def test_data_views_keep_their_background_when_disabled(application, window):
 def test_narrow_panel_actions_and_preset_section(window):
     page = window.page(PageId.SQL)
     assert not page.findChildren(CdwDivider)
-    assert page.new_button.text() and page.query_button.text()
+    assert page.collect_button.text() and page.query_button.text()
     assert page.query_button.variant == ButtonVariant.TOOL and page.query_button.icon_name == IconName.PLAY
     dialog = TaskDialog(window.service.tasks, parent=window)
     try:
         buttons = dialog.data_editor.sidebar.findChildren(CdwButton)
         assert any(button.icon_name == IconName.ADD for button in buttons)
-        for button in (*buttons, page.drop_button, page.refresh_tables_button, page.detach_button):
+        for button in (*buttons, page.new_button, page.edit_button, page.attach_button, page.drop_button,
+                       page.refresh_tables_button, page.detach_button):
             assert isinstance(button, CdwIconButton) and not button.text() and not button.icon().isNull()
             assert button.toolTip() and button.toolTip() == button.accessibleName()
         assert not page.refresh_tables_button.isHidden() and not page.detach_button.isHidden()
@@ -152,7 +153,7 @@ def test_sql_editor_keeps_neutral_border_on_focus(application, window):
 
     for mode in (ThemeMode.LIGHT, ThemeMode.DARK):
         window.theme.set_preferences(AppearanceSettings(mode=mode))
-        page.query_button.setFocus()
+        page.new_button.setFocus()
         normal = border_colors()
         assert not editor.hasFocus()
         editor.setFocus()

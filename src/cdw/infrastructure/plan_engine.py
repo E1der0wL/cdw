@@ -9,7 +9,7 @@ import duckdb
 from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, KeyPolicy
 from cdw.i18n import tr
 from cdw.infrastructure.database_files import DatabaseFiles
-from cdw.infrastructure.duckdb_queries import fetch_result
+from cdw.infrastructure.duckdb_queries import fetch_result, preview_source
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.parsers import OutputParser
@@ -149,7 +149,13 @@ class PlanEngine:
                                                warnings if preview and not schema_only else None)
             check(cancel)
             if preview:
-                result = None if schema_only else fetch_result(db.execute(query), started, cancel)
+                if schema_only:
+                    result = None
+                elif not plan.manual and not plan.steps:
+                    table = inputs[plan.sources[source_index].alias]
+                    result = preview_source(db, query, table, started, cancel)
+                else:
+                    result = fetch_result(db.execute(query), started, cancel, paged=True)
                 return result, schemas, generated, tuple(warnings)
             if database:
                 # Only the final table is persistent. All step intermediates are temporary.

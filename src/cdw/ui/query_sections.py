@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from qtpy.QtCore import QMimeData, QSignalBlocker, Qt, Signal
+from qtpy.QtCore import QSize, QMimeData, QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QFontMetrics, QKeySequence, QShortcut
 from qtpy.QtWidgets import QApplication, QHeaderView, QTreeWidgetItem
 
@@ -24,6 +24,8 @@ from cdw.ui.workspace_toolbar import WorkspaceToolbar
 
 class CatalogTree(CdwTreeWidget):
     TEXT_ROLE = TextRole.CAPTION
+    open_requested = Signal(object)
+    sql_requested = Signal(object)
     refresh_requested = Signal()
     detach_requested = Signal()
     FILE_ROLE = Qt.UserRole + 1
@@ -37,6 +39,7 @@ class CatalogTree(CdwTreeWidget):
         self.linked_items = {}
         self.groups = {}
         self.preset_items = {}
+        self.presets = ()
         self.tables = ()
         self.setHeaderLabels(self.CATALOG_COLUMNS)
         self.setRootIsDecorated(True)
@@ -56,6 +59,9 @@ class CatalogTree(CdwTreeWidget):
         self.header().setFont(self.theme.font(TextRole.EYEBROW, style))
         self.header().setFixedHeight(self.header().fontMetrics().height() + style.metric("gap_small"))
         self.setIndentation(metrics.height())
+        self._row_height = metrics.height() + style.metric("gap_small")
+        for group in self.groups.values():
+            group.setSizeHint(1, QSize(0, self._row_height))
         padding = 2 * style.metric("padding_y")
         type_width = max(metrics.horizontalAdvance(text) for text in self.CATALOG_TYPE_LABELS.values())
         time_width = metrics.horizontalAdvance(format_time(datetime.now().isoformat()))
@@ -73,6 +79,18 @@ class CatalogTree(CdwTreeWidget):
 
     def _file_menu(self, pos):
         item = self.itemAt(pos)
+        if item is not None and item.data(0, Qt.UserRole):
+            self.setCurrentItem(item)
+            menu = CdwMenu(self, theme=self.theme)
+            show = menu.addAction(tr("data.open_table"))
+            sql = menu.addAction(tr("data.open_sql"))
+            action = menu.exec(self.viewport().mapToGlobal(pos))
+            if action is show:
+                self.open_requested.emit(item)
+            elif action is sql:
+                self.sql_requested.emit(item)
+            menu.deleteLater()
+            return
         if item is None or not item.data(0, self.FILE_ROLE):
             return
         self.setCurrentItem(item)
@@ -88,8 +106,9 @@ class CatalogTree(CdwTreeWidget):
 
     def _build_groups(self):
         self.groups.clear()
-        if any(t.preset_id and t.storage_key not in self.linked_files for t in self.tables):
+        if self.presets or any(t.preset_id and t.storage_key not in self.linked_files for t in self.tables):
             group = QTreeWidgetItem([tr("storage.memory"), tr("common.preset"), ""])
+            group.setSizeHint(1, QSize(0, self._row_height))
             self.addTopLevelItem(group)
             self.groups[None] = group
         names = Counter(Path(path).name.casefold() for path in self.linked_files)
@@ -102,6 +121,7 @@ class CatalogTree(CdwTreeWidget):
             group = QTreeWidgetItem([tr("storage.file"), name, ""])
             group.setData(0, self.FILE_ROLE, path)
             group.setData(1, Qt.AccessibleDescriptionRole, path)
+            group.setSizeHint(1, QSize(0, self._row_height))
             self.addTopLevelItem(group)
             self.groups[path] = group
 
@@ -129,6 +149,17 @@ class CatalogTree(CdwTreeWidget):
             self.preset_items[table.preset_id] = item
         return item
 
+    def _include_presets(self):
+        for identifier, label, mode, _ in self.presets:
+            item = self.preset_items.get(identifier)
+            if item is None:
+                item = QTreeWidgetItem([self.CATALOG_TYPE_LABELS[mode], label, tr("data.uncollected")])
+                item.setData(0, self.PRESET_ROLE, identifier)
+                self.groups[None].addChild(item)
+                self.preset_items[identifier] = item
+            elif item.text(1) != label:
+                item.setText(1, f"{label} · {item.text(1)}")
+
     def _replace_file_tables(self, path, tables):
         group = self.groups[path]
         for item in group.takeChildren():
@@ -146,6 +177,7 @@ class CatalogTree(CdwTreeWidget):
         field = None
         if current and current.parent() and current.parent().data(0, Qt.UserRole):
             field, current = current.text(1), current.parent()
+        selected_id = current.data(0, self.PRESET_ROLE) if current else None
         selected_table = current.data(0, Qt.UserRole) if current else None
         collapsed, expanded = set(), set()
         for key in self.groups if path is None else (path,):
@@ -175,6 +207,10 @@ class CatalogTree(CdwTreeWidget):
                     if field:
                         restore = next((item.child(i) for i in range(item.childCount())
                                         if item.child(i).text(1) == field), item)
+            if path is None:
+                self._include_presets()
+                if selected_id and not field:
+                    restore = self.preset_items.get(selected_id)
             for key in self.groups if path is None else (path,):
                 self.groups[key].setExpanded(key not in collapsed)
             if restore is not None:

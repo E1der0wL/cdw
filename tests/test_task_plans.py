@@ -731,46 +731,50 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     preset = window.service.save_preset(make_preset(window.service.config, memory=True))
     page.refresh_presets(preset.id)
     idle(application, window)
-    combo = page.preset_combo
-    assert page.attach_button.parentWidget() is combo.parentWidget()
-    assert combo.parentWidget().heading.text() == "테이블"
-    assert page.schema_tree.parentWidget().heading.text() == "속성"
-    assert page.attach_button.text() == "DB 연결"
+    tree = page.schema_tree
+    assert tree.parentWidget().heading.text() == "테이블"
+    assert page.attach_button.toolTip() == "DB 연결"
     assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
+    assert tree.preset_items[preset.id].text(2) == "미수집"
     monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: ("", ""))
     page.attach_button.click()
-    assert combo.count() == 1 and page.selected_preset_id == preset.id
+    assert not tree.linked_items and page.selected_preset_id == preset.id
     path = sources[0].path
     monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
     page.sql_editor.setPlainText("SELECT 42")
     page.attach_button.click()
     idle(application, window)
     assert page.sql_editor.toPlainText() == "SELECT 42"
-    assert combo.count() == 4 and page.selected_preset_id == preset.id
-    assert all(Path(path).name in combo.itemText(i) for i in range(1, 4))
-    combo.setCurrentIndex(next(i for i in range(1, 4) if combo.itemText(i).startswith("people")))
+    assert len(tree.linked_items) == 3
+    people = next(i for i in tree.linked_items.values() if i.text(1) == "people")
+    tree.setCurrentItem(people)
     assert not page.selected_preset_id
     assert not page.collect_button.isEnabled() and not page.edit_button.isEnabled()
     assert page.collect_button.text() == "DB 연결됨"
-    assert page.schema_tree.currentItem().text(1) == "people"
-    assert "people" in page.sql_editor.toPlainText()
-    page.query_button.click()
+    assert page.result_tabs.count() == 0
+    tree.itemDoubleClicked.emit(people, 1)
     idle(application, window)
     assert page.result_tabs.current_pane().source_model.rowCount() == 2
+    assert page.sql_editor.toPlainText() == "SELECT 42"
+    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[1])
+    tree.customContextMenuRequested.emit(tree.visualItemRect(people).center())
+    assert ".main.people;" in page.sql_editor.toPlainText()
+    page.sql_editor.undo()
+    assert page.sql_editor.toPlainText() == "SELECT 42"
     page.refresh_tables_button.click()
     idle(application, window)
-    assert combo.currentText().startswith("people")
+    assert tree.currentItem().text(1) == "people"
     page.detach_button.click()
     idle(application, window)
-    assert combo.count() == 1 and page.selected_preset_id == preset.id
+    assert not tree.linked_items and page.selected_preset_id == preset.id
     assert page.collect_button.isEnabled() and page.edit_button.isEnabled()
     assert page.collect_button.text() == "수집"
-    assert preset.table_name in page.sql_editor.toPlainText()
+    assert page.sql_editor.toPlainText() == "SELECT 42"
 
 
 def test_same_named_tables_remain_distinct_and_keep_manual_sql(application, window, tmp_path, monkeypatch):
     page = window.page(PageId.SQL)
-    combo = page.preset_combo
+    tree = page.schema_tree
     page.sql_editor.setPlainText("SELECT 42")
     for index in range(2):
         path = tmp_path / str(index) / "output.duckdb"
@@ -780,17 +784,18 @@ def test_same_named_tables_remain_distinct_and_keep_manual_sql(application, wind
         monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
         page.attach_button.click()
         idle(application, window)
-    assert combo.count() == 2 and combo.itemText(0) != combo.itemText(1)
-    assert combo.currentIndex() == -1 and page.sql_editor.toPlainText() == "SELECT 42"
-    assert page.collect_button.text() == "수집" and not page.collect_button.isEnabled()
-    combo.setCurrentIndex(0)
-    sql = page.sql_editor.toPlainText()
-    assert '"job hosts"' in sql
-    combo.setCurrentIndex(1)
-    assert sql != page.sql_editor.toPlainText()
+    # Catalog aliases are hashed. Follow the file order shown in the tree.
+    first, second = (tree.topLevelItem(i).child(0) for i in range(2))
+    assert first.parent().text(1) != second.parent().text(1)
+    for i, item in enumerate((first, second)):
+        tree.setCurrentItem(item)
+        tree.itemDoubleClicked.emit(item, 1)
+        idle(application, window)
+        assert page.result_tabs.current_pane().current_result().rows == ((i,),)
+        assert page.sql_editor.toPlainText() == "SELECT 42"
     page.detach_button.click()
     idle(application, window)
-    assert combo.count() == 1 and page.sql_editor.toPlainText() == sql
+    assert len(tree.linked_items) == 1 and page.sql_editor.toPlainText() == "SELECT 42"
 
 
 def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(application, window, tmp_path, monkeypatch):
@@ -810,12 +815,13 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     assert tree.font().pointSizeF() < page.font().pointSizeF()
     assert tree.header().height() >= tree.header().fontMetrics().height()
     root, first, second = (tree.topLevelItem(i) for i in range(3))
-    assert root.text(1) == "프리셋" and root.child(0).text(1) == preset.table_name
+    assert root.text(1) == "프리셋" and preset.table_name in root.child(0).text(1)
     assert first.text(1) == "first.db" and second.text(1) == "second.db"
     assert first.child(0).child(0).text(1) == "id"
-    first_label = page.preset_combo.itemText(1)
+    first_label = first.child(0).text(1)
     tree.setCurrentItem(root.child(0))
     tree.itemDoubleClicked.emit(root.child(0), 1)
+    idle(application, window)
     assert page.selected_preset_id == preset.id and not page.detach_button.isEnabled()
     assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
     for path in files:
@@ -830,9 +836,9 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     assert first.childCount() == 2 and second.childCount() == 1
     assert first.child(1).isExpanded() and not second.isExpanded()
     assert [t.storage_key for t in tree.tables if t.display_name == "added"] == [files[0]]
-    assert page.preset_combo.count() == 4
-    assert page.preset_combo.itemText(2) == first_label
-    assert page.selected_preset_id == preset.id and preset.table_name in page.sql_editor.toPlainText()
+    assert len(tree.linked_items) == 3
+    assert first.child(1).text(1) == first_label
+    assert not page.selected_preset_id and not page.sql_editor.toPlainText()
     monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
     tree.customContextMenuRequested.emit(tree.visualItemRect(second).center())
     idle(application, window)
@@ -842,7 +848,7 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     idle(application, window)
     assert set(tree.linked_files) == {files[1]}
     assert [tree.topLevelItem(i).text(1) for i in range(2)] == ["프리셋", "second.db"]
-    assert page.preset_combo.count() == 3
+    assert len(tree.linked_items) == 2
     with pytest.raises(CdwError):
         service.linked_tables(files[0])
 
@@ -861,9 +867,9 @@ def test_connect_task_output_edit_original_and_detach(application, window, sourc
         page.attach_button.click()
         idle(application, window)
         assert page.schema_tree.topLevelItemCount() == 1
-        assert page.preset_combo.count() == 1 and page.preset_combo.currentText().startswith("people")
+        assert len(page.schema_tree.linked_items) == 1 and page.schema_tree.currentItem().text(1) == "people"
         assert page.collect_button.text() == "DB 연결됨" and not page.collect_button.isEnabled()
-        assert "people" in page.sql_editor.toPlainText()
+        assert not page.sql_editor.toPlainText()
     file = page.schema_tree.topLevelItem(0)
     assert file.text(1) == path.name and file.childCount() == 1
     page.schema_tree.setCurrentItem(file)
@@ -872,8 +878,9 @@ def test_connect_task_output_edit_original_and_detach(application, window, sourc
     page.schema_tree.setCurrentItem(item)
     assert item.text(1) == "people" and page.drop_button.isEnabled()
     page.schema_tree.itemDoubleClicked.emit(item, 1)
-    sql = page.sql_editor.toPlainText()
-    pane = query(application, window, sql)
+    idle(application, window)
+    sql = page.PREVIEW_SQL.format(table=item.data(0, Qt.UserRole))
+    pane = page.result_tabs.current_pane()
     assert pane.proxy.setData(pane.proxy.index(0, 1), "edited")
     changed_id = pane.snapshot.result.rows[0][0]
     warnings = []
@@ -914,7 +921,7 @@ def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window
     assert ed.toolbar.width() == ed.sql.width()
     assert ed.toolbar.heading.text() == "SQL"
     buttons = [button for button in ed.toolbar.findChildren(CdwButton) if button.isVisible()]
-    assert len(buttons) == 7
+    assert len(buttons) == 8 and ed.fold_button in buttons
     assert ed.apply_button.toolTip() == "등록"
     assert all(not button.text() and not button.icon().isNull() and button.toolTip() for button in buttons)
     assert ed.toolbar.row.indexOf(ed.step_name) == ed.toolbar.row.count() - 1
@@ -994,7 +1001,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
                 step.fields["groups"].rows[0].field.setText("username")
                 step.fields["axes"].rows[0].field.setText("status")
                 step.fields["values"].rows[0][0].setCurrentText("cpu")
-            step.submit_button.click()
+            step.sql_button.click()
         QTimer.singleShot(40, fill)
         ed.configure(spec["kind"])
         wait_for(lambda: ed.worker is None)
@@ -1192,3 +1199,62 @@ def test_text_date_and_type_steps(tmp_path, sources):
     )
     result = service.preview_plan(TaskPlan(sources[:1], steps))[0]
     assert result.rows == ((2026,),)
+
+
+def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
+    from cdw.ui.plan_editor import SourcePicker
+    service = window.service.tasks
+    sql = "SELECT jobs.cpu, 'jobs' AS txt FROM jobs WHERE cpu > 10 -- jobs"
+    step = dict(kind="sql", name="filtered", input="jobs", sql=sql)
+    original = TaskDefinition("safe", "Safe", sys.executable, ("-c", "pass"), None, {},
+                              TaskInputFormat.CDW_JSON, ",", plan=TaskPlan(sources[:1], (step,)))
+    service.save_task(original)
+    d = TaskDialog(service, original, parent=window.page(PageId.TASKS))
+    d.show()
+    ed = d.data_editor
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.validated
+
+    def change(picker):
+        picker.alias_edit.setText("새 이름")
+        picker.submit_button.click()
+        return picker.result()
+
+    monkeypatch.setattr(SourcePicker, "exec", change)
+    ed.source_table.selectRow(0)
+    ed.source(True)
+    wait_for(lambda: not ed.preview_busy)
+    assert ed.validated and ed.preview.model().rowCount() == 2
+    assert ed.steps[0]["sql"] == sql.replace("FROM jobs", 'FROM "새 이름" AS "jobs"')
+    assert service.preview_plan(ed.plan())[0].rows[0][1] == "jobs"
+    ed._commit([replace(sources[1], alias="새 이름")], ed.steps, source_index=0)
+    wait_for(lambda: not ed.preview_busy)
+    assert not ed.validated
+    ed.run_preview(steps=())
+    wait_for(lambda: not ed.preview_busy)
+    d.save_button.click()
+    assert not d.saved_task and d.feedback.text() and service.get_task(original.id).plan == original.plan
+    d.reject()
+
+
+def test_auto_registration_and_step_preview(window, sources, monkeypatch):
+    d = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    d.show()
+    ed = d.data_editor
+    ed._commit([sources[0]], [], source_index=0)
+    wait_for(lambda: not ed.preview_busy)
+    ed.fold_button.click()
+    QTest.qWait(20)
+    assert not ed.sql.height() and ed.actions.isVisible()
+    for size in ("2", "1"):
+        configure_helper(ed, "limit", lambda dlg: dlg.fields["count"].setText(size), monkeypatch)
+    assert [s["name"] for s in ed.steps] == [KINDS["limit"], KINDS["limit"] + " 2"]
+    assert ed.preview.model().rowCount() == 1 and not ed.has_unapplied_changes
+    ed.step_table.cellClicked.emit(0, 2)
+    wait_for(lambda: not ed.inspect_timer.isActive() and not ed.preview_busy)
+    assert ed.preview.model().rowCount() == 2 and ed.validated
+    assert all(s.get("enabled", True) for s in ed.steps)
+    ed.step_table.cellDoubleClicked.emit(0, 2)
+    QTest.qWait(20)
+    assert ed.sql.height() and ed.step_name.text() == KINDS["limit"]
+    d.reject()

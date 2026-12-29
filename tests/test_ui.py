@@ -638,7 +638,7 @@ def test_data_edit_reports_load_error_then_opens_and_saves(application, desktop_
         wait_idle(application, window)
         assert opened == [preset.id]
         assert page.selected_preset_id == preset.id
-        assert page.preset_combo.currentText() == "Renamed inventory"
+        assert page.schema_tree.currentItem().text(1) == "Renamed inventory"
         assert desktop_service.get_preset(preset.id).name == "Renamed inventory"
     finally:
         window.close()
@@ -680,17 +680,15 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
         wait_idle(application, window)
         assert window.page(PageId.SQL).selected_preset_id
         selected = window.service.get_preset(window.page(PageId.SQL).selected_preset_id)
-        assert window.page(PageId.SQL).preset_combo.currentText() == selected.name
-        assert not window.page(PageId.SQL).preset_combo.itemIcon(window.page(PageId.SQL).preset_combo.currentIndex()).isNull()
-        assert window.page(PageId.SQL).preset_combo.currentText() == selected.name
-        assert not window.page(PageId.SQL).preset_combo.toolTip()
+        assert window.page(PageId.SQL).schema_tree.currentItem().text(1) == selected.name
         QTest.mouseClick(window.page(PageId.SQL).collect_button, Qt.LeftButton)
         wait_idle(application, window)
-        assert "5행 저장" in window.log_bar.message_label.text(), window.log_dialog.log_view.toPlainText()
+        assert "5행 저장" in window.log_dialog.log_view.toPlainText(), window.log_dialog.log_view.toPlainText()
         assert window.page(PageId.SQL).schema_tree.topLevelItemCount() == 1
         page = window.page(PageId.SQL)
         assert not page.sql_editor.toPlainText()
-        page.schema_tree.itemDoubleClicked.emit(page.schema_tree.preset_items[selected.id], 1)
+        assert page.result_tabs.current_pane().source_model.rowCount() == 5
+        page.schema_tree.sql_requested.emit(page.schema_tree.preset_items[selected.id])
         assert page.sql_editor.toPlainText() == f"SELECT * FROM memory.source.{selected.table_name};"
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)

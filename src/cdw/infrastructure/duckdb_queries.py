@@ -19,6 +19,7 @@ from cdw.infrastructure.duckdb_session import (
     qualified, quote_identifier, utc_now,
 )
 from cdw.infrastructure.duckdb_types import column_kind
+from cdw.infrastructure.result_pages import PagedRows, supports_pages
 from cdw.infrastructure.plan_sql import grouped
 from cdw.infrastructure.duckdb_mutations import Target, editable_source, save_cells
 from cdw.infrastructure.duckdb_session import MEMORY_TARGET, transaction
@@ -30,17 +31,42 @@ def _check_cancel(cancel: threading.Event | None) -> None:
         raise CdwError(ErrorCode.CANCELLED)
 
 
-def fetch_result(cursor, started, cancel, limit=None) -> QueryResult:
+def fetch_result(cursor, started, cancel, limit=None, *, paged=False) -> QueryResult:
     description = cursor.description
-    rows = cursor.fetchall() if limit is None else cursor.fetchmany(limit + 1)
-    _check_cancel(cancel)
-    truncated = limit is not None and len(rows) > limit
-    if truncated:
-        rows.pop()
     types = tuple(str(item[1]) for item in description)
+    _check_cancel(cancel)
+    truncated = False
+    if limit is not None:
+        batch = cursor.fetchmany(limit + 1)
+        truncated = len(batch) > limit
+        rows = tuple(batch[:limit])
+    elif paged and supports_pages(types):
+        rows = PagedRows.from_cursor(cursor, lambda: _check_cancel(cancel))
+    else:
+        def batches():
+            while batch := cursor.fetchmany(4096):
+                _check_cancel(cancel)
+                yield from batch
+        rows = tuple(batches())
+    _check_cancel(cancel)
+    return _result(tuple(item[0] for item in description), types, rows, started, truncated)
+
+
+def preview_source(db, query, table, started, cancel):
+    # A raw source is already an immutable Arrow table in the preview cache.
+    # Bind just its metadata instead of scanning and copying the data again.
+    relation = db.sql(query)
+    types = tuple(map(str, relation.types))
+    if supports_pages(types) and relation.columns == table.column_names:
+        _check_cancel(cancel)
+        return _result(tuple(relation.columns), types, PagedRows.from_table(table), started)
+    return fetch_result(db.execute(query), started, cancel, paged=True)
+
+
+def _result(columns, types, rows, started, truncated=False):
     return QueryResult(
-        columns=tuple(item[0] for item in description), types=types,
-        kinds=tuple(column_kind(dtype) for dtype in types), rows=tuple(rows),
+        columns=columns, types=types,
+        kinds=tuple(column_kind(dtype) for dtype in types), rows=rows,
         truncated=truncated, elapsed_seconds=time.monotonic() - started,
     )
 
@@ -60,8 +86,9 @@ class ResultSelection:
     parameters: tuple[str, ...] = ()
 
     def read(self, connection) -> QueryResult:
-        rows = connection.execute(self.sql, self.parameters).fetchall()
-        return replace(self.original, rows=tuple(rows))
+        cursor = connection.execute(self.sql, self.parameters)
+        result = fetch_result(cursor, time.monotonic(), None, paged=True)
+        return replace(self.original, rows=result.rows)
 
 
 class SnapshotStore:
@@ -102,7 +129,7 @@ class SnapshotStore:
             finally:
                 connection.execute(f"DROP VIEW IF EXISTS {view}")
             cursor = connection.execute(f"SELECT * EXCLUDE ({index}) FROM {table} ORDER BY {index}")
-            result = fetch_result(cursor, started, cancel)
+            result = fetch_result(cursor, started, cancel, paged=True)
             snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "", path)
             self._snapshots[snapshot_id] = _SnapshotState(snapshot, table, index_column, target)
             return snapshot
@@ -184,7 +211,7 @@ class SnapshotStore:
                 else:
                     apply_rows(db, state, grid)
                 cursor = db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {table} ORDER BY {ordinal}")
-                result = fetch_result(cursor, started, None)
+                result = fetch_result(cursor, started, None, paged=True)
         except duckdb.Error as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
         if not snapshot.sheet:
@@ -198,10 +225,12 @@ class SnapshotStore:
         if state is None:
             raise CdwError(ErrorCode.NOT_FOUND, self.MISSING_RESULT)
         updated = save_cells(self._session, state, edits)
-        rows = list(state.snapshot.result.rows)
-        for index, row in updated.items():
-            rows[index] = row
-        result = replace(state.snapshot.result, rows=tuple(rows))
+        rows = state.snapshot.result.rows
+        if isinstance(rows, PagedRows):
+            rows = rows.updated(updated)
+        else:
+            rows = tuple(updated.get(i, row) for i, row in enumerate(rows))
+        result = replace(state.snapshot.result, rows=rows)
         self._snapshots[snapshot_id] = replace(state, snapshot=replace(state.snapshot, result=result))
         return updated
 

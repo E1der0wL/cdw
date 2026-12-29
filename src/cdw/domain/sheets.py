@@ -154,7 +154,7 @@ class Grid:
         if block and key % PAGE in block:
             return block.get(key % PAGE)
         if f.source is not None and key < len(self.base.rows):
-            return self.base.rows[key][f.source]
+            return self.base.cell(key, f.source)
         return None
 
     def changed(self, row, col):
@@ -172,7 +172,7 @@ class Grid:
             for row, value in zip(rows, data, strict=True):
                 key = self.order[row]
                 page, offset = divmod(key, PAGE)
-                old = self.base.rows[key][f.source] if f.source is not None and key < len(self.base.rows) else None
+                old = self.base.cell(key, f.source) if f.source is not None and key < len(self.base.rows) else None
                 current = pages[page].get(offset, old) if page in pages else old
                 if text(current) == text(value):
                     continue

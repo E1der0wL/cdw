@@ -378,11 +378,10 @@ class CdwResultTableView(CdwTableView):
         if not count:
             return 0
         samples = min(count, self.SAMPLE_ROWS, max(1, self.SAMPLE_CELLS // len(result.columns)))
-        intervals = max(1, samples - 1)
         metrics = self.fontMetrics()
         width = 0
         for i in range(samples):
-            value = self.model().cell(i * (count - 1) // intervals, column)
+            value = self.model().cell(i, column)
             if isinstance(value, bytes):
                 value = value[:self.SAMPLE_CHARACTERS]
             text = ResultTableModel.NULL_TEXT if value is None else str(value)

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from cdw.i18n import tr
-from qtpy.QtCore import QSignalBlocker, Qt, Signal
+from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QKeySequence, QShortcut
 
 from cdw.domain.contracts import CdwError, StorageMode
@@ -15,7 +15,7 @@ from cdw.ui.sql_editor import SqlEditorPanel, unique_name
 from cdw.ui.preset_dialog import PresetDialog
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
-from cdw.ui.widgets import (CdwButton, CdwComboBox, CdwFileDialog, CdwIconButton, CdwMessageBox,
+from cdw.ui.widgets import (CdwButton, CdwFileDialog, CdwIconButton, CdwMessageBox,
                             CdwSection, CdwSectionSplitter, CdwVBoxLayout)
 
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
@@ -26,9 +26,7 @@ class SqlPage(BasePage):
     SCHEMA_SPLIT_SIZES = (360, 720)
     QUERY_SPLIT_SIZES = (220, 380)
     QUERY_SHORTCUT = "Ctrl+Return"
-    PRESET_STORAGE_ICONS = {StorageMode.FILE: IconName.FOLDER, StorageMode.MEMORY: IconName.MEMORY}
     PREVIEW_SQL = "SELECT * FROM {table};"
-    TABLE_ROLE = Qt.UserRole + 2
     TEXT = {
         'catalog': tr('ui.pages.sql.text.catalog'),
         'collect': tr('ui.pages.sql.text.collect'),
@@ -54,7 +52,8 @@ class SqlPage(BasePage):
         self.service = service
         self.task_service = task_service
         self.controller = controller
-        self._presets = []
+        self._select_preset = None
+        self._collecting = None
         self._attached_path = None
         super().__init__(parent, theme=theme)
         self.build_content()
@@ -67,36 +66,24 @@ class SqlPage(BasePage):
 
     @property
     def selected_preset_id(self):
-        return self.preset_combo.currentData()
+        items = self.schema_tree.selectedItems()
+        return items[0].data(0, self.schema_tree.PRESET_ROLE) if items else None
 
     def build_content(self):
-        sections = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
-        self.content.addLayout(sections, 1)
-        card = CdwSection(SqlPage.TEXT["tables"])
-        box = card.content
-        self.preset_combo = CdwComboBox()
-        self.preset_combo.setObjectName("preset_selector")
-        self.preset_combo.setPlaceholderText(self.TEXT["no_tables"])
-        self.preset_combo.currentIndexChanged.connect(self._source_selected)
-        # A user can explicitly choose the already selected first preset.
-        self.preset_combo.activated.connect(self._source_selected)
-        self.attach_button = CdwButton(tr("dbfile.attach"), icon=IconName.DATABASE)
+        split = CdwSectionSplitter(Qt.Horizontal)
+        catalog = CdwSection(SqlPage.TEXT["tables"])
+        self.attach_button = CdwIconButton(tr("dbfile.attach"), icon=IconName.DATABASE)
         self.attach_button.clicked.connect(self.attach_database)
-        self.new_button = CdwButton(SqlPage.TEXT["new"], icon=IconName.ADD)
+        self.new_button = CdwIconButton(SqlPage.TEXT["new"], icon=IconName.ADD)
         self.new_button.setObjectName("new_preset")
         self.new_button.clicked.connect(self.create_preset)
-        self.edit_button = CdwButton(SqlPage.TEXT["edit"], icon=IconName.EDIT)
+        self.edit_button = CdwIconButton(SqlPage.TEXT["edit"], icon=IconName.EDIT)
         self.edit_button.clicked.connect(self.edit_preset)
         self.collect_button = CdwButton(SqlPage.TEXT["collect"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY)
         self.collect_button.setObjectName("collect")
         self.collect_button.clicked.connect(self.collect)
-        box.addWidget(self.preset_combo)
-        for button in (self.attach_button, self.new_button, self.edit_button, self.collect_button):
-            card.header.addWidget(button)
-        sections.addWidget(card)
-
-        split = CdwSectionSplitter(Qt.Horizontal)
-        catalog = CdwSection(SqlPage.TEXT["catalog"])
+        for button in (self.new_button, self.edit_button, self.attach_button):
+            catalog.header.addWidget(button)
         self.detach_button = CdwIconButton(tr("dbfile.detach"), icon=IconName.CLOSE)
         self.detach_button.clicked.connect(self.detach_database)
         self.refresh_tables_button = CdwIconButton(tr("ui.pages.sql.text.refresh_catalog"), icon=IconName.REFRESH)
@@ -109,9 +96,12 @@ class SqlPage(BasePage):
         self.schema_tree = CatalogTree(theme=self.theme)
         self.schema_tree.refresh_requested.connect(self.refresh_tables)
         self.schema_tree.detach_requested.connect(self.detach_database)
-        self.schema_tree.itemDoubleClicked.connect(self._table_selected)
-        self.schema_tree.itemSelectionChanged.connect(self._drop_state)
-        catalog.content.addWidget(self.schema_tree)
+        self.schema_tree.itemDoubleClicked.connect(self._open_table)
+        self.schema_tree.open_requested.connect(self._open_table)
+        self.schema_tree.sql_requested.connect(self._open_sql)
+        self.schema_tree.itemSelectionChanged.connect(self._set_busy)
+        catalog.content.addWidget(self.schema_tree, 1)
+        catalog.content.addWidget(self.collect_button)
         split.addWidget(catalog)
         self.query_split = query_split = CdwSectionSplitter(Qt.Vertical)
         query_split.setObjectName("query_split")
@@ -145,75 +135,34 @@ class SqlPage(BasePage):
         split.addWidget(query_split)
         split.setStretchFactor(1, 1)
         split.setSizes(SqlPage.SCHEMA_SPLIT_SIZES)
-        sections.addWidget(split, 1)
+        self.content.addWidget(split, 1)
 
     def refresh_presets(self, selected_id: str | None = None) -> None:
-        self._presets = self.service.preset_choices()
-        self._fill_sources(selected_id)
+        self.schema_tree.presets = self.service.preset_choices()
+        self._select_preset = selected_id
         self.presets_changed.emit()
-        self._sync_selection()
         self.controller.context()
 
-    def _fill_sources(self, preset_id=None, table_name=None, *, select_first=True):
-        combo = self.preset_combo
-        if not preset_id and not table_name:
-            preset_id = self.selected_preset_id
-            table_name = combo.currentData(self.TABLE_ROLE)
-        with QSignalBlocker(combo):
-            combo.clear()
-            for identifier, name, mode, table in self._presets:
-                combo.add_icon_item(name, self.PRESET_STORAGE_ICONS[mode], identifier)
-                combo.setItemData(combo.count() - 1, table, self.TABLE_ROLE)
-            for table in self.schema_tree.tables:
-                item = self.schema_tree.linked_items.get(table.name)
-                if item is None:
-                    continue
-                combo.add_icon_item(f"{item.text(1)} · {item.parent().text(1)}", IconName.DATABASE)
-                combo.setItemData(combo.count() - 1, table.name, self.TABLE_ROLE)
-            index = combo.findData(preset_id) if preset_id else combo.findData(table_name, self.TABLE_ROLE)
-            combo.setCurrentIndex(0 if index < 0 and select_first and combo.count() else index)
-
-    def _preview_sql(self):
-        table = self.preset_combo.currentData(self.TABLE_ROLE)
-        return self.PREVIEW_SQL.format(table=table) if table else ""
-
     def _show_tables(self, tables, *, path=None):
-        previous = self._preview_sql()
-        sql = self.sql_editor.toPlainText()
         self.schema_tree.show_tables(tables, path=path)
         self.sql_editor.set_catalog({
             (t.name.split(".", 1)[0], t.schema_name, t.display_name): tuple(name for name, _ in t.columns)
             for t in self.schema_tree.tables
         })
         self.sql_panel.reset_chain()
-        target = None
+        tree = self.schema_tree
+        item = tree.preset_items.get(self._select_preset)
+        self._select_preset = None
         if self._attached_path:
-            target = next((t.name for t in self.schema_tree.tables if t.storage_key == self._attached_path), None)
+            item = next((tree.linked_items[t.name] for t in tree.tables
+                         if t.storage_key == self._attached_path), None)
             self._attached_path = None
-        automatic = not sql.strip() or sql == previous
-        self._fill_sources(table_name=target if automatic else None, select_first=automatic)
-        if automatic and (target or sql.strip()) and self._preview_sql() != previous:
-            self.sql_editor.setPlainText(self._preview_sql())
-        if target and automatic:
-            self.schema_tree.setCurrentItem(self.schema_tree.linked_items[target])
-
-    def _source_selected(self) -> None:
-        if self.controller.busy:
-            return
-        sql = self._preview_sql()
-        if sql and self.sql_editor.toPlainText() != sql:
-            self.sql_editor.setPlainText(sql)
-        self._sync_selection()
-
-    def _sync_selection(self) -> None:
-        table = self.preset_combo.currentData(self.TABLE_ROLE)
-        item = (self.schema_tree.preset_items.get(self.selected_preset_id) if self.selected_preset_id
-                else self.schema_tree.linked_items.get(table))
+        if not item and not tree.selectedItems():
+            item = next(iter(tree.preset_items.values()), None)
         if item:
             item.parent().setExpanded(True)
-            self.schema_tree.setCurrentItem(item)
-        else:
-            self.schema_tree.clearSelection()
+            tree.setCurrentItem(item)
+            tree.scrollToItem(item)
         self._set_busy()
 
     def create_preset(self) -> None:
@@ -241,6 +190,7 @@ class SqlPage(BasePage):
 
     def collect(self) -> None:
         if self.selected_preset_id and self.controller.collect(self.selected_preset_id):
+            self._collecting = self.selected_preset_id
             self.log(SqlPage.TEXT["working"])
             self._set_busy()
 
@@ -369,9 +319,8 @@ class SqlPage(BasePage):
         busy = self.controller.busy
         selected = bool(self.selected_preset_id)
         self.new_button.setEnabled(not busy)
-        self.preset_combo.setEnabled(not busy)
         self.edit_button.setEnabled(selected and not busy)
-        linked = self.preset_combo.currentData(self.TABLE_ROLE) in self.schema_tree.linked_items
+        linked = bool(self.schema_tree.selected_file())
         icon = IconName.CHECK if linked else IconName.PLAY
         if self.collect_button.icon_name != icon:
             self.collect_button.setText(self.TEXT["connected" if linked else "collect"])
@@ -385,16 +334,18 @@ class SqlPage(BasePage):
         self.refresh_tables_button.setEnabled(not busy)
         self._drop_state()
 
-    def _table_selected(self, item, column) -> None:
-        if not self.controller.busy and (table := item.data(0, Qt.UserRole)):
-            preset_id = item.data(0, self.schema_tree.PRESET_ROLE)
-            if preset_id or table in self.schema_tree.linked_items:
-                with QSignalBlocker(self.preset_combo):
-                    index = (self.preset_combo.findData(preset_id) if preset_id
-                             else self.preset_combo.findData(table, self.TABLE_ROLE))
-                    self.preset_combo.setCurrentIndex(index)
-            self.sql_editor.setPlainText(SqlPage.PREVIEW_SQL.format(table=table))
-            self._set_busy()
+    def _open_table(self, item, column=0):
+        table = item.data(0, Qt.UserRole)
+        if table and not self.controller.busy:
+            self.controller.query(item.data(0, self.schema_tree.PRESET_ROLE), self.PREVIEW_SQL.format(table=table))
+
+    def _open_sql(self, item):
+        table = item.data(0, Qt.UserRole)
+        if table and not self.controller.busy:
+            self.sql_panel.replace_query(self.PREVIEW_SQL.format(table=table))
+            if not self.sql_editor.height():
+                self.query_split.setSizes(self.QUERY_SPLIT_SIZES)
+            self.sql_editor.setFocus()
 
     def _completed(self, operation: str, value) -> None:
         if not self.controller.accepting:
@@ -424,6 +375,10 @@ class SqlPage(BasePage):
             result, tables = value
             self._show_tables(tables)
             self.log(SqlPage.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
+            item = self.schema_tree.preset_items.get(self._collecting)
+            self._collecting = None
+            if item:
+                self._open_table(item)
             if result.stderr:
                 self.log_details_requested.emit(result.stderr)
         elif operation in (Operation.CHANGE, Operation.SAVE_EDITS, Operation.TASK,

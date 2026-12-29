@@ -68,14 +68,20 @@ class SqlEditorPanel(CdwWidget):
     def reset_chain(self):
         self._chain = None
 
-    def prepare(self, kind, schemas, base, *, right=None, reserved=(), labels=None):
+    def prepare(self, kind, schemas, base, *, right=None, reserved=(), labels=None, on_register=None):
         name = unique_name(KINDS[kind], [*schemas, *reserved])
         initial = dict(name=name, input=base)
         if kind in ("join", "merge") and right in schemas and right != base:
             initial["right"] = right
-        dialog = StepDialog(kind, schemas, initial, self, preparing=True, labels=labels)
+        dialog = StepDialog(kind, schemas, initial, self, preparing=True, labels=labels,
+                            register=on_register is not None)
         try:
-            return dialog.step if dialog.exec() else None
+            if not dialog.exec():
+                return None
+            if dialog.register:
+                on_register(dialog.step)
+                return None
+            return dialog.step
         finally:
             dialog.deleteLater()
 
@@ -89,6 +95,9 @@ class SqlEditorPanel(CdwWidget):
             draft = [*previous, helper]
         generated = render(draft)
         self._chain = generated, draft
+        self.replace_query(generated)
+
+    def replace_query(self, generated):
         # One undo operation restores the complete previous query.
         cursor = self.editor.textCursor()
         cursor.select(QTextCursor.Document)

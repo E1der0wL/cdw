@@ -308,6 +308,8 @@ def test_replace_requires_confirmation_and_does_not_change_table_settings(applic
     editor = TaskDialog(service.tasks, task, parent=window.page(PageId.TASKS))
     dialog = SaveDatabaseDialog(service, parent=window)
     try:
+        editor.show()
+        wait_for(lambda: not editor.data_editor.preview_busy)
         editor.tabs.setCurrentIndex(1)
         dialog.destination.path_edit.setText(path)
         dialog.destination.load()

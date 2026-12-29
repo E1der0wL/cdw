@@ -10,7 +10,7 @@ from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from cdw.branding import APP_NAME
 from cdw.domain.filtering import ColumnKind
@@ -358,10 +358,14 @@ class CollectionPreview:
 class QueryResult:
     columns: tuple[str, ...]
     types: tuple[str, ...]
-    rows: tuple[tuple[Any, ...], ...]
+    rows: Sequence[tuple[Any, ...]]
     truncated: bool
     elapsed_seconds: float
     kinds: tuple[ColumnKind, ...]
+
+    def cell(self, row, column):
+        read = getattr(self.rows, "cell", None)
+        return read(row, column) if read else self.rows[row][column]
 
     def __post_init__(self):
         if len(self.columns) != len(self.types) or len(self.columns) != len(self.kinds):

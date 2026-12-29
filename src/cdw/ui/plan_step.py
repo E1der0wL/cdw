@@ -1,6 +1,7 @@
 """Column pickers for a single transformation, shared by tasks and result pivots."""
 from cdw.i18n import tr
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.design.icons import IconName
 from cdw.ui.row_editor import RowDeleteButton, RowEditor
 from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwWidget
@@ -87,7 +88,7 @@ class FieldRows(RowEditor):
 
 
 class StepDialog(ResultActionDialog):
-    def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False, labels=None):
+    def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False, labels=None, register=False):
         super().__init__(KINDS[kind], parent, theme=parent.theme, scrollable=True)
         self.resize(max(self.width(), parent.width() * 3 // 4), self.height())
         self.kind, self.schemas, self.initial = kind, schemas, initial
@@ -110,7 +111,12 @@ class StepDialog(ResultActionDialog):
         self.base.currentIndexChanged.connect(self._rebuild)
         self._fixed_rows = self.form.rowCount()
         self._rebuild()
-        self.finish(tr("plan.prepare") if preparing else tr("plan.apply"), self._submit)
+        self.register = register
+        label = tr("plan.prepare") if preparing else tr("plan.apply")
+        buttons = self.finish(tr("plan.register_step") if register else label, self._submit)
+        if register:
+            self.sql_button = buttons.add_action(tr("plan.prepare"), buttons.ButtonRole.ActionRole, icon=IconName.ADD)
+            self.sql_button.clicked.connect(self._prepare_sql)
         # Allow space for one additional condition on first open.
         style = self.theme.current
         height = self.sizeHint().height() + style.metric("control_height") + style.metric("gap_small")
@@ -221,6 +227,11 @@ class StepDialog(ResultActionDialog):
             add("operator", tr("plan.expr"), ("+", "-", "*", "/", "||"))
             add("operand", tr("plan.axes"), cols)
             add("label", tr("plan.output"))
+
+    def _prepare_sql(self):
+        self._submit()
+        if self.step is not None:
+            self.register = False
 
     def _submit(self):
         try:

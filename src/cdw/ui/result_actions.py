@@ -69,6 +69,7 @@ class ResultActionDialog(CdwDialog):
         buttons.accepted.connect(callback)
         buttons.rejected.connect(self.reject)
         self.content.addWidget(buttons)
+        return buttons
 
 
 class ExportResultDialog(ResultActionDialog):

@@ -16,6 +16,7 @@ import socket
 import struct
 from uuid import UUID
 
+from cdw.infrastructure.result_pages import PagedRows
 from cdw.domain.contracts import Preset, WriteMode
 from cdw.domain.parsing import ParseSpec
 from cdw.i18n import tr
@@ -75,7 +76,7 @@ class WireCodec:
             return {"$type": f"{type(value).__module__}.{type(value).__name__}", "fields": data}
         if isinstance(value, Mapping):
             return {"$map": [[self.encode(key), self.encode(item)] for key, item in value.items()]}
-        if isinstance(value, tuple):
+        if isinstance(value, (tuple, PagedRows)):
             return {"$tuple": [self.encode(item) for item in value]}
         if isinstance(value, (set, frozenset)):
             return {"$set": [self.encode(item) for item in value]}

@@ -118,13 +118,13 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     QTest.mouseClick(window.page(PageId.SQL).collect_button, Qt.LeftButton)
     idle(application, window)
     sql = "SELECT hostname, cpu_percent, memory_percent, status FROM source.host_inventory"
-    first = query(application, window, sql)
+    first = window.page(PageId.SQL).result_tabs.current_pane()
     second = query(application, window, sql)
     assert [window.page(PageId.SQL).result_tabs.tabText(i) for i in range(2)] == ["host_inventory", "host_inventory (2)"]
     assert first is not second and first.source_model.rowCount() == second.source_model.rowCount() == 5
     root = window.page(PageId.SQL).schema_tree.topLevelItem(0)
     assert root.text(0) == "메모리" and root.text(1) == "프리셋"
-    assert root.child(0).text(1) == "host_inventory" and root.child(0).text(2) != "—"
+    assert "host_inventory" in root.child(0).text(1) and root.child(0).text(2) != "—"
 
     # Use the column's real button and popup rather than setting a proxy filter.
     QTest.mouseClick(second.header.viewport(), Qt.LeftButton, pos=second.header.button_rect(1).center())
@@ -204,8 +204,12 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     # Refreshing command data preserves snapshots and each tab's filters.
     QTest.mouseClick(window.page(PageId.SQL).collect_button, Qt.LeftButton)
     idle(application, window)
-    assert window.page(PageId.SQL).result_tabs.count() == 3 and len(first.current_result().rows) == 5
+    assert window.page(PageId.SQL).result_tabs.count() == 4 and len(first.current_result().rows) == 5
     assert tuple(row[0] for row in second.current_result().rows) == expected
+    tabs = window.page(PageId.SQL).result_tabs
+    assert tabs.current_pane().source_model.rowCount() == 5
+    tabs.closeRequested.emit(3)
+    idle(application, window)
     close = window.page(PageId.SQL).result_tabs.tabBar().tabButton(0, QTabBar.RightSide)
     QTest.mouseClick(close, Qt.LeftButton)
     idle(application, window)
@@ -429,7 +433,7 @@ def test_confirm_sql_and_drop_table(application, window, monkeypatch):
     QTest.mouseClick(page.drop_button, Qt.LeftButton)
     idle(application, window)
     assert len(confirmations) == 2 and "host_inventory" in confirmations[-1]
-    assert page.schema_tree.topLevelItemCount() == 0
+    assert not page.schema_tree.tables and page.schema_tree.preset_items[preset.id].text(2) == "미수집"
     assert window.service.get_preset(preset.id).id == preset.id
 
 def test_workspace_history_uses_source_cells_and_isolated_tabs(application, window):
@@ -490,6 +494,7 @@ def test_workspace_shortcuts_for_edits_do_not_capture_sql_undo(application, wind
     page = window.page(PageId.SQL)
     window.controller.attach_database(str(path))
     idle(application, window)
+    page.schema_tree.sql_requested.emit(page.schema_tree.currentItem())
     pane = query(application, window, page.sql_editor.toPlainText())
     pane.view.setCurrentIndex(pane.proxy.index(0, 1))
     pane.view.setFocus()

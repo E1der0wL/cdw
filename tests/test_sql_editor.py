@@ -93,9 +93,7 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     assert page.selected_preset_id == preset.id and page.collect_button.isEnabled()
     assert not page.sql_editor.toPlainText() and not page.sql_editor.placeholderText()
     assert not page.query_button.isEnabled()
-    page.preset_combo.activated.emit(page.preset_combo.currentIndex())
-    assert page.sql_editor.toPlainText() == expected
-    page.sql_editor.clear()
+    assert not page.schema_tree.preset_items[preset.id].data(0, Qt.UserRole)
     page.collect_button.click()
     idle(application, window)
     assert not page.sql_editor.toPlainText()
@@ -104,7 +102,8 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     idle(application, window)
     assert page.sql_editor.toPlainText() == "SELECT 42"
     page.schema_tree.itemDoubleClicked.emit(page.schema_tree.preset_items[preset.id], 1)
-    assert page.sql_editor.toPlainText() == expected
+    idle(application, window)
+    assert page.sql_editor.toPlainText() == "SELECT 42"
     path = tmp_path / "names.duckdb"
     with duckdb.connect(str(path)) as db:
         db.execute("""CREATE TABLE "user names" AS SELECT 1 id, 'kim' username""")
@@ -112,8 +111,9 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     idle(application, window)
     linked = next(iter(page.schema_tree.linked_items))
     assert linked.startswith("db_") and linked.endswith('.main."user names"')
-    assert page.sql_editor.toPlainText() == f"SELECT * FROM {linked};"
-    page.preset_combo.setCurrentIndex(page.preset_combo.findData(preset.id))
+    assert page.sql_editor.toPlainText() == "SELECT 42"
+    page.schema_tree.setCurrentItem(page.schema_tree.preset_items[preset.id])
+    page.schema_tree.sql_requested.emit(page.schema_tree.currentItem())
     assert page.sql_editor.toPlainText() == expected
 
     def join(dialog):
@@ -124,7 +124,7 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     assert 'JOIN' in sql and linked in sql and "memory.source.jobs" in sql
     page.query_button.click()
     idle(application, window)
-    assert page.result_tabs.count() == 1, window.log_dialog.log_view.toPlainText()
+    assert page.result_tabs.count() == 3, window.log_dialog.log_view.toPlainText()
     model = page.result_tabs.current_pane().source_model
     assert model.rowCount() == 2 and any(model.index(i, 1).data() == "kim" for i in range(2))
 
