@@ -60,7 +60,8 @@ QPlainTextEdit {{ background: {secondary_surface}; color: {text}; border: {borde
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {subtle}; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView {{ padding: {radius}px; }}
-QPlainTextEdit[cdwAttached="true"] {{ border-top-left-radius: 0; border-top-right-radius: 0; border-top: none; }}
+QPlainTextEdit[cdwAttached="true"], QTableView[cdwAttached="true"] {{
+    border-top-left-radius: 0; border-top-right-radius: 0; border-top: none; }}
 QPlainTextEdit[cdwAttached="true"]:focus {{ border-color: {border}; }}
 QTableView[cdwEmbedded="true"] {{ border: none; border-radius: 0; padding: 0; }}
 QTreeWidget {{ background: transparent; border: none; padding: {section_padding}px; }}

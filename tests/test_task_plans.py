@@ -477,6 +477,71 @@ def test_switch_step_confirms_only_unsaved_input(window, sources, monkeypatch):
     dialog.reject()
 
 
+def test_add_step_starts_a_draft_without_changing_preview(application, window, sources, monkeypatch):
+    dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    button = ed.add_step_button
+    assert not button.isEnabled() and not button.text() and button.toolTip() == tr("plan.add_step")
+    ed._commit(list(sources[:2]), [], source_index=1)
+    wait_for(lambda: not ed.preview_busy)
+    assert button.isEnabled() and button.geometry().right() < ed.step_buttons[0].x()
+    previous = ed.preview.model().result
+    ed.step_name.setText("unfinished")
+    prompts = []
+
+    def confirm(parent, title, prompt):
+        prompts.append(prompt)
+        return CdwMessageBox.Yes
+
+    monkeypatch.setattr(CdwMessageBox, "question", confirm)
+    ed.split.setSizes((0, 400))
+    application.processEvents()
+    QTest.mouseClick(button, Qt.LeftButton)
+    application.processEvents()
+    assert prompts == [tr("plan.discard_for_new")]
+    assert ed.sql.height() > 0 and ed.sql.toPlainText() == 'SELECT * FROM "jobs"'
+    assert not ed.step_name.text() and not ed.steps and not ed.apply_button.isEnabled()
+    assert ed.preview.model().result is previous and not ed.preview_busy
+    register_step(ed, "first")
+    assert ed.steps[0]["input"] == "jobs"
+    dialog.reject()
+
+
+def test_add_step_switches_from_saved_edit_to_last_checked_step(window, sources, monkeypatch):
+    first = dict(kind="sql", name="filtered", input="jobs", sql="SELECT * FROM jobs WHERE cpu > 10")
+    skipped = dict(kind="limit", name="skipped", input="filtered", count="1", enabled=False)
+    tasks = window.service.tasks
+    task = TaskDefinition("saved", "Stats", sys.executable, ("{input}",), None, {}, TaskInputFormat.CDW_JSON,
+                          ",", ExecutionPolicy(10, 65536), plan=TaskPlan(sources[:1], (first, skipped)))
+    tasks.save_task(task)
+    dialog = TaskDialog(tasks, tasks.get_task(task.id), parent=window.page(PageId.TASKS))
+    dialog.show()
+    ed = dialog.data_editor
+    wait_for(lambda: not ed.preview_busy and ed.preview.model().result is not None)
+    previous = ed.preview.model().result
+    answers = iter([CdwMessageBox.No, CdwMessageBox.Yes])
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: next(answers))
+    ed.edit_sql(0)
+    ed.add_step_button.click()
+    assert ed.sql.toPlainText() == 'SELECT * FROM "filtered"' and not ed.step_name.text()
+    ed.edit_sql(0)
+    ed.sql.setPlainText("SELECT id FROM jobs")
+    ed.add_step_button.click()
+    assert ed.step_name.text() == "filtered" and ed.sql.toPlainText() == "SELECT id FROM jobs"
+    assert ed.step_table.currentRow() == 0 and ed.reload_step_button.isVisible()
+    ed.add_step_button.click()
+    assert ed.sql.toPlainText() == 'SELECT * FROM "filtered"' and not ed.step_name.text()
+    assert ed.step_table.currentRow() == -1 and not ed.step_table.selectedItems()
+    assert not ed.reload_step_button.isVisible() and ed.apply_button.toolTip() == tr("plan.register")
+    assert ed.steps == [first, skipped] and ed.preview.model().result is previous and not ed.preview_busy
+    ed.sql.setPlainText("SELECT count(*) FROM filtered")
+    register_step(ed, "total")
+    assert ed.steps[:2] == [first, skipped] and ed.steps[2]["input"] == "filtered"
+    assert ed.preview.model().result.rows == ((2,),)
+    dialog.reject()
+
+
 def test_inline_edit_reload_and_unchecked_legacy_step(window, sources):
     dialog = TaskDialog(window.service.tasks, parent=window.page(PageId.TASKS))
     dialog.show()

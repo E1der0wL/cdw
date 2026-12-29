@@ -4,16 +4,17 @@ import os
 from pathlib import Path
 from types import MappingProxyType
 
-from qtpy.QtWidgets import QAbstractItemView, QApplication, QTableWidgetItem
+from qtpy.QtCore import Qt
+from qtpy.QtGui import QKeySequence, QShortcut
+from qtpy.QtWidgets import QApplication
 
 from cdw.ui.preset_inputs import format_command_line, split_command_line
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole, TextRole
-from cdw.ui.widgets import (
-    CdwButton, CdwHBoxLayout, CdwLabel,
-    CdwLineEdit, CdwListTable, CdwVBoxLayout, CdwWidget,
-)
+from cdw.ui.design.spec import ButtonVariant, LayoutRole
+from cdw.ui.environment_table import EnvironmentTable
+from cdw.ui.widgets import CdwIconButton, CdwLineEdit, CdwVBoxLayout, CdwWidget
+from cdw.ui.workspace_toolbar import AttachedToolbar
 
 
 class CommandFields:
@@ -42,8 +43,8 @@ class CommandFields:
 
 
 class EnvironmentEditor(CdwWidget):
-    NAME_COLUMN = 0
-    VALUE_COLUMN = 1
+    NAME_COLUMN = EnvironmentTable.NAME_COLUMN
+    VALUE_COLUMN = EnvironmentTable.VALUE_COLUMN
     LAUNCH_ENVIRONMENT = "_cdw_launch_environment"
 
     @classmethod
@@ -54,55 +55,68 @@ class EnvironmentEditor(CdwWidget):
         super().__init__(parent, theme=theme)
         self.reserve_cdw = reserve_cdw
         layout = CdwVBoxLayout(self, role=LayoutRole.SUBSECTION, theme=self.theme)
-        toolbar = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        heading = CdwLabel(tr("collection.preset.environment_tab"), role=TextRole.SECTION_HEADING, theme=self.theme)
-        heading.setAccessibleDescription(tr("collection.preset.environment_hint"))
-        toolbar.addWidget(heading, 1)
-        self.capture_button = CdwButton(tr("common.refresh"), icon=IconName.REFRESH, theme=self.theme)
+        content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
+        layout.addLayout(content, 1)
+        self.toolbar = AttachedToolbar(tr("collection.preset.environment_tab"), theme=self.theme)
+        self.toolbar.heading.setAccessibleDescription(tr("collection.preset.environment_hint"))
+        style = dict(variant=ButtonVariant.TOOL, theme=self.theme)
+        self.capture_button = CdwIconButton(tr("common.refresh"), icon=IconName.REFRESH, **style)
         self.capture_button.setAccessibleDescription(tr("collection.environment.help"))
-        self.add_button = CdwButton(tr("common.add"), icon=IconName.ADD, theme=self.theme)
-        self.remove_button = CdwButton(tr("common.delete"), icon=IconName.DELETE, theme=self.theme)
+        self.add_button = CdwIconButton(tr("common.add"), icon=IconName.ADD, **style)
+        self.remove_button = CdwIconButton(tr("common.delete"), icon=IconName.DELETE, **style)
+        self.undo_button = CdwIconButton(tr("data.undo"), icon=IconName.UNDO, **style)
+        self.redo_button = CdwIconButton(tr("data.redo"), icon=IconName.REDO, **style)
         for button in (self.capture_button, self.add_button, self.remove_button):
-            toolbar.addWidget(button)
-        layout.addLayout(toolbar)
-        self.table = CdwListTable((tr("collection.environment.name"), tr("collection.environment.value")),
-                                  multiple=True, theme=self.theme)
-        self.table.setObjectName("environment_variables")
-        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
-        layout.addWidget(self.table, 1)
+            self.toolbar.row.addWidget(button)
+        self.toolbar.add_divider()
+        self.toolbar.row.addWidget(self.undo_button)
+        self.toolbar.row.addWidget(self.redo_button)
+        self.toolbar.row.addStretch()
+        content.addWidget(self.toolbar)
+        self.table = EnvironmentTable(theme=self.theme)
+        content.addWidget(self.table, 1)
         self.capture_button.clicked.connect(self.capture_current)
         self.add_button.clicked.connect(self.add_variable)
         self.remove_button.clicked.connect(self.remove_selected)
-        self.capture_current()
+        self.undo_button.clicked.connect(self.table.history.undo)
+        self.redo_button.clicked.connect(self.table.history.redo)
+        self.table.history.indexChanged.connect(self._update_actions)
+        self.table.selectionModel().selectionChanged.connect(self._update_actions)
+        self.table.itemDelegate().modified.connect(self._editing)
+        self.table.itemDelegate().closeEditor.connect(self._update_actions)
+        for keys, button in (("Ctrl+Z", self.undo_button), ("Ctrl+Y", self.redo_button),
+                             ("Ctrl+Shift+Z", self.redo_button)):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(button.click)
+        self.load_environment(self._launch_values())
 
-    def load_environment(self, values):
-        # Display names alphabetically without changing the child's environment order.
+    def _editing(self):
+        self.undo_button.setEnabled(True)
+        self.redo_button.setEnabled(False)
+
+    def _update_actions(self):
+        self.remove_button.setEnabled(self.table.selectionModel().hasSelection())
+        self.undo_button.setEnabled(self.table.history.canUndo())
+        self.redo_button.setEnabled(self.table.history.canRedo())
+
+    def _launch_values(self):
+        return getattr(QApplication.instance(), self.LAUNCH_ENVIRONMENT, os.environ)
+
+    def load_environment(self, values, *, refresh=False):
         if self.reserve_cdw:
             values = {k: v for k, v in values.items() if not k.upper().startswith("CDW_")}
-        self._original_order = tuple(values)
-        self.table.setRowCount(0)
-        for name, value in sorted(values.items()):
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            self.table.setItem(row, self.NAME_COLUMN, QTableWidgetItem(name))
-            self.table.setItem(row, self.VALUE_COLUMN, QTableWidgetItem(value))
-        self.table.fit_columns(fill_column=self.VALUE_COLUMN)
+        self.table.load(values, refresh=refresh)
+        self._update_actions()
 
     def capture_current(self):
-        self.load_environment(getattr(QApplication.instance(), self.LAUNCH_ENVIRONMENT, os.environ))
+        self.load_environment(self._launch_values(), refresh=True)
 
     def add_variable(self):
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        for column in (self.NAME_COLUMN, self.VALUE_COLUMN):
-            self.table.setItem(row, column, QTableWidgetItem(""))
-        self.table.setCurrentCell(row, self.NAME_COLUMN)
-        self.table.editItem(self.table.item(row, self.NAME_COLUMN))
+        self.table.add_variable()
 
     def remove_selected(self):
-        rows = {index.row() for index in self.table.selectionModel().selectedRows()}
-        for row in sorted(rows, reverse=True):
-            self.table.removeRow(row)
+        self.table.remove_selected()
 
     def environment(self):
         result = {}
@@ -114,6 +128,6 @@ class EnvironmentEditor(CdwWidget):
             if not name or name in result:
                 raise ValueError(tr("collection.environment.invalid"))
             result[name] = value
-        ordered = {key: result[key] for key in self._original_order if key in result}
+        ordered = {key: result[key] for key in self.table.original_order if key in result}
         ordered.update(result)
         return ordered

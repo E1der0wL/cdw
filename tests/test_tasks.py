@@ -313,8 +313,10 @@ def test_task_editor_csv_input_and_invalid_settings(app, tmp_path):
     try:
         environment = dialog.environment_editor
         assert not environment.findChildren(QLineEdit)
-        assert [button.text() for button in (environment.capture_button, environment.add_button,
-                                             environment.remove_button)] == ["새로고침", "추가", "삭제"]
+        buttons = (environment.capture_button, environment.add_button, environment.remove_button,
+                   environment.undo_button, environment.redo_button)
+        assert [button.toolTip() for button in buttons] == ["새로고침", "추가", "삭제", "되돌리기", "다시 실행"]
+        assert all(not button.text() and not button.icon().isNull() for button in buttons)
         assert environment.layout().contentsMargins().top() == environment.theme.current.metric("gap_small")
         assert not dialog.delimiter_edit.isEnabled()
         dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(TaskInputFormat.CSV))

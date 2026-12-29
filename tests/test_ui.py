@@ -210,6 +210,72 @@ def test_launch_environment_isolated_and_ordered_for_remote_preview(application,
         dialog.close()
 
 
+def test_environment_history_edits_rows_and_recovers_refresh(application, monkeypatch):
+    launch = {"Z": "last", "A": "first", "CDW_DB": "runtime"}
+    monkeypatch.setattr(application, EnvironmentEditor.LAUNCH_ENVIRONMENT, launch, raising=False)
+    editor = EnvironmentEditor()
+    editor.show()
+    application.processEvents()
+    table = editor.table
+    saved = {"C": "three", "A": "one", "B": "two"}
+    try:
+        editor.load_environment(saved)
+        assert not any(b.isEnabled() for b in (editor.remove_button, editor.undo_button, editor.redo_button))
+        table.setCurrentCell(1, 1)
+        table.editItem(table.item(1, 1))
+        QTest.keyClicks(table.findChild(QLineEdit), "updated")
+        QTest.mouseClick(editor.undo_button, Qt.LeftButton)
+        assert editor.environment() == saved and editor.redo_button.isEnabled()
+        QTest.mouseClick(editor.redo_button, Qt.LeftButton)
+        assert editor.environment()["B"] == "updated"
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key_Z, Qt.ControlModifier)
+        assert editor.environment() == saved
+        QTest.keyClick(table, Qt.Key_Y, Qt.ControlModifier)
+        assert editor.environment()["B"] == "updated"
+
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.NoModifier,
+                         table.visualItemRect(table.item(0, 0)).center())
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.ControlModifier,
+                         table.visualItemRect(table.item(2, 0)).center())
+        editor.remove_button.click()
+        assert editor.environment() == {"B": "updated"}
+        editor.undo_button.click()
+        assert list(editor.environment()) == list(saved)
+        assert [table.item(i, 0).text() for i in range(3)] == ["A", "B", "C"]
+        assert {i.row() for i in table.selectionModel().selectedRows()} == {0, 2}
+        editor.redo_button.click()
+        editor.undo_button.click()
+        table.item(1, 0).setText("A")
+        assert not editor.redo_button.isEnabled()
+        with pytest.raises(ValueError):
+            editor.environment()
+        editor.capture_button.click()
+        assert list(editor.environment().items()) == list(launch.items())
+        editor.undo_button.click()
+        assert table.item(1, 0).text() == "A"
+        assert {i.row() for i in table.selectionModel().selectedRows()} == {0, 2}
+        editor.undo_button.click()
+        assert list(editor.environment().items()) == list(dict(saved, B="updated").items())
+        editor.redo_button.click()
+        editor.redo_button.click()
+        assert list(editor.environment().items()) == list(launch.items())
+
+        editor.load_environment(saved)
+        assert not editor.undo_button.isEnabled() and not editor.redo_button.isEnabled()
+        QTest.mouseClick(editor.add_button, Qt.LeftButton)
+        QTest.mouseClick(editor.capture_button, Qt.LeftButton)
+        editor.undo_button.click()
+        assert table.rowCount() == 4 and table.item(3, 0).text() == ""
+        editor.undo_button.click()
+        assert editor.environment() == saved
+        editor.redo_button.click()
+        assert table.rowCount() == 4 and table.item(3, 0).text() == ""
+    finally:
+        editor.close()
+        editor.deleteLater()
+
+
 def test_registration_previews_real_output_and_saves_the_edited_environment(application, tmp_path, monkeypatch):
     monkeypatch.setenv("CDW_REMOVE_IN_DIALOG", "removed before collection")
     service = ApplicationService(build_config(tmp_path))
@@ -234,8 +300,12 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         assert not environment.findChildren(QLineEdit)
         headings = [label for label in dialog.command_page.findChildren(CdwLabel) if label.text() == "환경변수"]
         assert len(headings) == 1
-        buttons = (environment.capture_button, environment.add_button, environment.remove_button)
-        assert [button.text() for button in buttons] == ["새로고침", "추가", "삭제"]
+        buttons = (environment.capture_button, environment.add_button, environment.remove_button,
+                   environment.undo_button, environment.redo_button)
+        assert [button.toolTip() for button in buttons] == ["새로고침", "추가", "삭제", "되돌리기", "다시 실행"]
+        assert all(not b.text() and not b.icon().isNull() and b.accessibleName() == b.toolTip() for b in buttons)
+        assert environment.toolbar.geometry().bottom() + 1 == environment.table.y()
+        assert environment.toolbar.width() == environment.table.width()
         assert headings[0].geometry().center().y() == environment.capture_button.geometry().center().y()
         count = environment.table.rowCount()
         QTest.mouseClick(environment.add_button, Qt.LeftButton)

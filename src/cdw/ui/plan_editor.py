@@ -99,6 +99,7 @@ class PlanEditor(CdwWidget):
         self.step_table = self._table(left, tr("plan.apply"), tr("plan.one_step"), tr("common.name"))
         for column in (0, 1):
             self.step_table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
+        self.add_step_button = self._icon(steps, IconName.ADD, tr("plan.add_step"), self.add_step)
         self.step_buttons = [
             self._icon(steps, IconName.EDIT, tr("common.edit"), self.edit),
             self._icon(steps, IconName.DELETE, tr("common.delete"), self.delete_step),
@@ -203,6 +204,7 @@ class PlanEditor(CdwWidget):
     def _step_controls(self, *_):
         index = self.step_table.currentRow()
         selected = 0 <= index < len(self.steps)
+        self.add_step_button.setEnabled(bool(self.sources))
         self.step_table.setEnabled(bool(self.steps))
         movable = selected and self._editing is None
         for button, enabled in zip(self.step_buttons, (selected, movable, movable and index > 0,
@@ -393,6 +395,24 @@ class PlanEditor(CdwWidget):
                 # The pencil still offers the original form for legacy operations.
                 self.configure(kind, index)
 
+    def _confirm_switch(self, prompt):
+        if not self.has_unapplied_changes or CdwMessageBox.question(self, tr("plan.steps"), prompt) == CdwMessageBox.Yes:
+            return True
+        if self._editing:
+            self.step_table.selectRow(self._editing.index)
+        self._focus_sql()
+        return False
+
+    def add_step(self):
+        if self.worker or not self.sources:
+            return
+        self.inspect_timer.stop()
+        if not self._confirm_switch(tr("plan.discard_for_new")):
+            return
+        self.step_table.setCurrentCell(-1, -1)
+        self._finish_edit()
+        self._focus_sql()
+
     def edit_sql(self, index):
         self.inspect_timer.stop()
         if self.worker or not 0 <= index < len(self.steps):
@@ -406,13 +426,8 @@ class PlanEditor(CdwWidget):
         except (CdwError, ValueError, KeyError) as error:
             self.status.setText(str(error))
             return
-        if self.has_unapplied_changes:
-            prompt = tr("plan.discard_for_edit").format(name=step["name"])
-            if CdwMessageBox.question(self, tr("plan.steps"), prompt) != CdwMessageBox.Yes:
-                if self._editing:
-                    self.step_table.selectRow(self._editing.index)
-                self._focus_sql()
-                return
+        if not self._confirm_switch(tr("plan.discard_for_edit").format(name=step["name"])):
+            return
         self._editing = _StepEdit(index, text)
         self._edit_controls()
         self._reload_step()

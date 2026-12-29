@@ -12,18 +12,10 @@ from cdw.ui.models import ResultTableModel
 from cdw.ui.widgets import CdwLineEdit
 
 
-class CellEditor(QStyledItemDelegate):
-    modified = Signal()
-    fillRequested = Signal(str)
+class TextCellEditor(QStyledItemDelegate):
+    """Single-line table editor with explicit commit and modification signals."""
 
-    def eventFilter(self, editor, event):
-        if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter)
-                and event.modifiers() & Qt.ControlModifier):
-            value = editor.text()
-            self.closeEditor.emit(editor, QStyledItemDelegate.EndEditHint.RevertModelCache)
-            self.fillRequested.emit(value)
-            return True
-        return super().eventFilter(editor, event)
+    modified = Signal()
 
     def createEditor(self, parent, option, index):
         editor = CdwLineEdit(parent)
@@ -44,6 +36,19 @@ class CellEditor(QStyledItemDelegate):
     def setModelData(self, editor, model, index):
         if editor.isModified():
             model.setData(index, editor.text(), Qt.EditRole)
+
+
+class CellEditor(TextCellEditor):
+    fillRequested = Signal(str)
+
+    def eventFilter(self, editor, event):
+        if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                and event.modifiers() & Qt.ControlModifier):
+            value = editor.text()
+            self.closeEditor.emit(editor, QStyledItemDelegate.EndEditHint.RevertModelCache)
+            self.fillRequested.emit(value)
+            return True
+        return super().eventFilter(editor, event)
 
 
 class EditableResultModel(ResultTableModel):

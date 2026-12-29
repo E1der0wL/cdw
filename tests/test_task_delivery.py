@@ -121,10 +121,15 @@ def test_one_line_action_and_reserved_names(app, tmp_path):
         editor = dialog.environment_editor
         editor.load_environment({"CDW_DB": "old", "NORMAL": "kept"})
         assert editor.environment() == {"NORMAL": "kept"}
+        editor.capture_button.click()
+        assert not any(key.upper().startswith("CDW_") for key in editor.environment())
+        editor.undo_button.click()
+        assert editor.environment() == {"NORMAL": "kept"}
         editor.table.item(0, 0).setText("CDW_CUSTOM")
         with pytest.raises(ValueError):
             editor.environment()
-        editor.table.item(0, 0).setText("NORMAL")
+        editor.undo_button.click()
+        assert editor.environment() == {"NORMAL": "kept"} and editor.redo_button.isEnabled()
         dialog.save_button.click()
         saved = service.get_task(dialog.saved_task.id)
         assert saved.arguments == ("path with spaces/reader.py", "--flag")

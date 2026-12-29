@@ -116,6 +116,7 @@
   "sql.ambiguous": "‘{name}’ 앞에 테이블명이나 별칭을 붙여 주세요.",
   "sql.line": "{line}행 · {message}",
   "plan.discard_for_edit": "작성 중인 내용을 지우고 ‘{name}’ 단계를 편집할까요?",
+  "plan.discard_for_new": "작성 중인 내용을 지우고 새 단계를 작성할까요?",
   "plan.reload_step": "단계 새로 불러오기",
   "plan.current_sql": "현재 SQL",
   "plan.loading": "데이터를 불러오는 중…",
