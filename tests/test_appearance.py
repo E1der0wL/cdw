@@ -51,12 +51,14 @@ def test_nested_color_settings_reject_unknown_internal_options():
                                                        (ThemeMode.DARK, "#202020", "#292d30")])
 def test_background_roles_keep_primary_and_secondary_colors_independent(mode, background, secondary):
     style = resolve_style(AppearanceSettings(mode=mode))
+    assert style.colors["page_background"] == ("#121314" if mode is ThemeMode.DARK else "#e9edf3")
     assert style.colors["window"] == style.colors["surface"] == background
     assert style.colors["secondary_surface"] == style.colors["subtle"] == secondary
     if mode is ThemeMode.DARK:
         assert style.colors["sidebar"] == "#141719"
     custom = resolve_style(style.preferences.with_active_colors(background="#34302a", secondary_background="#45413b",
-                                                               foreground="#f0e2d0", accent="#fcbf49"))
+                                                               page_background="#21201c", foreground="#f0e2d0", accent="#fcbf49"))
+    assert custom.colors["page_background"] == "#21201c"
     assert custom.colors["window"] == custom.colors["surface"] == "#34302a"
     assert custom.colors["secondary_surface"] == custom.colors["subtle"] == "#45413b"
     assert custom.colors["text"] == "#f0e2d0"

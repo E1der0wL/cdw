@@ -118,7 +118,20 @@ def test_pages_apply_outer_margin_once(application, window):
         page = window.page(key)
         application.processEvents()
         margin = window.theme.current.metric("page_margin")
-        assert page.content.contentsMargins() == QMargins(margin, margin, margin, margin)
+        assert page.page_layout.contentsMargins() == QMargins(margin, margin, margin, margin)
+        assert page.overview.geometry() == page.rect().adjusted(margin, margin, -margin, -margin)
+        inset = 0 if key == PageId.SQL else window.theme.current.metric("card_margin")
+        assert page.content.contentsMargins() == QMargins(inset, inset, inset, inset)
+        image = page.grab().toImage()
+        colors = window.theme.current.colors
+        y = margin + 16
+        assert image.pixelColor(margin - 1, y).name() == colors["page_background"]
+        assert image.pixelColor(margin, y).name() == colors["border"]
+        assert image.pixelColor(margin + 1, y).name() == colors["window"]
+        if key == PageId.SQL:
+            for splitter in (page.workspace_split, page.query_split):
+                point = splitter.handle(1).mapTo(page, QPoint(1, 1))
+                assert image.pixelColor(point).name() == colors["page_background"]
         for section in page.findChildren(CdwSection):
             assert section.content.contentsMargins().isNull()
         if key == PageId.PROFILE:
@@ -189,7 +202,7 @@ def test_data_and_task_share_editor_gutter(application, window):
         assert application.activeModalWidget() is None
         if isinstance(editor, TaskEditor):
             plan = editor.data_editor
-            check(plan.workspace_split, plan.split, plan.sql, plan.preview)
+            check(plan.workspace_split, plan.split, plan.sql, plan.preview_toolbar)
             tabs = editor.tabs
             inset = style.metric("section_padding")
             start = plan.sidebar.mapTo(tabs, QPoint())
@@ -198,6 +211,9 @@ def test_data_and_task_share_editor_gutter(application, window):
             assert end == tabs.rect().bottomRight() - QPoint(inset, inset)
             assert plan.sidebar.sources.heading.text() == "데이터"
             assert plan.preview.isVisible() and plan.preview.frameWidth() > 0
+            assert plan.preview_toolbar.height() == plan.toolbar.height()
+            assert plan.preview_toolbar.geometry().bottom() + 1 == plan.preview.y()
+            assert plan.preview_toolbar.title_divider.isHidden()
             field = plan.step_name.geometry()
             assert plan.step_name.property("cdwOutlined")
             assert field.height() == max(style.metric("header_action"), plan.step_name.fontMetrics().height()) + 4 * style.metric("border")
@@ -350,11 +366,15 @@ def test_sidebar_collapse_reclaims_space_and_restores_sizes(application, window)
     handle = sidebar.panes.handle(1)
     assert sidebar.property("cdwSurface") == "sidePanel"
     assert handle.width() == sidebar.width() - 2 * window.theme.current.metric("border")
-    padding = window.theme.current.metric("gap_small")
-    assert sidebar.layout().contentsMargins().top() == sidebar.layout().contentsMargins().bottom() == padding
+    style = window.theme.current
+    padding = style.metric("padding_x") - style.metric("border")
+    outer = sidebar.layout().contentsMargins()
+    assert outer.bottom() == style.metric("padding_x")
+    assert a.toggle.mapTo(sidebar, QPoint()).y() == outer.bottom()
+    toolbar = tasks.editor.data_editor.toolbar
+    assert a.heading.mapTo(sidebar, a.heading.rect().center()).y() == toolbar.rect().center().y()
     for pane in (a, b):
-        assert pane.toggle.x() == window.theme.current.metric("gap_small")
-        style = window.theme.current
+        assert pane.toggle.x() == padding
         assert pane.toggle.width() == pane.toggle.height() == style.metric("pane_action")
         assert pane.heading.x() - pane.toggle.geometry().right() - 1 == style.metric("gap_small")
         actions = [pane.header.itemAt(i).widget() for i in range(pane.header.count())]
@@ -427,9 +447,14 @@ def test_single_catalog_stays_open_and_panel_handle_resizes(application, window)
     panel = page.catalog
     assert panel.property("cdwSurface") == "sidePanel"
     outer = panel.layout().contentsMargins()
+    toolbar = page.sql_panel.toolbar
+    assert panel.heading.x() == toolbar.heading.x() == window.theme.current.metric("padding_x")
+    for widget in (panel.heading, panel.actions):
+        assert widget.mapTo(panel, widget.rect().center()).y() == toolbar.rect().center().y()
+    assert outer.bottom() == panel.actions.y() == toolbar.heading.x()
     for layout in (panel.title_row, panel.content):
         inner = layout.contentsMargins()
-        assert outer.top() == outer.bottom() == inner.left() == inner.right() == 8
+        assert outer.left() + inner.left() == outer.right() + inner.right() == toolbar.heading.x()
     assert not hasattr(panel, "toggle")
     QTest.mouseClick(panel.heading, Qt.LeftButton)
     assert page.schema_tree.isVisible() and page.collect_button.isVisible()

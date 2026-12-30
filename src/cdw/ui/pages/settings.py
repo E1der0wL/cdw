@@ -21,7 +21,7 @@ class SettingsPage(BasePage):
     SCALE_STEP = 5
     FONT_STEP = 0.5
     FONT_DECIMALS = 1
-    COLOR_FIELDS = (("accent", "accent"), ("background", "window"),
+    COLOR_FIELDS = (("accent", "accent"), ("page_background", "page_background"), ("background", "window"),
                     ("secondary_background", "secondary_surface"), ("foreground", "text"))
     TEXT = {
         'title': tr('pages.settings.title'),
@@ -32,6 +32,7 @@ class SettingsPage(BasePage):
         'code_font': tr('ui.pages.settings.text.code_font'),
         'accent': tr('ui.pages.settings.text.accent'),
         'background': tr('ui.pages.settings.text.background'),
+        'page_background': tr('ui.pages.settings.text.page_background'),
         'foreground': tr('ui.pages.settings.text.foreground'),
         'secondary_background': tr('ui.pages.settings.text.secondary_background'),
         'color_help': tr('ui.pages.settings.text.color_help'),

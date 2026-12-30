@@ -74,6 +74,7 @@ class LayoutRole(StrEnum):
     ROW = "row"
     CONTENT = "content"
     PAGE = "page"
+    PAGE_BODY = "page_body"
     TITLE = "title"
     SECTION = "section"
     SUBSECTION = "subsection"
@@ -235,8 +236,8 @@ METRICS = MappingProxyType({
 LAYOUTS = MappingProxyType({
     LayoutRole.FLUSH: LayoutRecipe(("zero",) * 4, "zero"),
     LayoutRole.SECTION_HEADER: LayoutRecipe(("zero",) * 4, "header_gap"),
-    LayoutRole.PANE_STACK: LayoutRecipe(("border", "gap_small") * 2, "zero"),
-    LayoutRole.PANE_CONTENT: LayoutRecipe(("gap_small", "zero") * 2, "gap_small"),
+    LayoutRole.PANE_STACK: LayoutRecipe(("border", "pane_title_top", "border", "padding_x"), "zero"),
+    LayoutRole.PANE_CONTENT: LayoutRecipe(("pane_inset_x", "zero") * 2, "gap_small"),
     LayoutRole.FIND_BAR: LayoutRecipe(("tool_padding", "header_padding_y") * 2, "header_gap"),
     LayoutRole.EDITOR_TABS: LayoutRecipe(("border", "zero", "border", "border"), "zero"),
     LayoutRole.EDITOR_BAR: LayoutRecipe(("editor_bar_inset", "zero") * 2, "gap_small"),
@@ -246,6 +247,7 @@ LAYOUTS = MappingProxyType({
     LayoutRole.ROW: LayoutRecipe(("zero",) * 4, "gap_small"),
     LayoutRole.CONTENT: LayoutRecipe(("zero",) * 4, "gap"),
     LayoutRole.PAGE: LayoutRecipe(("page_margin",) * 4, "section_gap"),
+    LayoutRole.PAGE_BODY: LayoutRecipe(("card_margin",) * 4, "section_gap"),
     LayoutRole.TITLE: LayoutRecipe(("section_padding",) * 4, "gap_small"),
     LayoutRole.SECTION: LayoutRecipe(("section_padding",) * 4, "gap_small"),
     LayoutRole.SUBSECTION: LayoutRecipe(("zero", "gap", "zero", "zero"), "gap_small"),
@@ -284,12 +286,14 @@ FONT_RULES = MappingProxyType({
 })
 
 LIGHT_COLORS = MappingProxyType({
+    "page_background": "#e9edf3",
     "sidebar": "#e7edf5", "window": "#f4f6fa", "text": "#202d40",
     "secondary_surface": "#e7ebf1", "table_header": "#ffffff",
     "error": "#b42332", "error_hover": "#921b28", "on_error": "#ffffff",
     "success": "#137157", "warning": "#8a5700",
 })
 DARK_COLORS = MappingProxyType({
+    "page_background": "#121314",
     "sidebar": "#141719", "window": "#202020", "text": "#e8edf5",
     "secondary_surface": "#292d30", "table_header": "#171717",
     "error": "#ff8592", "error_hover": "#ffabb5", "on_error": "#291017",
@@ -391,6 +395,7 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC,
     foreground = custom.foreground or colors["text"]
     accent = custom.accent or DEFAULT_ACCENTS[mode]
     colors.update({role: background for role in BACKGROUND_ROLES})
+    colors["page_background"] = custom.page_background or colors["page_background"]
     secondary = custom.secondary_background or colors["secondary_surface"]
     colors.update(secondary_surface=secondary, subtle=secondary)
     colors.update(text=foreground, tooltip_bg=secondary, tooltip_text=legible_text(foreground, secondary), accent=accent)
@@ -416,4 +421,8 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC,
     colors["on_accent"] = contrasting_text(accent)
     colors["accent_hover"] = blend(accent, contrasting_text(colors["on_accent"]), COLOR_BLEND_WEIGHTS["accent_hover"])
     metrics = {name: rule.resolve(preferences.ui_scale) for name, rule in spec.metrics.items()}
+    # The panel frame already reserves one border on each side. Match the
+    # toolbar's text origin and center line after rounding for the UI scale.
+    metrics["pane_inset_x"] = metrics["padding_x"] - metrics["border"]
+    metrics["pane_title_top"] = (metrics["toolbar_height"] - 1) // 2 - (metrics["header_action"] - 1) // 2
     return ResolvedStyle(preferences, mode, MappingProxyType(colors), MappingProxyType(metrics), spec)

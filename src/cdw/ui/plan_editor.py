@@ -2,7 +2,7 @@
 import threading
 from dataclasses import dataclass, replace
 
-from qtpy.QtCore import QEvent, QThreadPool, QTimer, Qt, Signal, Slot
+from qtpy.QtCore import QThreadPool, QTimer, Qt, Signal, Slot
 from qtpy.QtWidgets import QApplication, QSizePolicy
 
 from cdw.domain.contracts import CdwError, ErrorCode
@@ -12,7 +12,7 @@ from cdw.ui.context_menu import Command, bind_readonly, bind_rows
 from cdw.ui.database_dialogs import TaskSourceDialog
 from cdw.ui.parameters import add_parameter_row
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import ButtonVariant, LayoutRole
+from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.panels import PaneIconButton
 from cdw.ui.plan_sidebar import PlanSidebar
 from cdw.ui.plan_step import StepDialog
@@ -20,8 +20,8 @@ from cdw.ui.sql_editor import SqlEditorPanel, change_reference, unique_name
 from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import CdwResultTableView
 from cdw.ui.background import ServerAction
-from cdw.ui.workspace_toolbar import ToolbarActionEdit
-from cdw.ui.widgets import (CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit,
+from cdw.ui.workspace_toolbar import AttachedToolbar, ToolbarActionEdit
+from cdw.ui.widgets import (CdwButton, CdwIconButton, CdwLabel, CdwLineEdit,
                             CdwMessageBox, CdwSectionSplitter,
                             CdwVBoxLayout, CdwWidget)
 
@@ -163,45 +163,33 @@ class PlanEditor(CdwWidget):
         self.apply_button.clicked.connect(self.apply_draft)
         self.sql = self.sql_panel.editor
         self.sql.textChanged.connect(self._sql_changed)
-        self.preview = CdwResultTableView(theme=self.theme)
-        self.preview.setModel(ResultTableModel(self.preview, theme=self.theme))
-        self.preview.model().modelReset.connect(self._sync_preview_frame)
-        self._sync_preview_frame()
-        bind_readonly(self.preview)
         results = CdwWidget(theme=self.theme)
-        preview_layout = CdwVBoxLayout(results, role=LayoutRole.ROW, theme=self.theme)
-        self.status = CdwLabel(theme=self.theme)
+        preview_layout = CdwVBoxLayout(results, role=LayoutRole.FLUSH, theme=self.theme)
+        self.preview_toolbar = AttachedToolbar(tr("common.preview"), theme=self.theme)
+        self.status = CdwLabel(role=TextRole.MUTED, theme=self.theme)
         self.status.setWordWrap(True)
         self.status.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.status.setTextFormat(Qt.PlainText)
-        summary = CdwHBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
-        summary.addWidget(self.status, 1)
-        self.compare_button = CdwButton(variant=ButtonVariant.TOOL, theme=self.theme)
+        self.preview_toolbar.row.addWidget(self.status, 1)
+        self.compare_button = CdwButton(variant=ButtonVariant.TOOL, icon=IconName.TABLE, theme=self.theme)
         self.compare_button.clicked.connect(self._compare)
-        summary.addWidget(self.compare_button)
-        preview_layout.addLayout(summary)
+        self.preview_toolbar.row.addWidget(self.compare_button)
+        preview_layout.addWidget(self.preview_toolbar)
         self._set_status(tr("plan.hint") if self.sources else "")
+        self.preview = CdwResultTableView(theme=self.theme)
+        self.preview.setProperty("cdwAttached", True)
+        self.preview.setModel(ResultTableModel(self.preview, theme=self.theme))
+        bind_readonly(self.preview)
         preview_layout.addWidget(self.preview, 1)
         self.split = self.sql_panel.split_with(results, self.INITIAL_SPLIT, "plan_query_split")
         self.workspace_split = CdwSectionSplitter(Qt.Horizontal, self.sidebar, self.split,
                                                   self.SIDEBAR_SPLIT, theme=self.theme)
         layout.addWidget(self.workspace_split, 1)
 
-    def _sync_preview_frame(self):
-        view = self.preview
-        empty = not view.model().rowCount()
-        if view.property("cdwEmptyPreview") == empty:
-            return
-        view.setProperty("cdwEmptyPreview", empty)
-        view.style().unpolish(view)
-        view.style().polish(view)
-        # QFrame caches its viewport inset until Qt delivers a style change.
-        QApplication.sendEvent(view, QEvent(QEvent.StyleChange))
-
     def _set_status(self, text):
         self.compare_button.hide()
         self.status.setText(text)
-        self.status.setVisible(bool(text))
+        self.preview_toolbar.title_divider.setVisible(bool(text))
 
     def _source_menu(self, row):
         self.inspect_timer.stop()

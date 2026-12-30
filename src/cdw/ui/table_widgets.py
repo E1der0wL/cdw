@@ -97,7 +97,7 @@ class TableStyleMixin(_QuietRows, StyledWidgetMixin):
             return
         viewport = self.viewport()
         bottom = viewport.y() + min(viewport.height(), self.verticalHeader().length())
-        if self.property("cdwEmptyPreview"):
+        if not self.horizontalHeader().count():
             bottom = 0
         border = self.theme.current.metric("border")
         # Keep the table rules inside the inset of a framed toolbar editor.

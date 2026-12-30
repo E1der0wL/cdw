@@ -30,6 +30,8 @@ from cdw.ui.pages.base import PageId, PageSpec
 
 
 class SqlPage(EditablePage):
+    # The catalog, SQL editor and workspace already draw their own frames.
+    FRAMED = False
 
     SCHEMA_SPLIT_SIZES = (360, 720)
     QUERY_SPLIT_SIZES = (220, 380)
@@ -178,7 +180,7 @@ class SqlPage(EditablePage):
         self.query_split = self.sql_panel.split_with(self.results, self.QUERY_SPLIT_SIZES, "query_split")
         self.workspace_split = CdwSectionSplitter(Qt.Horizontal, catalog, self.query_split,
                                                   self.SCHEMA_SPLIT_SIZES, theme=self.theme)
-        self.overview_layout.addWidget(self.workspace_split, 1)
+        self.content.addWidget(self.workspace_split, 1)
 
     def refresh_presets(self, selected_id: str | None = None) -> None:
         self.workspace_presets.refresh()

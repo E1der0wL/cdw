@@ -178,9 +178,6 @@ class EditablePage(BasePage):
     def __init__(self, parent=None, *, theme=None):
         super().__init__(parent, theme=theme)
         self.editors = []
-        self.overview = CdwWidget(theme=self.theme)
-        self.overview_layout = CdwVBoxLayout(self.overview, role=LayoutRole.FLUSH, theme=self.theme)
-        self.content.addWidget(self.overview, 1)
 
     @property
     def editor(self):
@@ -189,7 +186,7 @@ class EditablePage(BasePage):
     def open_editor(self, editor):
         (self.editor or self.overview).hide()
         self.editors.append(editor)
-        self.content.addWidget(editor, 1)
+        self.page_layout.addWidget(editor, 1)
         if isinstance(editor, WorkspaceEditor):
             editor.busy_overlay.setParent(self.window())
         editor.finished.connect(self._editor_finished)
@@ -204,7 +201,7 @@ class EditablePage(BasePage):
         if isinstance(editor, WorkspaceEditor):
             editor.busy_overlay.finish()
             editor.busy_overlay.deleteLater()
-        self.content.removeWidget(editor)
+        self.page_layout.removeWidget(editor)
         editor.hide()
         editor.deleteLater()
         (self.editor or self.overview).show()

@@ -11,13 +11,15 @@ STATE_SELECTORS = {
 BASE_QSS = """
 QWidget {{ color: {text}; }}
 QMainWindow, QDialog, QWidget[cdwSurface="window"] {{ background: {window}; }}
+QWidget[cdwSurface="page"] {{ background: {page_background}; }}
 QWidget[cdwSurface="filterSort"] {{ background: {subtle}; border-radius: {header_radius}px; }}
 QWidget[cdwSurface="filterSort"] QPushButton[cdwHeaderAction="true"]:checked {{ background: {selection}; color: {accent_text}; }}
 QDialog[cdwAlert="true"] {{ background: transparent; }}
 QWidget[cdwSurface="panel"] {{ background: {sidebar}; }}
 QWidget[cdwSurface="popup"] {{ background: {surface}; border: none; border-radius: {popup_radius}px; }}
 QFrame[cdwSurface="card"] {{ background: {secondary_surface}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
-QWidget[cdwSurface="workspaceEditor"] {{ background: {window}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
+QWidget[cdwSurface="pageBody"], QWidget[cdwSurface="workspaceEditor"] {{
+    background: {window}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
 QWidget[cdwSurface="columnPicker"] {{ background: {surface}; border: {border_width}px solid {border};
     border-top: none; border-bottom-left-radius: {radius}px; border-bottom-right-radius: {radius}px; }}
 QListView[cdwColumns="true"] {{ background: {surface}; border: none; outline: none; }}
@@ -86,12 +88,12 @@ QPlainTextEdit {{ background: {secondary_surface}; color: {text}; border: {borde
 QPlainTextEdit[cdwInlinePreview="true"] {{ background: transparent; border: none;
     padding: {padding_y}px {field_text_inset}px; }}
 QDialogButtonBox[cdwOptions="true"] {{ button-layout: 1; }}
+QTableView, QTreeView {{ outline: none; }}
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {table_grid}; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView[cdwManaged="true"] {{ border: none; border-radius: 0; padding: 0; }}
 QTableView[cdwResult="true"]::item {{ padding: 0 {result_cell_inset}px; }}
 QTableView[cdwResult="true"] QLineEdit {{ padding: 0 {result_editor_inset}px; }}
-QTableView[cdwEmptyPreview="true"] {{ border: {border_width}px solid {border}; border-radius: {radius}px; padding: {radius}px; }}
 QTableView QComboBox:enabled:hover:!focus:!on {{ border-color: {border}; }}
 QTableView[cdwSchema="true"] QComboBox:enabled:hover:!focus:!on {{ border-color: transparent; }}
 QTableView QComboBox::drop-down:hover:!on {{ background: transparent; }}
@@ -111,7 +113,7 @@ QTableView[cdwSchema="true"] QLineEdit:focus, QTableView[cdwSchema="true"] QComb
 QTableView[cdwMapping="true"] QLineEdit:enabled, QTableView[cdwMapping="true"] QComboBox:enabled {{
     background: transparent; }}
 QTreeWidget {{ background: transparent; border: none; padding: {section_padding}px; }}
-QTreeWidget[cdwInsetTree="true"] {{ padding: 0; outline: none; }}
+QTreeWidget[cdwInsetTree="true"] {{ padding: 0; }}
 QListView[cdwFilterValues="true"] {{ background: transparent; border: none; padding: 0; outline: none; }}
 QListView[cdwFilterValues="true"]::item, QTreeWidget[cdwFilterValues="true"]::item {{ min-height: {header_action}px; }}
 QTreeWidget[cdwSourceList="true"]::item {{ padding: {gap_small}px; border-radius: {radius}px; }}
@@ -156,8 +158,7 @@ QStatusBar::item {{ border: none; }}
 QStatusBar[cdwClickable="true"]:hover {{ background: {log_surface}; }}
 QStatusBar[cdwClickable="true"]:focus {{ border-top-color: {accent}; }}
 QSplitter::handle {{ background: {border}; }}
-QSplitter[cdwSectionSplit="true"]::handle {{ background: {window}; }}
-QSplitter[cdwSectionSplit="true"]::handle:hover {{ background: {window}; }}
+QSplitter[cdwSectionSplit="true"]::handle, QSplitter[cdwSectionSplit="true"]::handle:hover {{ background: transparent; }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollBar:vertical {{ background: {subtle}; width: {gap}px; margin: 0; }}
 QScrollBar:horizontal {{ background: {subtle}; height: {gap}px; margin: 0; }}

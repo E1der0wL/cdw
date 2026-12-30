@@ -861,7 +861,7 @@ class CdwSidebarSplitterHandle(CdwSectionSplitterHandle):
         painter = QPainter(self)
         style = self.theme.current
         middle = self.rect().center().x()
-        painter.fillRect(self.rect(), style.colors["window"])
+        painter.fillRect(self.rect(), style.colors["page_background"])
         painter.fillRect(QRect(0, 0, middle, self.height()), style.colors["sidebar"])
         _paint_divider(painter, self.rect(), Qt.Vertical, style, padding_metric="zero", active=self.isEnabled() and self.underMouse())
         painter.end()
@@ -1036,7 +1036,8 @@ class CdwSectionGroup(CdwWidget):
         self.orientation = orientation
         self.inset = inset
         layout_type = CdwVBoxLayout if orientation == Qt.Vertical else CdwHBoxLayout
-        role = LayoutRole.FLUSH if inset else LayoutRole.ROW
+        # Vertical sections already get their full gap from the divider.
+        role = LayoutRole.FLUSH if inset or orientation == Qt.Vertical else LayoutRole.ROW
         self.content = layout_type(self, role=role, theme=self.theme)
 
     def add_section(self, widget, stretch=0):

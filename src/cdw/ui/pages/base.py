@@ -44,14 +44,19 @@ class PageMeta(ABCMeta, type(CdwWidget)):
 
 class BasePage(CdwWidget, metaclass=PageMeta):
     SPEC: PageSpec
+    FRAMED = True
     navigate_requested = Signal(object)
     log_requested = Signal(str)
     log_details_requested = Signal(str)
     error_requested = Signal(object)
 
     def __init__(self, parent=None, *, theme=None):
-        super().__init__(parent, theme=theme, surface="window")
-        self.content = CdwVBoxLayout(self, role=LayoutRole.PAGE, theme=self.theme)
+        super().__init__(parent, theme=theme, surface="page")
+        self.page_layout = CdwVBoxLayout(self, role=LayoutRole.PAGE, theme=self.theme)
+        self.overview = CdwWidget(theme=self.theme, surface="pageBody" if self.FRAMED else None)
+        role = LayoutRole.PAGE_BODY if self.FRAMED else LayoutRole.FLUSH
+        self.content = CdwVBoxLayout(self.overview, role=role, theme=self.theme)
+        self.page_layout.addWidget(self.overview, 1)
         self.setAccessibleName(self.SPEC.title)
         self.setAccessibleDescription(self.SPEC.description)
 

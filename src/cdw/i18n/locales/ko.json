@@ -780,6 +780,7 @@
   "ui.pages.settings.text.accent": "강조 색",
   "ui.pages.settings.text.appearance": "화면 설정",
   "ui.pages.settings.text.background": "배경 색",
+  "ui.pages.settings.text.page_background": "페이지 여백 색",
   "ui.pages.settings.text.code_font": "SQL·명령어 글꼴",
   "ui.pages.settings.text.color_help": "현재 화면 모드의 색상을 #RRGGBB로 입력하거나 선택하세요. 빈칸은 기본값입니다. 보조 배경 색은 탭·표 헤더, 표 교차 행, 다중 행 입력창과 카드에 적용됩니다.",
   "ui.pages.settings.text.failed": "설정을 저장하지 못했습니다. {details}",

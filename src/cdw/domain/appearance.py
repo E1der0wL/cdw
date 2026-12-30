@@ -30,6 +30,7 @@ class ColorOverrides:
     background: str = ""
     foreground: str = ""
     secondary_background: str = ""
+    page_background: str = ""
 
     def __post_init__(self):
         for name in self.__dataclass_fields__:
@@ -43,7 +44,7 @@ class ColorOverrides:
 
     @classmethod
     def from_dict(cls, data: dict) -> "ColorOverrides":
-        if not isinstance(data, dict) or set(data) != set(cls.__dataclass_fields__):
+        if not isinstance(data, dict) or not data.keys() <= cls.__dataclass_fields__.keys():
             raise ValueError(UNKNOWN_FIELDS)
         return cls(**data)
 

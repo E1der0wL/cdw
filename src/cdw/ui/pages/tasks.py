@@ -110,7 +110,7 @@ class TasksPage(EditablePage):
         self.history_button.clicked.connect(self.show_history)
         footer.addWidget(self.history_button)
         section.content.addLayout(footer)
-        self.overview_layout.addWidget(section, 1)
+        self.content.addWidget(section, 1)
         self.new_button.clicked.connect(self.create_task)
         self.edit_button.clicked.connect(self.edit_task)
         self.delete_button.clicked.connect(self.delete_task)

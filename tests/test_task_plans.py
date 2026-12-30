@@ -1066,7 +1066,10 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
         wait_for(lambda: ed.worker is None)
         assert ed.preview is preview and ed.actions.isEnabled(), ed.status.text()
         assert ed.preview.model().result.columns == tuple(ed.schemas[source.alias])
-        assert ed.preview.frameWidth() == 0
+        assert ed.preview.property("cdwAttached") and ed.preview.frameWidth() > 0
+        assert ed.preview_toolbar.width() == ed.preview.width()
+        assert ed.preview_toolbar.title_divider.isVisible()
+        assert ed.preview_toolbar.isAncestorOf(ed.status)
         assert not ed.sql.toPlainText()
     assert ed.sources == list(sources[:2])
     for spec in (JOIN, PIVOT):

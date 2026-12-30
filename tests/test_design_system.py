@@ -176,6 +176,15 @@ def test_toolbar_titles_balance_visible_space_before_divider(application, window
         for scale, padding in ((1, 12), (1.25, 15), (1.5, 18)):
             window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, ui_scale=scale))
             application.processEvents()
+            catalog = page.catalog
+            assert catalog.heading.x() == catalog.width() - catalog.actions.geometry().right() - 1 == padding
+            left = page.collect_button.mapTo(catalog, page.collect_button.rect().topLeft())
+            right = page.collect_options_button.mapTo(catalog, page.collect_options_button.rect().bottomRight())
+            assert left.x() == catalog.width() - right.x() - 1 == catalog.height() - right.y() - 1 == padding
+            assert catalog.actions.y() == padding
+            for widget in (catalog.heading, catalog.actions):
+                assert widget.mapTo(page, widget.rect().center()).y() == page.sql_panel.toolbar.mapTo(
+                    page, page.sql_panel.toolbar.rect().center()).y()
             for bar in (page.results.toolbar, page.sql_panel.toolbar, environment.toolbar):
                 assert bar.heading.x() == padding
                 image = bar.grab().toImage()
@@ -218,6 +227,46 @@ def test_toolbar_height_matches_across_editors_and_scales(application, window):
     finally:
         rules.close()
         preset.close()
+
+
+def test_table_focus_does_not_tint_current_cell(application, window):
+    from qtpy.QtCore import QItemSelectionModel
+    from cdw.domain.contracts import QueryResult
+    from cdw.domain.filtering import ColumnKind
+    from cdw.ui.models import ResultTableModel
+    from cdw.ui.result_table import CdwResultTableView
+
+    theme = window.theme
+    tables = (CdwListTable(("name",), theme=theme), CdwResultTableView(theme=theme))
+    tables[0].setRowCount(2)
+    tables[1].setModel(ResultTableModel(tables[1], theme=theme))
+    tables[1].model().set_result(QueryResult(("name",), ("VARCHAR",), (("A",), ("B",)),
+                                             False, 0, (ColumnKind.TEXT,)))
+    try:
+        for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+            theme.set_preferences(AppearanceSettings(mode=mode))
+            for table in tables:
+                table.resize(360, 160)
+                table.show()
+                table.activateWindow()
+                QTest.qWait(30)
+                for row in (0, 1):
+                    index = table.model().index(row, 0)
+                    table.selectionModel().setCurrentIndex(index, QItemSelectionModel.NoUpdate)
+                    table.clearSelection()
+                    point = table.visualRect(index).center()
+                    table.clearFocus()
+                    base = table.viewport().grab().toImage().pixelColor(point)
+                    table.setFocus()
+                    assert table.hasFocus()
+                    assert table.viewport().grab().toImage().pixelColor(point) == base
+                    QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=point)
+                    assert table.selectionModel().isSelected(index)
+                    assert table.viewport().grab().toImage().pixelColor(point) != base
+                table.hide()
+    finally:
+        for table in tables:
+            table.close()
 
 
 def test_table_hover_leaves_cell_and_selection_unchanged(application, window):
@@ -817,14 +866,14 @@ def test_reset_and_hidden_internal_rules(application, window):
     assert window.theme.preferences == AppearanceSettings()
     expected_names = {"appearance_mode", "appearance_font", "appearance_code_font",
                       "appearance_font_size", "appearance_scale", "appearance_accent", "appearance_background",
-                      "appearance_secondary_background", "appearance_foreground"}
+                      "appearance_page_background", "appearance_secondary_background", "appearance_foreground"}
     assert {control.objectName() for control in page._controls} == expected_names
     assert page.findChild(CdwComboBox, "appearance_color") is None
     with sqlite3.connect(window.service.config.metadata_database) as connection:
         saved = json.loads(connection.execute("SELECT definition FROM app_settings WHERE key='appearance'").fetchone()[0])
     assert set(saved) == {"version", "mode", "font_family", "code_font_family", "font_size", "ui_scale", "light_colors", "dark_colors"}
     assert saved["light_colors"] == saved["dark_colors"] == {
-        "accent": "", "background": "", "foreground": "", "secondary_background": ""}
+        "accent": "", "page_background": "", "background": "", "foreground": "", "secondary_background": ""}
     capture(application, window, "settings-light-teal")
 
 
@@ -916,11 +965,14 @@ def test_custom_colors_apply_globally_and_survive_mode_switch_and_restart(applic
     page.mode_combo.setCurrentIndex(page.mode_combo.findData(ThemeMode.DARK.value))
     dialog = PresetEditor(window.service, theme=window.theme)
     original_icon = window.page(PageId.SQL).collect_button.icon().cacheKey()
-    expected = ColorOverrides(accent="#ef946c", background="#30363b", foreground="#eeeeee", secondary_background="#454b50")
-    for name, value in (("accent", "#EF946C"), ("background", "#30363B"),
+    expected = ColorOverrides(accent="#ef946c", page_background="#151b22", background="#30363b",
+                              foreground="#eeeeee", secondary_background="#454b50")
+    for name, value in (("accent", "#EF946C"), ("page_background", "#151B22"), ("background", "#30363B"),
                         ("secondary_background", "#454B50"), ("foreground", "#EEEEEE")):
         commit_color(application, page, name, value)
     assert window.theme.preferences.active_colors == expected
+    assert page.grab().toImage().pixelColor(5, 5).name() == expected.page_background
+    assert page.overview.grab().toImage().pixelColor(5, 32).name() == expected.background
     for role in (QPalette.Window, QPalette.Base, QPalette.Button):
         assert application.palette().color(role).name() == expected.background
     assert QToolTip.palette().color(QPalette.ToolTipBase).name() == expected.secondary_background
@@ -961,6 +1013,8 @@ def test_custom_colors_apply_globally_and_survive_mode_switch_and_restart(applic
         assert reopened.theme.preferences == saved
         assert saved.light_colors.background == "#fffdf5"
         assert reopened.theme.current.colors["surface"] == expected.background
+        assert reopened.theme.current.colors["page_background"] == expected.page_background
+        assert reopened.page(PageId.SETTINGS).color_edits["page_background"].text() == expected.page_background
         assert reopened.page(PageId.SETTINGS).color_edits["foreground"].text() == expected.foreground
         assert reopened.page(PageId.SETTINGS).color_edits["secondary_background"].text() == expected.secondary_background
     finally:
@@ -1101,8 +1155,14 @@ def test_theme_change_during_collection_keeps_data_and_editor(application, windo
     window.page(PageId.SQL).collect()
     window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK).with_active_colors(accent="#85b4ff"))
     wait_idle(application, window)
-    assert window.page(PageId.SQL).sql_editor.toPlainText() == sql
-    window.page(PageId.SQL).run_query()
+    # Collection opens its own sheet. The previous draft remains available
+    # through the recent SQL menu across the theme change.
+    page = window.page(PageId.SQL)
+    assert not page.sql_editor.toPlainText()
+    page.drafts.menu.aboutToShow.emit()
+    next(action for action in page.drafts.menu.actions() if action.text() == sql).trigger()
+    assert page.sql_editor.toPlainText() == sql
+    page.run_query()
     wait_idle(application, window)
     assert window.page(PageId.SQL).result_tabs.current_pane().current_result().rows == ((17,),)
     assert "1행 저장" in window.log_dialog.log_view.toPlainText()

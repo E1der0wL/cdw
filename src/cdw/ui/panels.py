@@ -73,7 +73,7 @@ class Panel(CdwWidget):
         collapsed = self.body.isHidden()
         style = self.theme.current
         self.heading.setMinimumHeight(style.metric("header_action"))
-        inset = style.metric("gap_small")
+        inset = style.metric("pane_inset_x")
         stack = self.parentWidget()
         top = stack.title_inset(self, style) if isinstance(stack, _PaneSplitter) else 0
         self.title_row.setContentsMargins(inset, top, inset, 0)
