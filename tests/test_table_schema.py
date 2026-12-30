@@ -295,13 +295,12 @@ def test_unregistered_targets_cannot_be_created_by_tasks(service, tmp_path):
         db.execute("CREATE TABLE incoming AS SELECT 1 id")
     plan = TaskPlan((PlanSource("incoming", path=source, schema="main", table="incoming"),),
                     destination=Destination(str(path), "items"))
-    task = service.tasks.save_task(save_task(plan))
     with pytest.raises(CdwError):
-        service.tasks.run_task(task.id)
+        service.tasks.save_task(save_task(plan))
     assert not path.exists()
     service.create_database(path)
     with pytest.raises(CdwError):
-        service.tasks.run_task(task.id)
+        service.tasks.save_task(save_task(plan))
     assert service.database_tables(path) == []
 
 
@@ -374,7 +373,7 @@ def test_replace_requires_confirmation_and_does_not_change_table_settings(applic
             form._save()
             if form is editor:
                 assert editor.saved_task is None
-                assert service.tasks.get_task(task.id).plan.destination == target
+                assert service.tasks.get_task(task.id).plan.destination == task.plan.destination
             else:
                 assert not dialog.result()
             monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
@@ -913,11 +912,10 @@ def test_properties_rename_follows_open_data_and_warns_about_references(applicat
     assert page.result_tabs.tabText(page.result_tabs.indexOf(pane)) == "history"
     assert pane.snapshot.main_table == "history" and pane.snapshot.result.rows[0][0] == 7
     assert [t.display_name for t in page.schema_tree.tables if t.storage_key == path] == ["history"]
-    staged = service.run_editor_sql(None, f"UPDATE {pane.snapshot.editable_table} SET val=9",
-                                    active=(pane.snapshot.id, pane.source_model.grid))
+    staged = service.run_editor_sql(None, "UPDATE history SET val=9", sheets=page.result_tabs.editor_sheets())
     assert staged.snapshot.id == pane.snapshot.id and staged.grid.cell(0, 2) == 9
-    assert service.metadata.table_references(path, "history") == ()
-    assert service.metadata.table_references(path, "items") == (("sql", "report"), ("task", "Stats"))
+    assert service.metadata.table_references(path, "items") == ()
+    assert service.metadata.table_references(path, "history") == (("sql", "report"), ("task", "Stats"))
 
 
 def test_schema_rename_checks_conflicts_and_rolls_back_failed_alter(service, tmp_path):

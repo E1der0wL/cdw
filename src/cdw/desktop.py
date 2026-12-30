@@ -59,6 +59,9 @@ class DesktopService(ApplicationService):
         self.sql_presets.recent[source.parts] = source
         return result
 
+    def sql_choices(self):
+        return self.tasks.sql_choices()
+
     def workspace_tables(self):
         tables = super().workspace_tables()
         self.sql_presets.discard_absent(tables)

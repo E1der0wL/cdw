@@ -692,8 +692,8 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
             application.processEvents()
             assert window.grab().save(str(directory / "home.png"))
             window.show_page(PageId.SQL)
-        # A partial SELECT must not restrict a subsequent whole-table deletion.
-        window.page(PageId.SQL).sql_editor.setPlainText("DELETE FROM source.host_inventory")
+        # A deletion applies only to the named open sheet.
+        window.page(PageId.SQL).sql_editor.setPlainText("DELETE FROM host_inventory")
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)
         deleted = page.result_tabs.current_pane()

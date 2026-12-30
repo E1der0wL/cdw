@@ -85,7 +85,8 @@ def _prepare_schema(db, catalog, names):
             if schema != "main":
                 db.execute(f"CREATE SCHEMA IF NOT EXISTS {qualified(database, schema)}")
         fields = ", ".join(f"{quote_identifier(name)} VARCHAR" for name in columns)
-        db.execute(f"CREATE TABLE {qualified(*parts)} ({fields})")
+        storage = "TEMP TABLE" if len(parts) == 1 else "TABLE"
+        db.execute(f"CREATE {storage} {qualified(*parts)} ({fields})")
     return True
 
 

@@ -45,10 +45,12 @@ def chunks(grid, columns):
         yield data
 
 
-def materialize(db, table, ordinal, grid):
+def materialize(db, table, ordinal, grid, *, check_cancel=None):
     fields = [f"{qi(f.name)} {column_type(f.dtype)}" for f in grid.fields]
     db.execute(f"CREATE TEMP TABLE {table} ({ordinal} BIGINT, {', '.join(fields)})")
     for data in chunks(grid, range(len(fields))):
+        if check_cancel:
+            check_cancel()
         with batch(db, data) as alias:
             db.execute(f"INSERT INTO {table} SELECT * FROM {alias}")
 
@@ -136,25 +138,10 @@ def _populate_edits(db, work, ordinal, grid, cols):
     return assignments
 
 
-def stage_edit_table(db, state, grid, work, *, insert):
-    """The original snapshot remains untouched. Row positions refer to the current grid."""
-    ordinal = qi(state.index_column)
-    if insert:
-        db.execute(f"CREATE TEMP TABLE {work} AS SELECT * EXCLUDE ({ordinal}) FROM {state.table} LIMIT 0")
-    elif not grid.structural:
-        db.execute(f"CREATE TEMP TABLE {work} AS SELECT * FROM {state.table}")
-        if grid.dirty:
-            _populate_edits(db, work, ordinal, grid, [qi(f.name) for f in grid.fields])
-    else:
-        positions = "positions_" + uuid4().hex
-        _positions(db, positions, grid)
-        cols = [qi(f.name) for f in grid.fields]
-        key = qi("_key_" + uuid4().hex)
-        db.execute(f"CREATE TEMP TABLE {work} AS SELECT p.pos AS {ordinal}, "
-                   + ", ".join(f"s.{c}" for c in cols)
-                   + f", p.id AS {key} FROM {positions} p LEFT JOIN {state.table} s ON s.{ordinal}=p.id")
-        _populate_edits(db, work, key, grid, cols)
-        db.execute(f"ALTER TABLE {work} DROP COLUMN {key}")
+def stage_edit_table(db, state, grid, work):
+    """Clone a snapshot with sparse cell changes, preserving its row IDs."""
+    db.execute(f"CREATE TEMP TABLE {work} AS SELECT * FROM {state.table}")
+    _populate_edits(db, work, qi(state.index_column), grid, [qi(f.name) for f in grid.fields])
 
 
 def apply_rows(db, state, grid, sequences=None):

@@ -23,13 +23,14 @@ class PlanSource:
     table: str = ""
     parameters: tuple[tuple[str, str], ...] = ()
     extra_arguments: tuple[str, ...] = ()
+    table_id: str = ""
 
     @property
     def key(self):
         """Aliases of the same physical input share a capture."""
         if self.preset_id:
             return self.preset_id, self.parameters, self.extra_arguments
-        return self.path, self.schema, self.table
+        return self.path, self.schema, self.table, self.table_id
 
     def __post_init__(self):
         _name(self.alias)
@@ -58,6 +59,7 @@ class Destination:
     table: str
     duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
     mode: WriteMode = WriteMode.APPEND
+    table_id: str = ""
 
     def __post_init__(self):
         if (not Path(self.path).is_absolute() or not TABLE_NAME_PATTERN.fullmatch(self.table)
@@ -132,9 +134,9 @@ class TaskPlan:
             raise ValueError(tr("plan.invalid"))
         target = data["destination"]
         if target is not None:
-            if not isinstance(target, dict) or set(target) != {"path", "table", "duplicate_policy", "mode"}:
+            if not isinstance(target, dict) or target.keys() - {"path", "table", "duplicate_policy", "mode", "table_id"}:
                 raise ValueError(tr("plan.invalid"))
             target = Destination(target["path"], target["table"], DuplicatePolicy(target["duplicate_policy"]),
-                                 WriteMode(target["mode"]))
+                                 WriteMode(target["mode"]), target.get("table_id", ""))
         return cls(tuple(PlanSource(**s) for s in data["sources"]), tuple(data["steps"]),
                    data["sql"], destination=target)

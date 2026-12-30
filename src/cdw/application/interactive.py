@@ -72,6 +72,9 @@ class InteractiveTasks:
             run.rows = len(data.rows)
             context = TaskInputContext(str(uuid4()), table[1], datetime.now(timezone.utc).isoformat())
             return self.tasks.run_definition(task, data, cancel, context=context)
+        if preset_id in dict(self.tasks.sql_choices()):
+            source = PlanSource("source_data", preset_id=preset_id)
+            return self.tasks.run_plan(replace(task, plan=TaskPlan((source,))), cancel, progress, run=run)
         preset = self.service.get_preset(preset_id).bind(parameters, extra_arguments=extra_arguments)
         key = self.reservations.table(preset)
         if not self.reservations.acquire(key):

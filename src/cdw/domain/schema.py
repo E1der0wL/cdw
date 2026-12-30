@@ -81,6 +81,7 @@ class TableSchema:
     revision: str = ""
     index_id: str = ""
     sequence_id: str = ""
+    table_id: str = ""
 
     @property
     def primary_key(self):
@@ -91,7 +92,7 @@ class TableSchema:
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.invalid"))
         if (type(self.keys) is not UniqueKey
                 or any(not isinstance(token, str) or (token and not re.fullmatch("[0-9a-f]{32}", token))
-                       for token in (self.revision, self.index_id, self.sequence_id))):
+                       for token in (self.revision, self.index_id, self.sequence_id, self.table_id))):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("schema.invalid"))
         if not self.columns or not all(isinstance(c, Column) for c in self.columns):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("schema.invalid_columns"))

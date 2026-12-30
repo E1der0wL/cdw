@@ -18,6 +18,7 @@ class SqlSource:
     schema: str = SOURCE_SCHEMA
     parameters: tuple[tuple[str, str], ...] = ()
     extra_arguments: tuple[str, ...] = ()
+    table_id: str = ""
 
     def __post_init__(self):
         if not self.table or not self.schema or bool(self.path) == bool(self.preset_id):

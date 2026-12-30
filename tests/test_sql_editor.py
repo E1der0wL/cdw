@@ -165,7 +165,8 @@ def test_merge_same_named_tables_and_block_writes(application, window, monkeypat
                   f"/* comment */ WITH c AS (SELECT 1) DELETE FROM {target}",
                   f"SELECT 1; DELETE FROM {target}"):
         page.sql_editor.setPlainText(write)
-        assert not page.sql_panel.actions.isEnabled() and page.query_button.isEnabled()
+        assert not any(b.isEnabled() for b in page.sql_panel.buttons.values())
+        assert page.query_button.isEnabled() and not page.create_task_action.isEnabled()
     with pytest.raises(CdwError):
         window.service.workspace_columns(None, f"DELETE FROM {target}")
     page.sql_editor.setPlainText("SELECT 'DELETE FROM x;' AS text")

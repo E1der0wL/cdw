@@ -1,16 +1,19 @@
 """Route a single editor statement. Only the destination is rewritten for staged DML."""
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+import json
 import re
 from uuid import uuid4
 
 import duckdb
 
 from cdw.domain.contracts import CdwError, ErrorCode
-from cdw.domain.workspace import StagedChange
+from cdw.domain.workspace import EditorSheet, StagedChange
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_mutations import IDENTIFIER
 from cdw.infrastructure.duckdb_session import quote_identifier
-from cdw.infrastructure.sheet_store import BATCH, stage_edit_table
+from cdw.infrastructure.sql_presets import _tables
+from cdw.infrastructure.sheet_store import BATCH, materialize, stage_edit_table
 
 _READ = {"SELECT", "FROM", "WITH", "VALUES", "("}
 _WRITE = {"UPDATE": None, "DELETE": "FROM", "INSERT": "INTO"}
@@ -124,22 +127,82 @@ def _deleted_grid(db, work, ordinal, grid, check_cancel):
     return grid.delete(removed)
 
 
-def execute_staged(db, state, grid, statement, check_cancel):
+@dataclass(frozen=True)
+class BoundSheet:
+    sheet: EditorSheet
+    table: str
+    ordinal: str
+    temporary_copy: bool
+
+
+@contextmanager
+def sheet_views(db, sql, sheets, get_state, check_cancel):
+    """Names exist for one statement. Unedited results reuse their stored snapshot."""
+    if not sheets:
+        yield {}
+        return
+    try:
+        tree = json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+        refs = {n["table_name"].casefold() for n in _tables(tree)
+                if not n["catalog_name"] and not n["schema_name"]} if not tree["error"] else None
+    except (duckdb.Error, RecursionError):
+        refs = None
+    if refs is None:
+        refs = {name.strip('"').replace('""', '"').casefold() for _, name in _tokens(sql)}
+    visible = {}
+    with ExitStack() as stack:
+        for sheet in sheets:
+            name = sheet.name.casefold()
+            if name not in refs:
+                continue
+            if name in visible:
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("sqlpreset.ambiguous").format(name=sheet.name))
+            check_cancel()
+            state = get_state(sheet.snapshot.id)
+            grid = sheet.grid
+            matching = state is not None and grid.base is state.snapshot.result
+            if matching and not grid.dirty:
+                source = state.table
+                ordinal = quote_identifier(state.index_column)
+            else:
+                source = quote_identifier("_sheet_" + uuid4().hex)
+                ordinal = quote_identifier("_position_" + uuid4().hex)
+                stack.callback(db.execute, f"DROP TABLE IF EXISTS temp.main.{source}")
+                if matching and not grid.structural:
+                    # Sparse edits stay in DuckDB; only changed values cross the Python boundary.
+                    ordinal = quote_identifier(state.index_column)
+                    stage_edit_table(db, state, grid, source)
+                else:
+                    materialize(db, source, ordinal, grid, check_cancel=check_cancel)
+            alias = quote_identifier(sheet.name)
+            db.execute(f"CREATE TEMP VIEW {alias} AS SELECT * EXCLUDE ({ordinal}) FROM {source}")
+            stack.callback(db.execute, f"DROP VIEW temp.main.{alias}")
+            visible[name] = BoundSheet(sheet, source, ordinal, not matching or grid.dirty)
+        yield visible
+
+
+def execute_staged(db, bound, statement, check_cancel):
     """Return only changed rows to Python. No user SQL is committed to DuckDB."""
     work = quote_identifier("_edit_" + uuid4().hex)
-    ordinal = quote_identifier(state.index_column)
+    sheet, ordinal = bound.sheet, bound.ordinal
+    grid = sheet.grid
     insert = statement.verb == "INSERT"
     count = 0
     cols = range(len(grid.fields))
     db.execute("BEGIN TRANSACTION")
     try:
-        stage_edit_table(db, state, grid, work, insert=insert)
+        if insert:
+            db.execute(f"CREATE TEMP TABLE {work} AS SELECT * EXCLUDE ({ordinal}) FROM {bound.table} LIMIT 0")
+        elif bound.temporary_copy:
+            work = bound.table
+        else:
+            db.execute(f"CREATE TEMP TABLE {work} AS FROM {bound.table}")
         check_cancel()
         cursor = db.execute(statement.redirect(work))
         if statement.verb == "DELETE":
             updated = _deleted_grid(db, work, ordinal, grid, check_cancel)
             check_cancel()
-            return StagedChange(state.snapshot, updated, len(grid) - len(updated))
+            return StagedChange(sheet.snapshot, updated, len(grid) - len(updated))
         while rows := cursor.fetchmany(BATCH):
             check_cancel()
             count += len(rows)
@@ -152,6 +215,6 @@ def execute_staged(db, state, grid, statement, check_cancel):
             values = ((row[c + offset] for row in rows) for c in cols)
             grid = grid.write(positions, cols, values, typed=True)
         check_cancel()
-        return StagedChange(state.snapshot, grid, count)
+        return StagedChange(sheet.snapshot, grid, count)
     finally:
         db.execute("ROLLBACK")

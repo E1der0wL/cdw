@@ -119,11 +119,8 @@ class DuckDBStore:
                         cancel: threading.Event | None = None) -> QuerySnapshot:
         return self._queries.query_workspace(target, sql, presets, cancel)
 
-    def stage_sql(self, target, statement, sources, cancel=None, *, active=None):
-        return self._snapshots.stage_sql(target, statement, sources, cancel, active=active)
-
-    def workspace_columns(self, target, sql, sources, cancel=None):
-        return self._queries.workspace_columns(target, sql, sources, cancel)
+    def editor_query(self, target, sql, sources, cancel=None, **options):
+        return self._queries.editor_query(target, sql, sources, cancel, **options)
 
     def materialize_sql(self, name, sql, *, cancel):
         return materialize(self._session, name, sql, cancel)
@@ -156,8 +153,11 @@ class DuckDBStore:
             self._session.record_change(catalog, MAIN_SCHEMA, saved.name)
         return saved
 
-    def read_arrow(self, path, schema, name):
-        return self._files.read_arrow(path, schema, name)
+    def table_identity(self, path, name):
+        return self._files.table_identity(path, name)
+
+    def read_arrow(self, path, schema, name, table_id=""):
+        return self._files.read_arrow(path, schema, name, table_id)
 
     def collect_arrow(self, target, data, protected):
         return self._files.collect_arrow(target, data, protected)

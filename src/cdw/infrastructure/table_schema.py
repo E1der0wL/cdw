@@ -40,6 +40,7 @@ def _decode(comment):
         data = json.loads(comment.rsplit("\n", 1)[-1].removeprefix(MARKER))
         policy = data["keys"]
         sequence_id = data.pop("sequence_id", "")
+        table_id = data.pop("table_id", data["index_id"])
         if set(data) != {"name", "columns", "keys", "indexes", "revision", "index_id"} or set(policy) != {
             "unique_columns", "key_match",
         }:
@@ -51,7 +52,7 @@ def _decode(comment):
                 fields["default_kind"] = DefaultKind(fields["default_kind"])
             columns.append(Column(**fields))
         return TableSchema(data["name"], tuple(columns), keys, tuple(data["indexes"]),
-                           data["revision"], data["index_id"], sequence_id)
+                           data["revision"], data["index_id"], sequence_id, table_id)
     except (KeyError, ValueError, TypeError, CdwError) as exc:
         raise _invalid() from exc
 
@@ -64,6 +65,11 @@ def _comment(db, catalog, name):
 
 def _managed(comment):
     return (comment or "").rsplit("\n", 1)[-1].startswith(MARKER)
+
+
+def managed_id(db, catalog, name):
+    row = _comment(db, catalog, name)
+    return _decode(row[0]).table_id if row and _managed(row[0]) else ""
 
 
 def registered_tables(db, catalog):
@@ -286,7 +292,7 @@ def define_table(db, catalog, schema, previous):
         for c in schema.columns:
             if c.name in schema.keys.unique_columns and not c.required:
                 db.execute(f"ALTER TABLE {table} ALTER COLUMN {ident(c.name)} SET NOT NULL")
-    stored = replace(schema, columns=columns, revision=uuid4().hex, sequence_id=sequence_id,
+    stored = replace(schema, columns=columns, table_id=(previous and previous.table_id) or uuid4().hex, revision=uuid4().hex, sequence_id=sequence_id,
                      index_id=previous.index_id if reuse_indexes else uuid4().hex)
     if not reuse_indexes:
         for idx, unique, fields in _indexes(stored):
@@ -331,6 +337,8 @@ def check_changes(db, state, grid, upload):
 
 def collect_rows(db, catalog, target, sql, parameters, revision=None, *, upload=None):
     schema = read_schema(db, catalog, target.table)
+    if target.table_id and target.table_id != schema.table_id:
+        raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=target.table))
     if revision is not None and revision != schema.revision:
         raise _invalid()
     policy = KeyPolicy(schema.keys.unique_columns, schema.keys.key_match, target.duplicate_policy)

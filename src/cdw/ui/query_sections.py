@@ -351,7 +351,7 @@ class QueryResultsSection(CdwWidget):
         self.toolbar.menu_button.setEnabled(available)
         self.toolbar.find_button.setEnabled(available)
         self.find_bar.setEnabled(available)
-        self.result_tabs.setEnabled(self.controller.state.operation != Operation.SHEET)
+        self.result_tabs.setEnabled(self.controller.state.operation not in (Operation.SHEET, Operation.QUERY))
 
     def _clear_view(self):
         pane = self.result_tabs.current_pane()
@@ -381,6 +381,7 @@ class QueryResultsSection(CdwWidget):
             return
         menu = CdwMenu(self, theme=self.theme)
         discard = menu.addAction(tr("data.revert")) if pane.dirty else None
+        rename = menu.addAction(tr("sheet.tab_name"))
         actions = pane.sheet_actions.tools(menu)
         menu.addSeparator()
         snapshot = pane.snapshot
@@ -393,6 +394,8 @@ class QueryResultsSection(CdwWidget):
         menu.deleteLater()
         if choice and choice is discard and pane.confirm_discard():
             pane.source_model.finish()
+        elif choice is rename:
+            self.result_tabs.rename_sheet(self.result_tabs.indexOf(pane))
         elif properties and choice is properties:
             self.properties_requested.emit(snapshot.editable_file, snapshot.main_table)
         elif choice is schema:

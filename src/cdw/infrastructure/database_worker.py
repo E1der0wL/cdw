@@ -10,12 +10,12 @@ from cdw.infrastructure.duckdb_store import DuckDBStore
 class DatabaseWorker:
     THREAD_NAME = "cdw-database"
     METHODS = frozenset(("write", "query", "tables", "committed", "query_workspace", "workspace_tables", "pivot_result",
-                         "workspace_columns", "stage_sql", "materialize_sql", "database_tables", "read_database", "save_database",
+                         "editor_query", "materialize_sql", "database_tables", "read_database", "save_database",
                          "attach_database", "detach_database", "linked_tables", "linked_paths",
                          "create_database", "schema_destination", "schema_tables", "table_count", "upload_sheet", "table_schema", "save_schema", "workspace_definition",
-                         "read_arrow", "collect_arrow", "upload_result", "stage_grid", "save_grid", "transform_sheet", "upload_grid",
+                         "table_identity", "read_arrow", "collect_arrow", "upload_result", "stage_grid", "save_grid", "transform_sheet", "upload_grid",
                          "save_edits", "execute_change", "result_count", "result_snapshot", "export_result", "copy_result", "clipboard", "release_result"))
-    QUERY_METHODS = frozenset(("query", "query_workspace", "workspace_columns", "stage_sql", "pivot_result", "materialize_sql"))
+    QUERY_METHODS = frozenset(("query", "query_workspace", "editor_query", "pivot_result", "materialize_sql"))
     CANCEL_POSITION = 3
     CANCELLATION_POLL_SECONDS = 0.05
 

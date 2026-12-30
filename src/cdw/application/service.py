@@ -143,16 +143,14 @@ class ApplicationService:
         target, sources = self._workspace(preset_id)
         return self._store.query_workspace(target, sql, sources, cancel)
 
-    def run_editor_sql(self, preset_id, sql, cancel=None, *, active=None):
+    def run_editor_sql(self, preset_id, sql, cancel=None, *, sheets=()):
         statement = parse_editor_sql(sql)
-        if statement is None:
-            return self.query_workspace(preset_id, sql, cancel)
         target, sources = self._workspace(preset_id)
-        return self._store.stage_sql(target, statement, sources, cancel, active=active)
+        return self._store.editor_query(target, sql, sources, cancel, sheets=sheets, statement=statement)
 
-    def workspace_columns(self, preset_id, sql, cancel=None):
+    def workspace_columns(self, preset_id, sql, cancel=None, *, sheets=()):
         target, sources = self._workspace(preset_id)
-        return self._store.workspace_columns(target, sql, sources, cancel)
+        return self._store.editor_query(target, sql, sources, cancel, sheets=sheets, columns=True)
 
     def _workspace(self, preset_id):
         sources = self.metadata.workspace_sources()
@@ -179,7 +177,11 @@ class ApplicationService:
     stage_schema_sql = staticmethod(parse_schema_sql)
 
     def save_schema(self, path, schema, previous=None):
-        return self._store.save_schema(path, schema, previous, (self.config.metadata_database,))
+        protected = (self.config.metadata_database,)
+        if previous and previous.name != schema.name:
+            with self.metadata.renaming_table(path, previous, schema.name):
+                return self._store.save_schema(path, schema, previous, protected)
+        return self._store.save_schema(path, schema, previous, protected)
 
     def table_count(self, path, name):
         return self._store.table_count(path, name)

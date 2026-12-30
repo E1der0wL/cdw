@@ -43,10 +43,18 @@ class QuerySnapshot:
     editable_file: str = ""
     sheet: bool = False
     main_table: str = ""
+    whole_table: bool = False
 
     def renamed(self, name):
         prefix, _, _ = self.editable_table.rpartition(".")
         return replace(self, title=name, main_table=name, editable_table=f"{prefix}.{quote_identifier(name)}")
+
+
+@dataclass(frozen=True, slots=True)
+class EditorSheet:
+    name: str
+    snapshot: QuerySnapshot
+    grid: "Grid"
 
 
 @dataclass(frozen=True, slots=True)

@@ -41,6 +41,7 @@ class WorkspacePresets:
             if CdwMessageBox.question(self.page, CdwMessageBox.Action.LOAD_SQL,
                                       tr("sqlpreset.replace").format(name=preset.name)) != CdwMessageBox.Yes:
                 return
+        self.page.drafts.remember(current)
         self.page.sql_panel.reset_chain()
         self.page.sql_panel.replace_query(preset.sql)
         self.editing = preset
@@ -77,10 +78,23 @@ class WorkspacePresets:
         finally:
             dialog.deleteLater()
 
+    def create_task(self):
+        if self.page.controller.busy or self.page.properties:
+            return
+        try:
+            plan = self.registry.task_plan(self.page.sql_editor.toPlainText(), self.tree.tables,
+                                           self.page.result_tabs.editor_sheets(),
+                                           self.editing.sources if self.editing else ())
+        except CdwError as exc:
+            self.page.error_requested.emit(exc)
+            return
+        self.page.task_requested.emit(plan)
+
     def save(self):
         sql = self.page.sql_editor.toPlainText()
         try:
-            inputs = self.registry.discover(sql, self.tree.tables, self.editing.sources if self.editing else ())
+            inputs = self.registry.persistent_inputs(sql, self.tree.tables, self.page.result_tabs.editor_sheets(),
+                                                     self.editing.sources if self.editing else ())
         except CdwError as exc:
             self.page.error_requested.emit(exc)
             return

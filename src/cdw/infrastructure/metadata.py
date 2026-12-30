@@ -6,7 +6,7 @@ import json
 import sqlite3
 from pathlib import Path
 from contextlib import contextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import sha256
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.profile_lock import ProfileLock
@@ -99,6 +99,42 @@ class MetadataRepository:
             target = Path(path).resolve()
             return tuple(dict.fromkeys((kind, name) for kind, name, file in rows
                                        if file and Path(file).resolve() == target))
+
+    @contextmanager
+    def renaming_table(self, path, previous, name):
+        """Stage saved references under one write lock. Roll back if DuckDB rejects ALTER."""
+        from cdw.infrastructure.sql_presets import resolve_query
+
+        def matches(ref):
+            return (ref and ref.get("path") and Path(ref["path"]).resolve() == target
+                    and ref.get("schema", "main") == "main" and ref.get("table") == previous.name
+                    and (not ref.get("table_id") or ref["table_id"] == previous.table_id))
+
+        target = Path(path).resolve()
+        with self.database.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for key, raw in db.execute("SELECT id, definition FROM workspace_tasks").fetchall():
+                task = json.loads(raw)
+                plan = task.get("plan")
+                if not plan:
+                    continue
+                refs = [r for r in (*plan["sources"], plan["destination"]) if matches(r)]
+                if refs:
+                    for ref in refs:
+                        ref.update(table=name, table_id=previous.table_id)
+                    db.execute("UPDATE workspace_tasks SET definition=? WHERE id=?",
+                               (json.dumps(task, ensure_ascii=False), key))
+            for key, raw in db.execute("SELECT id, definition FROM sql_presets").fetchall():
+                preset = SqlPreset.read(json.loads(raw))
+                sources = tuple(replace(s, table=name, table_id=previous.table_id)
+                                if matches(asdict(s)) else s for s in preset.sources)
+                mapping = {a.parts: b.parts for a, b in zip(preset.sources, sources) if a != b}
+                if mapping:
+                    _, sql = resolve_query(preset.sql, preset.sources, remap=mapping)
+                    updated = replace(preset, sql=sql, sources=sources)
+                    db.execute("UPDATE sql_presets SET definition=? WHERE id=?",
+                               (json.dumps(asdict(updated), ensure_ascii=False), key))
+            yield
 
     def preset_references(self, identifier):
         with self.database.connect() as connection:

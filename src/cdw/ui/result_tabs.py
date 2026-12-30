@@ -8,13 +8,14 @@ from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QAbstractItemView, QTabBar
 
 from cdw.domain.sheets import blank
-from cdw.domain.workspace import QuerySnapshot
+from cdw.domain.workspace import EditorSheet, QuerySnapshot
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant
 from cdw.ui.editable import CellEditor, EditableResultModel
 from cdw.ui.result_table import ResultTablePane
-from cdw.ui.widgets import CdwButton, CdwMessageBox, CdwTabWidget, TABLE_MINIMUM_ROWS
+from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.widgets import CdwButton, CdwLineEdit, CdwMessageBox, CdwTabWidget, TABLE_MINIMUM_ROWS
 
 
 class ResultTab(ResultTablePane):
@@ -92,6 +93,7 @@ class QueryResultsTabs(CdwTabWidget):
         super().__init__(*args, theme=theme, **kwargs)
         self._last_data = None
         self.currentChanged.connect(self._remember_data)
+        self.tabBarDoubleClicked.connect(self.rename_sheet)
         self.setMovable(True)
         self.setUsesScrollButtons(True)
 
@@ -115,13 +117,39 @@ class QueryResultsTabs(CdwTabWidget):
             for edge in (active.left(), active.right() - width + 1):
                 painter.fillRect(edge, 0, width, line.bottom() + 1, QColor(style.colors["border"]))
 
+    def rename_sheet(self, index):
+        pane = self.widget(index)
+        if not isinstance(pane, ResultTab):
+            return
+        dialog = ResultActionDialog(tr("sheet.tab_name"), self, theme=self.theme, compact_form=True)
+        edit = CdwLineEdit(self.tabBar().tabData(index), theme=self.theme)
+        edit.selectAll()
+        dialog.form.addRow(tr("sheet.name"), edit)
+
+        def apply():
+            name = edit.text().strip()
+            used = {s.name.casefold() for s in self.editor_sheets() if s.snapshot.id != pane.snapshot.id}
+            if not name or name.casefold() in used or "\0" in name:
+                dialog.feedback.setText(tr("sheet.tab_used"))
+                return
+            self.tabBar().setTabData(index, name)
+            self.setTabText(index, name.replace("&", "&&") + (" *" if pane.dirty else ""))
+            self.pendingChanged.emit()
+            dialog.accept()
+
+        dialog.finish(tr("plan.apply"), apply)
+        edit.setFocus()
+        dialog.exec()
+        dialog.deleteLater()
+
     def _available_label(self, title):
         # Tab data follows a moved tab and excludes its unsaved-edit marker.
         bar = self.tabBar()
         used = {bar.tabData(index) for index in range(bar.count())}
         label = title
         number = 1
-        while label in used:
+        used = {s.casefold() for s in used if s}
+        while label.casefold() in used:
             number += 1
             label = self.DUPLICATE_TITLE.format(title=title, number=number)
         return label
@@ -132,6 +160,10 @@ class QueryResultsTabs(CdwTabWidget):
 
     def data_panes(self):
         return [self.widget(i) for i in range(self.count()) if isinstance(self.widget(i), ResultTab)]
+
+    def editor_sheets(self):
+        return tuple(EditorSheet(self.tabBar().tabData(self.indexOf(p)), p.snapshot, p.source_model.grid)
+                     for p in self.data_panes() if self.tabBar().tabData(self.indexOf(p)))
 
     def properties_tabs(self):
         return [self.widget(i) for i in range(self.count()) if not isinstance(self.widget(i), ResultTab)]
@@ -171,14 +203,14 @@ class QueryResultsTabs(CdwTabWidget):
     def add_snapshot(self, snapshot):
         label = self._available_label(snapshot.title or self.UNTITLED_RESULT)
         pane = ResultTab(snapshot, theme=self.theme)
-        index = self.addTab(pane, self._tab_icon(pane, self.theme.current), label)
+        index = self.addTab(pane, self._tab_icon(pane, self.theme.current), label.replace("&", "&&"))
         self.tabBar().setTabData(index, label)
 
         def modified():
             indicator = " *" if pane.dirty else ""
             index = self.indexOf(pane)
             if index >= 0:
-                self.setTabText(index, self.tabBar().tabData(index) + indicator)
+                self.setTabText(index, self.tabBar().tabData(index).replace("&", "&&") + indicator)
             self.pendingChanged.emit()
         pane.source_model.pendingChanged.connect(modified)
         self._add_close(index, pane)
@@ -192,6 +224,7 @@ class QueryResultsTabs(CdwTabWidget):
                 if self._last_data is pane:
                     self._last_data = None
                 self.removeTab(index)
+                self.pendingChanged.emit()
                 if hasattr(pane, "sheet_actions"):
                     pane.sheet_actions.handle.actions = None
                     pane.sheet_actions = None
@@ -207,9 +240,13 @@ class QueryResultsTabs(CdwTabWidget):
                 continue
             pane.snapshot = pane.snapshot.renamed(name)
             index = self.indexOf(pane)
+            if self.tabBar().tabData(index) != previous:
+                continue
             label = self._available_label(name)
             self.tabBar().setTabData(index, label)
             self.setTabText(index, label + (" *" if pane.dirty else ""))
+
+        self.pendingChanged.emit()
 
     def detach_database(self, path):
         for pane in self.file_panes(path):

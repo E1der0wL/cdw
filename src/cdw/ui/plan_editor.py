@@ -51,8 +51,10 @@ class SourcePicker(TaskSourceDialog):
     def selected(self):
         alias = self.alias_edit.text().strip()
         if "preset_id" in self.source:
-            return PlanSource(alias or self.preset_combo.currentText(), preset_id=self.source["preset_id"],
-                              parameters=tuple(self.source["parameters"].items()), extra_arguments=self.source["extra_arguments"])
+            return PlanSource(alias or self.preset_combo.currentText().removesuffix(" · SQL"),
+                              preset_id=self.source["preset_id"],
+                              parameters=tuple(self.source.get("parameters", {}).items()),
+                              extra_arguments=self.source.get("extra_arguments", ()))
         schema, table = self.source["table"]
         return PlanSource(alias or table, path=self.source["path"], schema=schema, table=table)
 
@@ -397,7 +399,7 @@ class PlanEditor(CdwWidget):
             dialog = SourcePicker(self.service, self.sources[index] if edit else None, self)
             if dialog.exec():
                 sources, steps = self.sources.copy(), self.steps
-                item = dialog.selected()
+                item = self.service.bind_source(dialog.selected())
                 if not edit and not dialog.alias_edit.text().strip():
                     item = replace(item, alias=self._new_name(item.alias, steps))
                 if edit:
@@ -636,7 +638,8 @@ class PlanEditor(CdwWidget):
             return
         self.run_preview(steps=steps, label=label)
 
-    def run_preview(self, *, refresh=False, steps=None, source=0, then=None, schema_only=False, label=None):
+    def run_preview(self, *, refresh=False, steps=None, source=0, then=None, schema_only=False, label=None,
+                    final_only=False):
         self.inspect_timer.stop()
         if self.worker or not self.sources:
             return
@@ -667,7 +670,8 @@ class PlanEditor(CdwWidget):
         cancel = self.cancel
 
         def preview_work():
-            value = service.preview_plan(plan, refresh, cancel=cancel, source_index=source, schema_only=schema_only)
+            value = service.preview_plan(plan, refresh, cancel=cancel, source_index=source,
+                                         schema_only=schema_only, final_only=final_only)
             unused = service.unused_sources(plan) if validating and not cancel.is_set() else ()
             return value, unused
 

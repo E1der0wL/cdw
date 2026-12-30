@@ -63,6 +63,7 @@ class SqlCatalog:
         self.tables = tables
         self._paths = [(tuple(p.casefold() for p in parts), parts, fields)
                        for parts, fields in tables.items()]
+        self._short = {path for path, _, _ in self._paths if len(path) == 1}
         self.table_labels = frozenset(display_qualified(*parts) if len(parts) == 3 else _identifier(parts[0])
                                       for parts in tables)
         # Many files expose the same schema. Deduplicate once per catalog update.
@@ -114,7 +115,7 @@ class SqlCatalog:
             if table_only:
                 continue
             refs = (target,) if target else aliases.values()
-            if any(path[-len(ref):] == ref for ref in refs):
+            if any(path == ref or (ref not in self._short and path[-len(ref):] == ref) for ref in refs):
                 scoped.update(dict.fromkeys(fields))
         if table_only:
             return fragment, list(dict.fromkeys(tables))

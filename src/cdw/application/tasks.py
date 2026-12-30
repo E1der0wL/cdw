@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import threading
 import time
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.task_runner import TableTaskRunner
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.infrastructure.plan_engine import PlanEngine, private_files
-from cdw.infrastructure.plan_references import rename_relation, unused_sources
+from cdw.infrastructure.plan_references import rename_relation, required_relations, unused_sources
 from cdw.infrastructure.plan_sql import plan_sql, standalone_step_sql
 from cdw.i18n import tr
 
@@ -56,7 +57,7 @@ class TaskService:
         self.metadata = metadata if metadata is not None else MetadataRepository(database)
         self._runner = runner if runner is not None else TableTaskRunner()
         self._file_store = file_store
-        self._plans = PlanEngine(self.metadata.get_preset, config, file_store)
+        self._plans = PlanEngine(self.metadata.get_preset, config, file_store, self.metadata.sql_presets)
         self._previews = {}
         self._active = set()
         self._lock = threading.Lock()
@@ -66,6 +67,9 @@ class TaskService:
 
     def preset_choices(self):
         return self.metadata.preset_choices()
+
+    def sql_choices(self):
+        return [(p.id, p.name) for p in self.metadata.sql_presets()]
 
     def database_tables(self, path):
         if self._file_store is not None:
@@ -85,8 +89,10 @@ class TaskService:
         with private_files() as files:
             return files.table_schema(path, name)
 
-    def preview_plan(self, plan, refresh=False, source_index=0, schema_only=False, *, cancel=None, session=None):
+    def preview_plan(self, plan, refresh=False, source_index=0, schema_only=False, *, cancel=None, session=None, final_only=False):
         cancel = cancel or threading.Event()
+        required = required_relations(plan) if final_only else None
+        sources = tuple(s for s in plan.sources if required is None or s.alias.casefold() in required)
         keys = {source.key for source in plan.sources}
         with self._lock:
             if cancel.is_set():
@@ -99,14 +105,14 @@ class TaskService:
         # must not force a second run of successful preset commands.
         frames = retained.copy()
         try:
-            inputs = self._plans.capture(plan.sources, cancel, frames=frames)
+            inputs = self._plans.capture(sources, cancel, frames=frames)
         finally:
             with self._lock:
                 # A closed editor or a newer request invalidates this capture.
                 if self._previews.get(session) is retained:
                     self._previews[session] = frames
         return self._plans.evaluate(plan, inputs, cancel, preview=True, source_index=source_index,
-                                    schema_only=schema_only)
+                                    schema_only=schema_only, required=required)
 
     def clear_preview(self, session=None):
         with self._lock:
@@ -125,7 +131,27 @@ class TaskService:
         return self._repository.get_task(task_id)
 
     def save_task(self, task: TaskDefinition) -> TaskDefinition:
+        if task.plan:
+            plan = task.plan
+            target = plan.destination
+            if target:
+                schema = self.table_schema(target.path, target.table)
+                if target.table_id and schema.table_id != target.table_id:
+                    raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=target.table))
+                target = replace(target, table_id=schema.table_id)
+            sources = tuple(self.bind_source(s) for s in plan.sources)
+            task = replace(task, plan=replace(plan, sources=sources, destination=target))
         return self._repository.save_task(task)
+
+    def bind_source(self, source):
+        if not source.path or source.schema != "main" or source.table_id:
+            return source
+        if self._file_store is not None:
+            token = self._file_store.table_identity(source.path, source.table)
+        else:
+            with private_files() as files:
+                token = files.table_identity(source.path, source.table)
+        return replace(source, table_id=token)
 
     def delete_task(self, task_id: str):
         self._repository.delete_task(task_id)
@@ -153,7 +179,12 @@ class TaskService:
             self._active.add(task.id)
         try:
             clock = datetime.now()
-            inputs = self._plans.capture(task.plan.sources, cancel, run_id=run_id, started=clock.isoformat())
+            target = task.plan.destination
+            if target and (not target.table_id or self.table_schema(target.path, target.table).table_id != target.table_id):
+                raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=target.table))
+            required = required_relations(task.plan)
+            sources = tuple(s for s in task.plan.sources if required is None or s.alias.casefold() in required)
+            inputs = self._plans.capture(sources, cancel, run_id=run_id, started=clock.isoformat())
 
             def saving(rows):
                 run.rows = rows
@@ -161,12 +192,14 @@ class TaskService:
                     progress(Progress(run_id, RunState.SAVING, task.name))
 
             def write_database(path):
-                run.rows = self._plans.evaluate(task.plan, inputs, cancel, database=path, run_id=run_id, clock=clock)
+                run.rows = self._plans.evaluate(task.plan, inputs, cancel, database=path, run_id=run_id,
+                                               clock=clock, required=required)
 
             context = TaskInputContext(run_id, task.name, datetime.now(timezone.utc).isoformat())
             if task.input_format is TaskInputFormat.DUCKDB:
                 return self.run_database(task, write_database, cancel, context=context)
-            data = self._plans.evaluate(task.plan, inputs, cancel, saving=saving, run_id=run_id, clock=clock)
+            data = self._plans.evaluate(task.plan, inputs, cancel, saving=saving, run_id=run_id,
+                                        clock=clock, required=required)
             if task.plan.destination:
                 return TaskRunResult(task.id, task.name, data, "", time.monotonic() - started, 0)
             run.rows = len(data.rows)

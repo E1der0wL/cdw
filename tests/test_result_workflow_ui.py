@@ -478,7 +478,7 @@ def test_stage_sql_and_drop_table(application, window, monkeypatch):
         return CdwMessageBox.Yes
 
     monkeypatch.setattr(CdwMessageBox, "question", approve)
-    page.sql_editor.setPlainText("UPDATE source.host_inventory SET status='new'")
+    page.sql_editor.setPlainText("UPDATE host_inventory SET status='new'")
     page.run_query()
     idle(application, window)
     pane = page.result_tabs.current_pane()

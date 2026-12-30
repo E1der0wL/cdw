@@ -167,13 +167,13 @@ class Controller(QObject):
     def query(self, preset_id, sql):
         return self.submit(Operation.QUERY, lambda: self.service.query_workspace(preset_id, sql, self._cancel))
 
-    def run_editor_sql(self, preset_id, sql, active):
+    def run_editor_sql(self, preset_id, sql, sheets):
         return self.submit(Operation.QUERY, lambda: self.service.run_editor_sql(
-            preset_id, sql, self._cancel, active=active))
+            preset_id, sql, self._cancel, sheets=sheets))
 
-    def query_columns(self, preset_id, sql, kind):
+    def query_columns(self, preset_id, sql, kind, sheets=()):
         return self.submit(Operation.QUERY_COLUMNS, lambda: (
-            kind, sql, self.service.workspace_columns(preset_id, sql, self._cancel)))
+            kind, sql, self.service.workspace_columns(preset_id, sql, self._cancel, sheets=sheets)))
 
     def pivot(self, snapshot_id, indices, step):
         return self.submit(Operation.QUERY, lambda: self.service.pivot_result(snapshot_id, indices, step, self._cancel))

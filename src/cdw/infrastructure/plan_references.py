@@ -34,13 +34,13 @@ def query_sources(db, sql):
     return None if tree["error"] else _source_names(tree)
 
 
-def unused_sources(plan):
+def required_relations(plan):
     """Trace only the reachable checked output, including SQL aliases and bypassed steps."""
     from cdw.infrastructure.plan_sql import execution_steps
     steps = tuple(execution_steps(plan.steps))
     required = {(steps[-1]["name"] if steps else plan.sources[0].alias).casefold()}
-    if len(plan.sources) == 1 and not steps:
-        return ()
+    if not steps:
+        return required
     try:
         with duckdb.connect(config={"threads": 1, "enable_external_access": False}) as db:
             for step in reversed(steps):
@@ -54,9 +54,16 @@ def unused_sources(plan):
                 # Parse only. Never evaluate an expression or read a file to identify dependencies.
                 names = query_sources(db, step["sql"])
                 if names is None:
-                    return ()
+                    return None
                 required.update(names)
     except (duckdb.Error, ValueError, KeyError, RecursionError):
+        return None
+    return required
+
+
+def unused_sources(plan):
+    required = required_relations(plan)
+    if required is None:
         return ()
     return tuple(s.alias for s in plan.sources if s.alias.casefold() not in required)
 

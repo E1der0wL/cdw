@@ -206,6 +206,7 @@ class MainWindow(CdwMainWindow):
         if any(page.editor for page in pages):
             event.ignore()
             return
+        self.page(PageId.SQL).drafts.flush()
         self._save_window_size()
         self._closing = True
         self.busy_overlay.finish()

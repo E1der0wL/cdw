@@ -15,7 +15,7 @@ from cdw.infrastructure.duckdb_session import (
     INTERNAL_SCHEMA, MAIN_SCHEMA, MEMORY_TARGET, RESULT_SCHEMA, qualified, quote_identifier, quote_literal, transaction,
 )
 from cdw.infrastructure.unique_keys import write_archive_rows
-from cdw.infrastructure.table_schema import collect_rows, define_table, read_schema, registered_tables, row_count
+from cdw.infrastructure.table_schema import collect_rows, define_table, managed_id, read_schema, registered_tables, row_count
 
 
 class DatabaseFiles:
@@ -124,10 +124,16 @@ class DatabaseFiles:
             cursor = db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}")
             return fetch_result(cursor, started, cancel)
 
-    def read_arrow(self, path, schema, name):
+    def table_identity(self, path, name):
+        with self._open(path) as (db, catalog, _):
+            return managed_id(db, catalog, name)
+
+    def read_arrow(self, path, schema, name, table_id=""):
         with self._open(path) as (db, catalog, _):
             if (schema, name) not in self._tables(db, catalog):
                 raise CdwError(ErrorCode.NOT_FOUND, str(name))
+            if table_id and table_id != managed_id(db, catalog, name):
+                raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=name))
             return db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}").fetch_arrow_table()
 
     def write(self, path, name, mode, sql, parameters, protected, keys=None):

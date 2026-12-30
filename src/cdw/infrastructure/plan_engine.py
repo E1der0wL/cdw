@@ -16,6 +16,7 @@ from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quot
 from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.plan_references import query_sources
+from cdw.infrastructure.sql_presets import task_query
 from cdw.infrastructure.plan_sql import execution_steps, repeated_join_keys, requires_materialization, step_sql
 from cdw.infrastructure.runner import SubprocessRunner
 from cdw.infrastructure.unique_keys import write_archive_rows
@@ -104,7 +105,8 @@ def validate_query(db, sql):
 
 
 class PlanEngine:
-    def __init__(self, get_preset, config, file_store=None):
+    def __init__(self, get_preset, config, file_store=None, sql_presets=None):
+        self.sql_presets = sql_presets
         self.get_preset = get_preset
         self.config = config
         self.file_store = file_store
@@ -112,6 +114,12 @@ class PlanEngine:
         self.parser = OutputParser()
 
     def capture(self, sources, cancel, *, frames=None, run_id=None, started=None):
+        queries = {}
+        if self.sql_presets and any(s.preset_id for s in sources):
+            queries = {q.id: q for q in self.sql_presets()}
+        return self._capture(sources, cancel, frames, run_id, started, queries, set())
+
+    def _capture(self, sources, cancel, frames, run_id, started, queries, active):
         if frames is None:
             frames = {}
         for source in sources:
@@ -119,7 +127,20 @@ class PlanEngine:
             key = source.key
             if key in frames:
                 continue
-            if source.preset_id:
+            if source.preset_id in queries:
+                query = queries[source.preset_id]
+                if query.id in active:
+                    raise CdwError(ErrorCode.INVALID_PRESET, tr("sqlpreset.cycle").format(name=query.name))
+                if source.parameters or source.extra_arguments:
+                    raise CdwError(ErrorCode.INVALID_PRESET, tr("args.invalid"))
+                children, sql = task_query(query.sql, query.sources)
+                inputs = self._capture(children, cancel, frames, run_id, started, queries, active | {query.id})
+                with computing(cancel) as db:
+                    for alias, data in inputs.items():
+                        db.register(alias, data)
+                    validate_query(db, sql)
+                    frames[key] = db.execute(sql).fetch_arrow_table()
+            elif source.preset_id:
                 preset = self.get_preset(source.preset_id).bind(source.parameters, extra_arguments=source.extra_arguments)
                 rules = self.parser.load_rules(preset)
                 output = self.runner.run(preset.command, cancel)
@@ -127,19 +148,21 @@ class PlanEngine:
                 frame, _ = self.parser.parse_with_units(output.stdout, preset, rules, run_id=run_id, started=started)
                 frames[key] = input_table(frame)
             elif self.file_store is not None:
-                frames[key] = self.file_store.read_arrow(source.path, source.schema, source.table)
+                frames[key] = self.file_store.read_arrow(source.path, source.schema, source.table, source.table_id)
             else:
                 with private_files() as files:
-                    frames[key] = files.read_arrow(source.path, source.schema, source.table)
+                    frames[key] = files.read_arrow(source.path, source.schema, source.table, source.table_id)
         return {s.alias: frames[s.key] for s in sources}
 
     @staticmethod
-    def _steps(db, plan, schemas, cancel, source_index, warnings, context):
+    def _steps(db, plan, schemas, cancel, source_index, warnings, context, required):
         statements = []
         generated = True
         helpers = {}
         last = plan.sources[source_index].alias
         for step in execution_steps(plan.steps):
+            if required is not None and step["name"].casefold() not in required:
+                continue
             check(cancel)
             last = step["name"]
             name = col(last)
@@ -195,7 +218,7 @@ class PlanEngine:
         return query, prefix + query if generated else ""
 
     def evaluate(self, plan, inputs, cancel, *, preview=False, saving=None, source_index=0, database=None,
-                 schema_only=False, run_id=None, clock=None):
+                 schema_only=False, run_id=None, clock=None, required=None):
         started = time.monotonic()
         with computing(cancel, database) as db:
             schemas = {} if preview else None
@@ -210,7 +233,7 @@ class PlanEngine:
             if clock:
                 context.clock = clock
             query, generated = self._steps(db, plan, schemas, cancel, source_index,
-                                           warnings if preview and not schema_only else None, context)
+                                           warnings if preview and not schema_only else None, context, required)
             check(cancel)
             if preview:
                 if schema_only:

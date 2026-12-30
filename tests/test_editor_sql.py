@@ -9,6 +9,7 @@ from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.schema import Column, TableSchema
 from cdw.domain.sheets import Grid
+from cdw.domain.workspace import EditorSheet
 from cdw.infrastructure.editor_sql import parse_editor_sql
 from cdw.ui.database_dialogs import SaveDatabaseDialog
 from cdw.ui.pages.base import PageId
@@ -42,19 +43,29 @@ def db(tmp_path):
         service.close()
 
 
-def test_editor_uses_whole_snapshot_not_partial_and_preserves_original(db):
+def opened(service, name):
+    snapshot = service.run_editor_sql(None, 'SELECT * FROM "' + name.replace('"', '""') + '"')
+    return (EditorSheet(name, snapshot, Grid.start(snapshot.result)),)
+
+
+def test_editor_only_changes_named_open_grid_and_preserves_original(db):
     service, conn = db
     part = service.run_editor_sql(None, "SELECT * FROM jobs WHERE id=0")
+    partial = (EditorSheet("filtered", part, Grid.start(part.result)),)
+    with pytest.raises(CdwError):
+        service.run_editor_sql(None, "DELETE FROM jobs", sheets=partial)
+    taken = service.run_editor_sql(None, "DELETE FROM filtered", sheets=partial)
+    assert taken.count == 1 and not len(taken.grid)
     first = service.run_editor_sql(None, "/* sql */ UPDATE jobs SET id=jobs.id+10 WHERE id>1;",
-                                   active=(part.id, Grid.start(part.result)))
+                                   sheets=opened(service, "jobs"))
     assert first.snapshot.id != part.id and first.count == 2
     assert first.grid[2:] == ((12, "hello"), (13, "hello"))
-    active = first.snapshot.id, first.grid
+    active = (EditorSheet("jobs", first.snapshot, first.grid),)
     with pytest.raises(CdwError):
-        service.run_editor_sql(None, "INSERT INTO jobs VALUES ('non number', 'a')", active=active)
+        service.run_editor_sql(None, "INSERT INTO jobs VALUES ('non number', 'a')", sheets=active)
     with pytest.raises(CdwError):
-        service.run_editor_sql(None, "DELETE FROM jobs WHERE absent", active=active)
-    result = service.run_editor_sql(None, "DELETE FROM jobs WHERE id>=10", active=active)
+        service.run_editor_sql(None, "DELETE FROM jobs WHERE absent", sheets=active)
+    result = service.run_editor_sql(None, "DELETE FROM jobs WHERE id>=10", sheets=active)
     assert result.count == 2 and len(result.grid) == 2
     assert conn.execute("SELECT id FROM jobs ORDER BY id").fetchall() == [(0,), (1,), (2,), (3,)]
     assert len(service.result_snapshot(first.snapshot.id).rows) == 4
@@ -66,9 +77,9 @@ def test_quoted_table_and_cte_with_comments(db):
     conn.execute('CREATE TABLE "작업 ""내역" AS FROM jobs')
     sql = """-- 설명
         WITH vals AS (SELECT '등록; 완료' AS note)
-        UPDATE main /* catalog */ . "작업 ""내역" AS j SET status=v.note FROM vals v
+        UPDATE /* sheet */ "작업 ""내역" AS j SET status=v.note FROM vals v
         WHERE j.id=0; -- no second statement"""
-    result = service.run_editor_sql(None, sql)
+    result = service.run_editor_sql(None, sql, sheets=opened(service, '작업 "내역'))
     assert result.grid[0] == (0, "등록; 완료")
     assert result.snapshot.result.rows[0] == (0, "hello")
     assert service.run_editor_sql(None, "WITH t AS (SELECT ';DELETE' x) SELECT x FROM t").result.rows[0] == (";DELETE",)
@@ -77,9 +88,10 @@ def test_quoted_table_and_cte_with_comments(db):
 def test_failed_edit_disposes_new_snapshot_and_cancel_preserves_grid(db):
     service, conn = db
     snapshots = service._store._snapshots._snapshots
+    sheets = opened(service, "jobs")
     before = set(snapshots)
     with pytest.raises(CdwError):
-        service.run_editor_sql(None, "UPDATE jobs SET id='bad'")
+        service.run_editor_sql(None, "UPDATE jobs SET id='bad'", sheets=sheets)
     assert set(snapshots) == before
     stop = Event()
     stop.set()
@@ -111,10 +123,10 @@ def test_editor_combines_sheet_edits_and_dml_then_uploads_once(application, wind
         assert page.result_tabs.current_pane() is pane
         assert page.result_tabs.count() == 1
 
-    execute(f"UPDATE {table} SET label=label || '!' WHERE id=1")
+    execute("UPDATE items SET label=label || '!' WHERE id=1")
     assert model.grid[0] == (1, "manual!")
-    execute(f"DELETE FROM {table} WHERE id=2")
-    execute(f"INSERT INTO {table} VALUES (3, 'added')")
+    execute("DELETE FROM items WHERE id=2")
+    execute("INSERT INTO items VALUES (3, 'added')")
     assert model.grid[:] == ((1, "manual!"), (3, "added"))
     page.undo_button.click()
     assert model.grid[:] == ((1, "manual!"),)
@@ -137,16 +149,16 @@ def test_editor_combines_sheet_edits_and_dml_then_uploads_once(application, wind
 def test_cast_and_operators_are_not_mistaken_for_statements(db):
     service, conn = db
     assert service.run_editor_sql(None, "SELECT NULL::VARCHAR, 7 // 2, 2 ** 3").result.rows[0] == (None, 3, 8)
-    changed = service.run_editor_sql(None, "UPDATE jobs SET status=id::VARCHAR WHERE id=1")
+    changed = service.run_editor_sql(None, "UPDATE jobs SET status=id::VARCHAR WHERE id=1", sheets=opened(service, "jobs"))
     assert changed.grid[1] == (1, "1")
 
 
 def test_large_edits_and_full_delete_stay_local(db):
     service, conn = db
     conn.execute("CREATE TABLE big AS SELECT i, i AS v FROM range(70000) t(i)")
-    first = service.run_editor_sql(None, "UPDATE big SET v=i+1")
+    first = service.run_editor_sql(None, "UPDATE big SET v=i+1", sheets=opened(service, "big"))
     assert first.count == 70000 and first.grid[-1] == (69999, 70000)
-    second = service.run_editor_sql(None, "DELETE FROM big", active=(first.snapshot.id, first.grid))
+    second = service.run_editor_sql(None, "DELETE FROM big", sheets=(EditorSheet("big", first.snapshot, first.grid),))
     assert second.count == 70000 and not len(second.grid)
     assert conn.execute("SELECT max(v) FROM big").fetchone() == (69999,)
 
@@ -154,8 +166,8 @@ def test_large_edits_and_full_delete_stay_local(db):
 def test_staged_list_values_survive_the_next_edit(db):
     service, conn = db
     conn.execute("CREATE TABLE nodes AS SELECT 1 AS id, ['old'] AS hosts")
-    first = service.run_editor_sql(None, "UPDATE nodes SET hosts=['a', NULL, 'b']")
+    first = service.run_editor_sql(None, "UPDATE nodes SET hosts=['a', NULL, 'b']", sheets=opened(service, "nodes"))
     second = service.run_editor_sql(None, "UPDATE nodes SET id=2 WHERE len(hosts)=3",
-                                    active=(first.snapshot.id, first.grid))
+                                    sheets=(EditorSheet("nodes", first.snapshot, first.grid),))
     assert second.grid[0] == (2, ["a", None, "b"])
     assert conn.execute("SELECT * FROM nodes").fetchone() == (1, ["old"])

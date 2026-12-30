@@ -32,14 +32,14 @@ class TaskEditor(WorkspaceEditor):
         "error": tr("ui.task_dialog.text.error"),
     }
 
-    def __init__(self, service: TaskService, task: TaskDefinition | None = None, *, theme=None, create_schema=None):
+    def __init__(self, service: TaskService, task: TaskDefinition | None = None, *, theme=None, create_schema=None, initial_plan=None):
         super().__init__(theme=theme, back=tr("editor.tasks"), name=self.TEXT["name"], editing=task is not None)
         self.service = service
         self.original = task
         self.saved_task: TaskDefinition | None = None
         self.setWindowTitle(self.TEXT["edit_title"] if task else self.TEXT["title"])
         self.name_edit.setObjectName("task_name")
-        plan = task.plan if task else None
+        plan = task.plan if task else initial_plan
         self._preview_on_open = plan is not None
         self.data_editor = PlanEditor(service, plan, self.theme)
         self._add_tab(self.data_editor, tr("plan.data"))
@@ -54,7 +54,7 @@ class TaskEditor(WorkspaceEditor):
         file_form = CdwFormLayout(self.file_page, theme=self.theme)
         target = plan.destination if plan else None
         self.destination = CollectionDestination(file_form, self, service, target, create_schema=create_schema)
-        if target:
+        if target or initial_plan:
             self.action_combo.setCurrentIndex(1)
         action_layout.addWidget(self.file_page)
         self.program_page = CdwWidget(theme=self.theme)
@@ -103,7 +103,7 @@ class TaskEditor(WorkspaceEditor):
         super().showEvent(event)
         if self._preview_on_open:
             self._preview_on_open = False
-            self.data_editor.run_preview(refresh=True)
+            self.data_editor.run_preview(refresh=True, final_only=True)
 
     def _preview_busy_changed(self, running):
         self.save_button.setDisabled(running)

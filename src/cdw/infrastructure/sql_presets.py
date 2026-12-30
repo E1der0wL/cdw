@@ -29,7 +29,35 @@ def _tables(value, visible=frozenset()):
                 yield from _tables(child, visible)
 
 
-def resolve_query(sql, available):
+def _shorten_qualifiers(value, aliases):
+    """Keep fully qualified column references bound to the remapped input."""
+    if isinstance(value, list):
+        for child in value:
+            _shorten_qualifiers(child, aliases)
+    elif isinstance(value, dict):
+        names = value.get("column_names", ())
+        if value.get("class") == "COLUMN_REF" and len(names) >= 3:
+            prefix = tuple(n.casefold() for n in names[:-1])
+            for parts, alias in aliases.items():
+                if prefix == tuple(n.casefold() for n in parts[-len(prefix):]):
+                    value["column_names"] = [alias, names[-1]]
+                    break
+        for child in value.values():
+            _shorten_qualifiers(child, aliases)
+
+
+def _cte_names(node):
+    if isinstance(node, list):
+        for child in node:
+            yield from _cte_names(child)
+    elif isinstance(node, dict):
+        for entry in node.get("cte_map", {}).get("map", ()):
+            yield entry["key"].casefold()
+        for child in node.values():
+            yield from _cte_names(child)
+
+
+def resolve_query(sql, available, *, remap=None, reserved=None):
     """Return unique physical inputs in SQL order and a catalog-bound SELECT."""
     try:
         with duckdb.connect(config=DuckDBSession.CONNECTION_OPTIONS) as db:
@@ -39,8 +67,11 @@ def resolve_query(sql, available):
             parsed = json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
             if parsed.get("error"):
                 raise CdwError(ErrorCode.INVALID_QUERY, parsed.get("error_message", ""))
+            if reserved is not None:
+                reserved.update(_cte_names(parsed))
             used = {}
             rewrite = False
+            qualifiers = {}
             for node in sorted(_tables(parsed), key=lambda n: n["query_location"]):
                 catalog, schema, table = (node[k].casefold() for k in ("catalog_name", "schema_name", "table_name"))
                 name = ".".join(filter(None, (catalog, schema, table)))
@@ -56,13 +87,54 @@ def resolve_query(sql, available):
                     raise CdwError(ErrorCode.INVALID_QUERY, error.format(name=name))
                 source = candidates[0]
                 used[source.parts] = source
-                if not catalog:
+                if remap and source.parts in remap:
+                    dest = remap[source.parts]
+                    if not node.get("alias") and (dest[-1] != node["table_name"] or schema or catalog):
+                        node["alias"] = node["table_name"]
+                        qualifiers[source.parts] = node["alias"]
+                    if (catalog, schema, table) != dest:
+                        node["catalog_name"], node["schema_name"], node["table_name"] = dest
+                        rewrite = True
+                elif not catalog:
                     node["catalog_name"], node["schema_name"], node["table_name"] = source.parts
                     rewrite = True
+            if qualifiers:
+                _shorten_qualifiers(parsed, qualifiers)
             bound = db.execute("SELECT json_deserialize_sql(?)", [json.dumps(parsed)]).fetchone()[0] if rewrite else sql
             return tuple(used.values()), query_body(bound)
     except duckdb.Error as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
+
+
+def short_names(sql):
+    with duckdb.connect(config=DuckDBSession.CONNECTION_OPTIONS) as db:
+        parsed = json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+    return {n["table_name"].casefold() for n in _tables(parsed)
+            if not n["catalog_name"] and not n["schema_name"]}
+
+
+def task_query(sql, available):
+    """Rebind saved SQL to private task relations. Never attach the desktop session."""
+    from cdw.domain.plans import PlanSource
+
+    names, remap, sources = set(), {}, []
+    used, _ = resolve_query(sql, available, reserved=names)
+    for item in used:
+        alias = item.table
+        suffix = 1
+        while alias.casefold() in names:
+            suffix += 1
+            alias = f"{item.table}_{suffix}"
+        names.add(alias.casefold())
+        if item.path:
+            source = PlanSource(alias, path=item.path, schema=item.schema, table=item.table, table_id=item.table_id)
+        else:
+            source = PlanSource(alias, preset_id=item.preset_id, parameters=item.parameters,
+                                extra_arguments=item.extra_arguments)
+        sources.append(source)
+        remap[item.parts] = ("", "", alias)
+    _, query = resolve_query(sql, used, remap=remap)
+    return tuple(sources), query
 
 
 def materialize(session, name, sql, cancel):

@@ -958,8 +958,7 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     assert pane.dirty and page.database_button.isEnabled()
     original = pane.snapshot.result.rows[0][1]
     assert service.query_workspace(None, sql).result.rows[0][1] == original
-    table = service.workspace_tables()[0].name
-    page.sql_editor.setPlainText(f"INSERT INTO {table} VALUES (3,'new')")
+    page.sql_editor.setPlainText("INSERT INTO people VALUES (3,'new')")
     page.query_button.click()
     idle(application, window)
     page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
@@ -1117,7 +1116,8 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     key = sched.saved_schedule.definition.workflow_id
     assert service.schedules.get_workflow(key).task_id == task.id
     assert task.plan.to_dict()["destination"] == {"path": str(target), "table": "summary",
-                                                  "duplicate_policy": "error", "mode": "append"}
+                                                  "duplicate_policy": "error", "mode": "append",
+                                                  "table_id": service.table_schema(str(target), "summary").table_id}
     assert not service.schedules.server_status()["running"]
     service.schedules.start_server()
     run = service.schedules.run_workflow(key)

@@ -5,9 +5,11 @@ from dataclasses import dataclass, replace
 from threading import Event
 
 from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, Progress, RunState
+from cdw.domain.plans import TaskPlan
+from cdw.domain.sql_names import catalog_name, quote_identifier
 from cdw.domain.sql_presets import SqlPreset, SqlSource
 from cdw.i18n import tr
-from cdw.infrastructure.sql_presets import resolve_query
+from cdw.infrastructure.sql_presets import resolve_query, task_query, short_names
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,34 @@ class SqlPresets:
                 available[item.parts] = item
         return resolve_query(sql, available.values())[0]
 
+    def persistent_inputs(self, sql, tables, sheets, previous=()):
+        short = short_names(sql)
+        originals = {".".join(map(quote_identifier, (catalog_name(t.storage_key), t.schema_name, t.display_name)))
+                     for t in tables}
+        for sheet in sheets:
+            if sheet.name.casefold() in short:
+                snap = sheet.snapshot
+                if (sheet.grid.dirty or not snap.whole_table or sheet.name != snap.title
+                        or snap.editable_table not in originals):
+                    raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.transient").format(name=sheet.name))
+        return self.discover(sql, tables, previous)
+
+    def task_plan(self, sql, tables, sheets=(), previous=()):
+        inputs = self.persistent_inputs(sql, tables, sheets, previous)
+        sources, query = task_query(sql, inputs)
+        if not sources:
+            raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.needs_source"))
+        name = "SQL"
+        taken = {s.alias.casefold() for s in sources}
+        while name.casefold() in taken:
+            name += "_"
+        step = dict(kind="sql", input=sources[0].alias, name=name, sql=query)
+        return TaskPlan(sources, (step,))
+
     def save(self, preset):
+        sources = tuple(replace(s, table_id=self.service._store.table_identity(s.path, s.table))
+                        if s.path and s.schema == "main" and not s.table_id else s for s in preset.sources)
+        preset = replace(preset, sources=sources)
         self.service._check_owner(preset)
         definitions = self.definitions()
         definitions[preset.id] = preset
@@ -155,6 +184,8 @@ class SqlPresets:
                         cleanup.callback(self.service.detach_database, path)
                     files[path] = readonly
                     attached.update(t.name for t in self.service.linked_tables(path))
+                if item.table_id and self.service._store.table_identity(item.path, item.table) != item.table_id:
+                    raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=item.table))
                 if item.qualified not in attached:
                     raise CdwError(ErrorCode.NOT_FOUND, item.qualified)
         if commands:

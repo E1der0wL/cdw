@@ -212,10 +212,18 @@ class TasksPage(EditablePage):
         if self.selected_task is not None:
             self._open_task(self.selected_task)
 
-    def _open_task(self, task=None):
+    def create_from_sql(self, plan):
+        if self.editor is not None or self._busy:
+            CdwMessageBox.warning(self, tr("plan.from_sql"), tr("plan.from_busy"))
+            return
+        self.navigate_requested.emit(PageId.TASKS)
+        self._open_task(initial_plan=plan)
+
+    def _open_task(self, task=None, *, initial_plan=None):
         if not self._busy and self.editor is None:
             create = self._create_schema if self.open_schema else None
-            self.open_editor(TaskEditor(self.service, task, theme=self.theme, create_schema=create))
+            self.open_editor(TaskEditor(self.service, task, theme=self.theme, create_schema=create,
+                                        initial_plan=initial_plan))
 
     def _create_schema(self):
         task = self.editor

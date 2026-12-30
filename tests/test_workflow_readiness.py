@@ -27,7 +27,7 @@ def linked(application, window, tmp_path):
     schema = app.save_schema(path, TableSchema("items", (
         Column("id", "BIGINT", primary_key=True, default_kind=DefaultKind.AUTO, start=10, increment=5),
         Column("tag", "VARCHAR", required=True))))
-    target = Destination(path, "items")
+    target = Destination(path, "items", table_id=schema.table_id)
     upload(app, target, "SELECT * FROM (VALUES ('a'), ('b'), ('c')) t(tag)")
     app.attach_database(path)
     table = next(t for t in app.workspace_tables() if t.display_name == "items")

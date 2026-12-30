@@ -23,6 +23,7 @@ def build_pages(service, task_service, controller, theme):
     sql = SqlPage(service, task_service, controller, theme=theme)
     tasks = TasksPage(task_service, controller=controller, open_schema=sql.open_schema, theme=theme)
     sql.presets_changed.connect(home.refresh)
+    sql.task_requested.connect(tasks.create_from_sql)
     controller.state_changed.connect(lambda state: tasks.set_busy(state.busy))
     return (
         PageRegistration(home),

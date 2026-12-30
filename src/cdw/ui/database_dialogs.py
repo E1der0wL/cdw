@@ -59,6 +59,9 @@ class CollectionDestination:
         if target:
             self.path_edit.setText(target.path)
             self.load(target.table)
+            if self.schema and target.table_id and target.table_id != self.schema.table_id:
+                self.table_combo.setCurrentIndex(-1)
+                parent.feedback.setText(tr("schema.replaced").format(name=target.table))
             if self.schema:
                 self.mode_combo.setCurrentIndex(self.mode_combo.findData(target.mode))
             if self.schema and self.schema.keys.unique_columns:
@@ -139,7 +142,7 @@ class CollectionDestination:
                   else DuplicatePolicy.ERROR)
         mode = self.mode_combo.currentData()
         target = Destination(str(Path(self.loaded).expanduser().resolve()), name, policy,
-                             WriteMode.APPEND if mode == CHANGES_ONLY else WriteMode(mode))
+                             WriteMode.APPEND if mode == CHANGES_ONLY else WriteMode(mode), self.schema.table_id)
         if self.service.table_schema(target.path, target.table).revision != self.schema.revision:
             raise ValueError(tr("schema.invalid"))
         return target, self.schema
@@ -279,6 +282,10 @@ class TaskSourceDialog(ResultActionDialog):
         self.preset_combo = CdwComboBox(theme=self.theme)
         for identifier, name, *_ in service.preset_choices():
             self.preset_combo.addItem(name, identifier)
+        self.sql_ids = set()
+        for identifier, name in service.sql_choices():
+            self.preset_combo.addItem(f"{name} · SQL", identifier)
+            self.sql_ids.add(identifier)
         self.path_edit = CdwPathEdit(caption=tr("dbfile.file"), file_filter=tr("ui.preset_dialog.file_filter"),
                                      theme=self.theme)
         self.table_combo = CdwComboBox(theme=self.theme)
@@ -304,7 +311,7 @@ class TaskSourceDialog(ResultActionDialog):
             self.inputs.deleteLater()
             self.inputs = None
         self.preset_error = ""
-        if self.preset_combo.currentData():
+        if self.preset_combo.currentData() and self.preset_combo.currentData() not in self.sql_ids:
             try:
                 preset = self.service.get_preset(self.preset_combo.currentData())
                 self.inputs = ParameterFields(preset, values or {}, extra_arguments=extra_arguments, theme=self.theme)
