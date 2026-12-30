@@ -62,6 +62,27 @@ class CdwMainWindow(StyledWidgetMixin, QMainWindow):
         self.window_chrome = install_window_chrome(self, self.theme)
 
 
+class CdwPopup(StyledWidgetMixin, QDialog):
+    """An anchored surface with dialog keyboard handling and no window chrome."""
+
+    def __init__(self, parent=None, *, theme=None):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self._bind_theme(theme)
+
+    def paintEvent(self, event):
+        style = self.theme.current
+        width = style.metric("border")
+        radius = style.metric("radius")
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(style.colors["border"]), width))
+        painter.setBrush(QColor(style.colors["surface"]))
+        inset = width / 2
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), radius, radius)
+        painter.end()
+
+
 class CdwDialog(StyledWidgetMixin, QDialog):
     DIALOG_SIZE = DialogSize.MEDIUM
 
@@ -137,6 +158,13 @@ class CdwNavigationButton(CdwButton):
             label = self.fontMetrics().elidedText(self.label_text, Qt.ElideRight, max(0, area.width()))
             painter.drawText(area, CONTENT_ALIGNMENT, label)
         painter.end()
+
+
+class CdwFieldButton(CdwIconButton):
+    """Borderless square beside an input. Keyboard focus uses the hover fill."""
+    def __init__(self, label, *, icon, theme):
+        super().__init__(label, icon=icon, variant=ButtonVariant.TOOL, theme=theme)
+        self.setProperty("cdwBesideField", True)
 
 
 class CdwFieldActionButton(CdwButton):
@@ -297,7 +325,7 @@ class CdwComboBox(StyledWidgetMixin, QComboBox):
         elif self.hasFocus() or self.view().isVisible():
             state = VisualState.SELECTED
         else:
-            state = VisualState.HOVER if self.underMouse() else VisualState.NORMAL
+            state = VisualState.HOVER if self.underMouse() and not self.property("cdwTableField") else VisualState.NORMAL
         painter = QPainter(self)
         _paint_field_icon(painter, self, area, state)
         painter.end()
@@ -583,12 +611,15 @@ class CdwTabWidget(StyledWidgetMixin, QTabWidget):
     """Framed tabs or a flat tab strip inside a workspace editor."""
 
     ATTACHED_TOP = False
+    TAB_BAR = None
     TAB_BAR_GEOMETRY_EVENTS = frozenset((QEvent.Paint, QEvent.Resize, QEvent.Move,
                                         QEvent.LayoutRequest, QEvent.Show, QEvent.Hide))
 
 
     def __init__(self, *args, theme=None, underlined=False, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.TAB_BAR is not None:
+            self.setTabBar(self.TAB_BAR(self))
         self._underlined = underlined
         if underlined:
             self.tabBar().setProperty("cdwUnderlined", True)
@@ -606,9 +637,14 @@ class CdwTabWidget(StyledWidgetMixin, QTabWidget):
         # stack owns page insets so its children never cover the frame corners.
         stack = self.findChild(QStackedWidget, options=Qt.FindDirectChildrenOnly)
         if stack is not None:
-            inset = style.metric("radius") + style.metric("border")
-            stack.setContentsMargins(inset, inset, inset, inset)
+            stack.setContentsMargins(*self.page_margins(style))
         self.update()
+
+    def page_margins(self, style):
+        if self._underlined:
+            # Editor pages own their inset inside the scroll area.
+            return (0,) * 4
+        return (style.metric("radius") + style.metric("border"),) * 4
 
     def _tab_separator_geometry(self):
         bar = self.tabBar()
@@ -699,8 +735,10 @@ class CdwTabWidget(StyledWidgetMixin, QTabWidget):
         painter.fillRect(line, style.colors["border"])
         if active.isValid():
             inset = style.metric("tool_padding")
-            left = style.metric("padding_x") if self.currentIndex() == 0 else 0
-            indicator = active.adjusted(left + inset, 0, -inset, 0)
+            left = inset
+            if self.currentIndex() == 0:
+                left = 0 if self.tabBar().property("cdwOptionTabs") else style.metric("padding_x") + inset
+            indicator = active.adjusted(left, 0, -inset, 0)
             indicator.setTop(line.bottom() + 1 - style.metric("tab_underline"))
             painter.fillRect(indicator, style.colors["accent"])
         painter.end()
@@ -760,9 +798,29 @@ class CdwSectionSplitterHandle(StyledWidgetMixin, QSplitterHandle):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        line_orientation = Qt.Vertical if self.orientation() == Qt.Horizontal else Qt.Horizontal
-        _paint_divider(painter, self.rect(), line_orientation, self.theme.current,
-                       padding_metric=self.splitter().DIVIDER_PADDING_METRIC, active=self.underMouse())
+        style = self.theme.current
+        active = self.underMouse() or self.mouseGrabber() is self
+        vertical = self.orientation() == Qt.Horizontal
+        if not self.splitter().SHOW_GRIP:
+            _paint_divider(painter, self.rect(), Qt.Vertical if vertical else Qt.Horizontal,
+                           style, padding_metric="zero", active=active)
+        else:
+            # Draw in the same coordinate system for both orientations.
+            if not vertical:
+                painter.translate(self.width(), 0)
+                painter.rotate(90)
+            width, length = (self.width(), self.height()) if vertical else (self.height(), self.width())
+            size = max(2 * style.metric("border"), width // 4)
+            x = (width - size) // 2
+            if active:
+                painter.fillRect(x, 0, size, length, QColor(style.colors["accent"]))
+            else:
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setBrush(QColor(style.colors["muted"]))
+                painter.setPen(Qt.NoPen)
+                for offset in (-2, 0, 2):
+                    y = (length - size) // 2 + offset * size
+                    painter.drawEllipse(QRectF(x, y, size, size))
         painter.end()
 
     def event(self, event):
@@ -773,10 +831,10 @@ class CdwSectionSplitterHandle(StyledWidgetMixin, QSplitterHandle):
 
 
 class CdwSectionSplitter(CdwSplitter):
-    """Resizable page sections with the same gutter as static section layouts."""
+    """Resizable workspace sections with matching horizontal and vertical grips."""
 
-    HANDLE_METRIC = "section_gap"
-    DIVIDER_PADDING_METRIC = "section_padding"
+    HANDLE_METRIC = "gap_small"
+    SHOW_GRIP = True
 
     def __init__(self, orientation, first, second, sizes, *, theme):
         super().__init__(orientation, theme=theme)
@@ -973,16 +1031,18 @@ class CdwDivider(CdwWidget):
 class CdwSectionGroup(CdwWidget):
     """Arrange regions and insert a divider only between neighboring regions."""
 
-    def __init__(self, orientation=Qt.Vertical, parent=None, *, theme=None):
+    def __init__(self, orientation=Qt.Vertical, parent=None, *, theme=None, inset=False):
         super().__init__(parent, theme=theme)
         self.orientation = orientation
+        self.inset = inset
         layout_type = CdwVBoxLayout if orientation == Qt.Vertical else CdwHBoxLayout
-        self.content = layout_type(self, role=LayoutRole.FLUSH, theme=self.theme)
+        role = LayoutRole.FLUSH if inset else LayoutRole.ROW
+        self.content = layout_type(self, role=role, theme=self.theme)
 
     def add_section(self, widget, stretch=0):
         if self.content.count():
             orientation = Qt.Horizontal if self.orientation == Qt.Vertical else Qt.Vertical
-            self.content.addWidget(CdwDivider(orientation, theme=self.theme))
+            self.content.addWidget(CdwDivider(orientation, theme=self.theme, inset=self.inset))
         self.content.addWidget(widget, stretch)
 
 
@@ -1039,11 +1099,12 @@ class CdwSectionHeader(CdwHeaderActions):
 
 
 class CdwSection(CdwWidget):
-    """A borderless region with a shared title/action header and content padding."""
+    """Pages already provide their outer margin. Standalone sections can request an inset."""
 
-    def __init__(self, title, parent=None, *, theme=None):
+    def __init__(self, title, parent=None, *, theme=None, inset=False):
         super().__init__(parent, theme=theme, surface="section")
-        self.content = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=self.theme)
+        role = LayoutRole.SECTION if inset else LayoutRole.ROW
+        self.content = CdwVBoxLayout(self, role=role, theme=self.theme)
         self.header = CdwSectionHeader(title, theme=self.theme)
         self.heading = self.header.heading
         self.content.addLayout(self.header)
@@ -1087,6 +1148,14 @@ class CdwDialogButtonBox(StyledWidgetMixin, QDialogButtonBox):
         button = CdwButton(text, icon=icon, variant=ButtonVariant.PRIMARY if primary else ButtonVariant.SECONDARY, theme=self.theme)
         self.addButton(button, role)
         return button
+
+
+class DialogActionGap(CdwWidget):
+    """Reserve the section gutter above dialog actions without painting a divider."""
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        self.setFixedHeight(style.metric("section_gap"))
 
 
 class OptionButtons(CdwDialogButtonBox):
@@ -1140,7 +1209,7 @@ class CdwAlertDialog(CdwDialog):
         self.theme.changed.connect(self._set_symbol)
         self.form_scroll = _AlertScrollArea(theme=self.theme)
         layout.addWidget(self.form_scroll, 1)
-        layout.addWidget(CdwDivider(theme=self.theme, inset=False))
+        layout.addWidget(DialogActionGap(theme=self.theme))
 
         variant = ButtonVariant.PRIMARY
         if action:
@@ -1238,20 +1307,26 @@ class CdwCommandMenu(CdwMenu):
         self._icons = {}
         self.theme.changed.connect(self._refresh_icons)
 
-    def add_command(self, label, icon, callback=None):
+    def add_command(self, label, icon, callback=None, *, rotation=0):
         action = self.addAction(label)
         if callback is not None:
             action.triggered.connect(callback)
-        self._icons[action] = icon
-        action.enabledChanged.connect(self._refresh_icons)
-        self._refresh_icons()
+        self._icons[action] = (icon, rotation)
+        action.enabledChanged.connect(self._command_changed)
+        self._refresh_command(action)
         return action
 
+    def _command_changed(self, *_):
+        self._refresh_command(self.sender())
+
+    def _refresh_command(self, action):
+        icon, rotation = self._icons[action]
+        color = self.theme.current.colors["text" if action.isEnabled() else "header_disabled"]
+        action.setIcon(self.theme.icons.icon(icon, color, rotation=rotation))
+
     def _refresh_icons(self, *_):
-        colors = self.theme.current.colors
-        for action, icon in self._icons.items():
-            color = colors["text" if action.isEnabled() else "header_disabled"]
-            action.setIcon(self.theme.icons.icon(icon, color))
+        for action in self._icons:
+            self._refresh_command(action)
 
 
 class CdwHeaderMenu(CdwCommandMenu):

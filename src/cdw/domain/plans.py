@@ -3,7 +3,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from cdw.domain.calculations import Calculation
-from cdw.domain.contracts import DuplicatePolicy, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, TABLE_NAME_PATTERN, WriteMode
 from cdw.domain.parameters import extra_argv, valid_parameter_id
 from cdw.i18n import tr
 
@@ -60,13 +60,29 @@ class Destination:
     duplicate_policy: DuplicatePolicy = DuplicatePolicy.ERROR
     mode: WriteMode = WriteMode.APPEND
     table_id: str = ""
+    replace_empty: bool = False
 
     def __post_init__(self):
-        if (not Path(self.path).is_absolute() or not TABLE_NAME_PATTERN.fullmatch(self.table)
+        if (not isinstance(self.replace_empty, bool) or not Path(self.path).is_absolute() or not TABLE_NAME_PATTERN.fullmatch(self.table)
                 or not isinstance(self.mode, WriteMode)):
             raise ValueError(tr("dbfile.invalid"))
         if not isinstance(self.duplicate_policy, DuplicatePolicy):
             raise ValueError(tr("keys.invalid"))
+
+
+@dataclass(frozen=True)
+class TableStamp:
+    rows: int
+    total: int
+    parity: int
+
+
+class UploadConflict(CdwError):
+    """The contents no longer match the version reviewed for replacement."""
+
+    def __init__(self, current: TableStamp):
+        self.current = current
+        super().__init__(ErrorCode.STORAGE_FAILED, tr("upload.conflict"))
 
 
 @dataclass(frozen=True)
@@ -76,6 +92,7 @@ class SheetUpload:
     existing: int
     excluded: tuple[str, ...] = ()
     changes_only: bool = False
+    expected: TableStamp | None = None
 
 
 @dataclass(frozen=True)
@@ -134,9 +151,9 @@ class TaskPlan:
             raise ValueError(tr("plan.invalid"))
         target = data["destination"]
         if target is not None:
-            if not isinstance(target, dict) or target.keys() - {"path", "table", "duplicate_policy", "mode", "table_id"}:
+            if not isinstance(target, dict) or target.keys() - {"path", "table", "duplicate_policy", "mode", "table_id", "replace_empty"}:
                 raise ValueError(tr("plan.invalid"))
-            target = Destination(target["path"], target["table"], DuplicatePolicy(target["duplicate_policy"]),
-                                 WriteMode(target["mode"]), target.get("table_id", ""))
+            target = Destination(**{**target, "duplicate_policy": DuplicatePolicy(target["duplicate_policy"]),
+                                    "mode": WriteMode(target["mode"])})
         return cls(tuple(PlanSource(**s) for s in data["sources"]), tuple(data["steps"]),
                    data["sql"], destination=target)

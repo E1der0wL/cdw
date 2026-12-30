@@ -142,8 +142,11 @@ def test_mapping_default_follows_row_changes(application, window):
         assert tuple(dialog.kind.itemData(i) for i in range(dialog.kind.count())) == KINDS
         assert dialog.mapping_default.currentText() == "실행"
         dialog.options.rows[1][1].setText('-q "long queue"')
-        first = dialog.options.rows[0]
-        dialog.options.remove(first[0].parentWidget(), first)
+        dialog.options.select(1)
+        dialog.options.actions.up.click()
+        assert dialog.mapping_default.currentIndex() == 1
+        dialog.options.select(1)
+        dialog.options.actions.remove.click()
         assert dialog.mapping_default.currentText() == "실행"
         assert dialog.options.default_value() == '-q "long queue"'
         dialog.kind.setCurrentIndex(dialog.kind.findData("text"))

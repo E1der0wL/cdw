@@ -202,7 +202,7 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
                           None, dict(os.environ), TaskInputFormat.CDW_JSON, ",", ExecutionPolicy(5, 1024 * 1024))
     window.task_service.save_task(task)
     window.page(PageId.TASKS).refresh()
-    modal(application, lambda: QTest.mouseClick(window.page(PageId.SQL).task_button, Qt.LeftButton), ChooseTaskDialog,
+    modal(application, page.send_task.trigger, ChooseTaskDialog,
           lambda dialog: dialog.task_combo.setCurrentIndex(dialog.task_combo.findData(task.id)))
     idle(application, window)
     assert "task-rows:" + ",".join(expected) + " edited" in window.log_dialog.log_view.toPlainText()
@@ -247,6 +247,62 @@ def test_resize_cursor_clears_over_scrollable_page(application, window):
         hover(inside)
         assert window.windowHandle().cursor().shape() == Qt.ArrowCursor
         assert page.cursor().shape() == previous
+
+
+def test_catalog_keeps_row_selection_without_cell_focus_and_marks_uncollected(application, window):
+    from qtpy.QtGui import QColor
+
+    page = window.page(PageId.SQL)
+    preset = window.service.save_preset(make_preset(window.service.config, memory=True))
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    tree = page.schema_tree
+    item = tree.preset_items[preset.id]
+    tree.setCurrentItem(item, 0)
+    tree.clearSelection()
+    page.sql_editor.setFocus()
+    application.processEvents()
+    before = tree.viewport().grab().toImage()
+    tree.setFocus()
+    application.processEvents()
+    assert tree.hasFocus() and tree.viewport().grab().toImage() == before
+    rect = tree.visualItemRect(item)
+    point = QPoint(rect.x() - tree.indentation() // 2, rect.center().y())
+    assert before.pixelColor(point * before.devicePixelRatio()) == QColor(window.theme.current.colors["muted"])
+    QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=rect.center())
+    assert tree.selectedItems() == [item] and tree.viewport().grab().toImage() != before
+    page.collect()
+    idle(application, window)
+    collected = tree.preset_items[preset.id]
+    assert collected.childCount()
+    QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=point)
+    assert collected.isExpanded()
+
+
+def test_result_text_matches_header_in_read_and_edit_modes(application, window):
+    pane = query(application, window, "SELECT 'region' AS region")
+    view = pane.view
+    view.clearSelection()
+    window.page(PageId.SQL).sql_editor.setFocus()
+    application.processEvents()
+
+    def first_ink(widget):
+        image = widget.viewport().grab().toImage()
+        height = min(image.height(), round(view.rowHeight(0) * image.devicePixelRatio()))
+        y = height // 2
+        background = image.pixelColor(0, y)
+        return next(x for x in range(image.width()) if any(
+            abs(image.pixelColor(x, row).lightness() - background.lightness()) > 40
+            for row in range(y - 5, y + 6)))
+
+    expected = first_ink(view.horizontalHeader())
+    assert first_ink(view) == expected
+    view.edit(view.model().index(0, 0))
+    editor = view.itemDelegate().editor
+    editor.deselect()
+    editor.setCursorPosition(len(editor.text()))
+    assert first_ink(view) == expected
+    QTest.keyClick(editor, Qt.Key_Escape)
 
 
 def test_column_heading_selects_whole_column_without_sorting(application, window):
@@ -323,7 +379,7 @@ def test_workspace_tab_icons_follow_content_and_theme(application, window):
         for pane, name in ((result, IconName.TABLE), (sheet, IconName.TABLE), (properties, IconName.SETTINGS)):
             icon = tabs.tabIcon(tabs.indexOf(pane))
             assert not icon.isNull()
-            expected = window.theme.icons.icon(name, color)
+            expected = window.theme.icons.icon(name, color, centered=True)
             assert icon.pixmap(16, 16).toImage() == expected.pixmap(16, 16).toImage()
 
     check_icons()
@@ -332,6 +388,31 @@ def test_workspace_tab_icons_follow_content_and_theme(application, window):
         window.theme.set_preferences(AppearanceSettings(mode=mode))
         application.processEvents()
         check_icons()
+
+
+def test_tab_icon_and_label_share_visible_center(application, window):
+    from qtpy.QtWidgets import QStyle, QStyleOptionTab
+
+    window.resize(1740, 900)
+    page = window.page(PageId.SQL)
+    tabs = page.result_tabs
+    tabs.new_sheet(title="command_result")
+    page.open_schema().name_edit.setText("command_result")
+    bar = tabs.tabBar()
+    for scale in (0.8, 1., 1.25):
+        window.theme.set_preferences(AppearanceSettings(ui_scale=scale))
+        QTest.qWait(60)
+        image = bar.grab().toImage()
+        ratio = image.devicePixelRatio()
+        for i in range(bar.count()):
+            option = QStyleOptionTab()
+            bar.initStyleOption(option, i)
+            text = bar.style().subElementRect(QStyle.SE_TabBarTabText, option, bar)
+            for left, right in ((option.rect.left(), text.x()), (text.x(), text.right())):
+                ys = [y for y in range(image.height())
+                      if any(image.pixelColor(x, y).alpha() > 90
+                             for x in range(round(left * ratio), round(right * ratio)))]
+                assert ys and abs(min(ys) + max(ys) + 1 - image.height()) <= 2 * ratio
 
 
 def test_closed_tab_frees_result_and_reuses_lowest_available_label(application, window):
@@ -403,9 +484,11 @@ def test_failed_query_and_missing_task_leave_tabs_usable(application, window):
     QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
     idle(application, window)
     assert window.page(PageId.SQL).result_tabs.count() == 1 and window.page(PageId.SQL).result_tabs.current_pane() is pane
+    assert pane.snapshot.executed_sql == "SELECT 42 AS answer"
+    assert window.page(PageId.SQL).sql_editor.toPlainText() == "SELECT * FROM missing"
     assert window.log_dialog.isVisible()
     window.log_dialog.close()
-    QTest.mouseClick(window.page(PageId.SQL).task_button, Qt.LeftButton)
+    window.page(PageId.SQL).send_task.trigger()
     assert window.pages.currentWidget().widget().SPEC.id == PageId.TASKS and "먼저 등록" in window.log_bar.message_label.text()
     window.show_page(PageId.SQL)
     QTest.mouseClick(window.page(PageId.SQL).result_tabs.tabBar().tabButton(0, QTabBar.RightSide), Qt.LeftButton)
@@ -420,7 +503,7 @@ def test_task_repository_error_is_reported_without_losing_result(application, wi
     def unavailable():
         raise CdwError(ErrorCode.INTERNAL, "task metadata unavailable")
     monkeypatch.setattr(window.task_service, "result_task_choices", unavailable)
-    QTest.mouseClick(window.page(PageId.SQL).task_button, Qt.LeftButton)
+    window.page(PageId.SQL).send_task.trigger()
     assert window.log_dialog.isVisible() and "task metadata unavailable" in window.log_dialog.log_view.toPlainText()
     assert window.page(PageId.SQL).result_tabs.current_pane() is pane and window.page(PageId.SQL).query_button.isEnabled()
 

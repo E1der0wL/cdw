@@ -97,3 +97,25 @@ def test_raw_preview_shares_arrow_input(tmp_path):
     plan = TaskPlan((PlanSource("jobs", preset_id="jobs"),))
     result, *_ = engine.evaluate(plan, {"jobs": table}, threading.Event(), preview=True)
     assert result.rows._table is table and result.rows[-1] == (49999,)
+
+
+def test_native_integer_view_matches_typed_filtering_and_stable_sort():
+    from cdw.domain.filtering import ColumnFilter, FilterOperator as Op, compile_filter
+
+    with duckdb.connect() as db:
+        data = fetch_result(db.execute("""
+            SELECT nullif(i % 13, 7)::TINYINT, nullif(i % 3, 1), (i % 5)::UBIGINT
+            FROM range(20000) t(i)
+        """), time.monotonic(), None, paged=True)
+    rows = data.rows
+    for spec in (ColumnFilter(Op.BETWEEN, "1", "8"), ColumnFilter(Op.IS_NULL),
+                 ColumnFilter(Op.NOT_NULL), ColumnFilter(Op.NOT_EQUAL, "4"), ColumnFilter(Op.EQUAL, "33")):
+        filters = {0: spec, 2: ColumnFilter(Op.GREATER_EQUAL, "2")}
+        predicates = {i: compile_filter(data.kinds[i], s) for i, s in filters.items()}
+        expected = [i for i in range(len(rows)) if all(p(rows.cell(i, j)) for j, p in predicates.items())]
+        assert rows.view_indices(filters, {}) == expected
+        expected.sort(key=lambda i: (rows.cell(i, 1) is None, -(rows.cell(i, 1) or 0), rows.cell(i, 2)))
+        assert rows.view_indices(filters, {1: False, 2: True}) == expected
+    for text in ("1.5", "256", "1e5000"):
+        assert rows.view_indices({0: ColumnFilter(Op.GREATER, text)}, {}) is None
+    assert rows.updated({0: (1, 1, 1)}).view_indices({}, {0: True}) is None

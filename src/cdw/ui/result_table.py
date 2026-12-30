@@ -7,30 +7,31 @@ from cdw.i18n import tr
 from dataclasses import dataclass, replace
 from functools import partial
 
-from qtpy.QtCore import QIdentityProxyModel, QPoint, QRect, QSize, QAbstractTableModel, QModelIndex, Qt, Signal
+from qtpy.QtCore import QIdentityProxyModel, QTimer, QPoint, QRect, QSize, QAbstractTableModel, QModelIndex, Qt, Signal
 from qtpy.QtGui import QFontMetrics
-from qtpy.QtWidgets import QHeaderView, QStyle, QStyleOptionHeader
+from qtpy.QtWidgets import QHeaderView, QSizePolicy, QStyle, QStyleOptionHeader
 
 from cdw.domain.contracts import QueryResult
 from cdw.domain.filtering import (
     ColumnFilter, ColumnKind, FilterOperator, OPERAND_FREE_OPERATORS,
     compile_filter, distinct_values, operators_for, sort_key, typed_value,
 )
+from cdw.ui.context_menu import Command, show_menu
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.filter_values import GroupedValues, ValueIndex, VirtualValues
 from cdw.ui.models import ResultTableModel
+from cdw.ui.workspace_toolbar import ToolDivider, ToolbarLineEdit
 from cdw.ui.widgets import (
-    CdwButton, CdwIconButton, CdwComboBox, CdwDialog, CdwFormLayout, CdwHBoxLayout,
-    CdwLabel, CdwSectionHeading, CdwLineEdit, CdwScrollArea, CdwTableView,
+    CdwButton, CdwIconButton, CdwComboBox, CdwPopup, CdwCheckBox, CdwHBoxLayout,
+    CdwLabel, CdwSectionHeading, CdwLineEdit, CdwTableView,
     CdwVBoxLayout, CdwWidget, StyledWidgetMixin,
 )
 
 TEXT = {
     "title": tr('ui.result_table.text.title'), "ascending": tr('ui.result_table.text.ascending'), "descending": tr('ui.result_table.text.descending'), "unsort": tr('ui.result_table.text.unsort'),
-    "type": tr('ui.result_table.text.type'),
-    "condition": tr('ui.result_table.text.condition'), "first": tr('ui.result_table.text.first'), "second": tr('ui.result_table.text.second'), "search": tr('ui.result_table.text.search'),
-    "all": tr('ui.result_table.text.all'), "select": tr('ui.result_table.text.select'), "deselect": tr('ui.result_table.text.deselect'),
+    "condition": tr('ui.result_table.text.condition'), "search": tr('ui.result_table.text.search'),
+    "select": tr('ui.result_table.text.select'), "deselect": tr('ui.result_table.text.deselect'),
     "apply": tr('ui.result_table.text.apply'), "cancel": tr('common.cancel'), "reset": tr('ui.result_table.text.reset'), "empty": tr('ui.result_table.text.empty'),
     "date": "YYYY-MM-DD", "datetime": "YYYY-MM-DD HH:MM:SS", "time": "HH:MM:SS", "number": tr('ui.result_table.text.number'),
     "text": tr('ui.result_table.text.text'), "regex": tr('ui.result_table.text.regex'),
@@ -68,6 +69,12 @@ def column_choices(result, column):
 
 def ordered_rows(result, filters, predicates, orders, cached):
     # Inputs are snapshots. Only the GUI thread installs the completed mapping.
+    native = getattr(result.rows, "view_indices", None)
+    if native and len(result.rows) >= 4096 and all(
+            result.kinds[i] == ColumnKind.NUMBER for i in filters.keys() | orders.keys()):
+        rows = native(filters, {i: direction == Qt.AscendingOrder for i, direction in orders.items()})
+        if rows is not None:
+            return ViewRows(result, filters, predicates, orders, {}, rows)
     cell = result.cell
     offsets = range(len(result.rows))
     if predicates:
@@ -214,6 +221,10 @@ class ResultFilterProxyModel(QIdentityProxyModel):
 
     def clear_filter(self, column: int):
         self.apply_filter(column, ColumnFilter())
+
+    @property
+    def filter_count(self):
+        return len(self._filters)
 
     @property
     def filtered(self):
@@ -401,7 +412,7 @@ class CdwColumnHeader(StyledWidgetMixin, QHeaderView):
         text_rect.setTop(rect.top())
         text_rect.setHeight(rect.height())
         painter.setFont(self.font())
-        color = style.colors["table_header_active" if active else "table_header_text"]
+        color = style.colors["table_header_active" if active or marker else "table_header_text"]
         painter.setPen(color)
         metrics = QFontMetrics(self.font())
         width = max(0, text_rect.width() - metrics.horizontalAdvance(marker))
@@ -411,12 +422,11 @@ class CdwColumnHeader(StyledWidgetMixin, QHeaderView):
         if button.isValid():
             button.setTop(rect.top())
             button.setHeight(rect.height())
-            if self._hover_column == logical_index:
-                painter.fillRect(button, style.colors["hover"])
             icon_size = min(style.metric("icon"), button.width(), button.height())
             icon_rect = QRect(0, 0, icon_size, icon_size)
             icon_rect.moveCenter(button.center())
-            self.theme.icons.icon(IconName.CHEVRON_DOWN, color).paint(painter, icon_rect)
+            icon = IconName.FILTER if active else IconName.CHEVRON_DOWN
+            self.theme.icons.icon(icon, color).paint(painter, icon_rect)
         painter.restore()
 
     def mouseMoveEvent(self, event):
@@ -425,12 +435,11 @@ class CdwColumnHeader(StyledWidgetMixin, QHeaderView):
         if hovered != self._hover_column:
             self._hover_column = hovered
             self.setCursor(Qt.PointingHandCursor if hovered >= 0 else Qt.ArrowCursor)
-            self.viewport().update()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
         self._hover_column = -1
-        self.viewport().update()
+        self.unsetCursor()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
@@ -482,6 +491,7 @@ class CdwResultTableView(CdwTableView):
     SAMPLE_CHARACTERS = 80
 
     def _table_defaults(self, theme):
+        self.setProperty("cdwResult", True)
         header = _RowNumberHeader(Qt.Vertical, self)
         header.setSectionsClickable(True)
         header.setHighlightSections(True)
@@ -514,10 +524,28 @@ class CdwResultTableView(CdwTableView):
         super().keyPressEvent(event)
 
 
-class ColumnFilterPopup(CdwDialog):
+class _FilterSection(CdwButton):
+    TEXT_ROLE = TextRole.SECTION_HEADING
+
+    def __init__(self, title, body, *, theme):
+        super().__init__(title, icon=IconName.CHEVRON_DOWN, variant=ButtonVariant.TOOL, theme=theme)
+        self.set_header_action()
+        self.setAutoDefault(False)
+        self.setProperty("cdwFilterHeading", True)
+        self.setCheckable(True)
+        self.setChecked(True)
+        self.toggled.connect(body.setVisible)
+        self.toggled.connect(lambda expanded: self.set_icon_rotation(0 if expanded else -90))
+
+
+class _SelectMatches(CdwCheckBox):
+    def nextCheckState(self):
+        self.setCheckState(Qt.Unchecked if self.checkState() == Qt.Checked else Qt.Checked)
+
+
+class ColumnFilterPopup(CdwPopup):
     """Edits a pending filter; only Apply changes the result table."""
 
-    DIALOG_SIZE = None  # Anchored to the column header, not a modal window.
     TREE_VALUE_LIMIT = 256
     OPERATOR_LABELS = {
         FilterOperator.ANY: tr('ui.result_table.operator_labels'), FilterOperator.EQUAL: tr('ui.result_table.operator_labels_2'), FilterOperator.NOT_EQUAL: tr('ui.result_table.operator_labels_3'),
@@ -559,7 +587,6 @@ class ColumnFilterPopup(CdwDialog):
 
     def __init__(self, proxy: ResultFilterProxyModel, column: int, parent=None, *, theme=None):
         super().__init__(parent, theme=theme)
-        self.setWindowFlags(Qt.Popup)
         self.proxy = proxy
         self.column = column
         self.kind = proxy.kind(column)
@@ -568,40 +595,75 @@ class ColumnFilterPopup(CdwDialog):
         self.values = choices.values
         self.setWindowTitle(TEXT["title"].format(name=proxy.result.columns[column], kind=ColumnFilterPopup.KIND_LABELS[self.kind]))
         outer = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
-        heading = CdwSectionHeading(self.windowTitle(), theme=self.theme)
-        heading.setWordWrap(True)
-        outer.addWidget(heading)
-        self.type_label = CdwLabel(TEXT["type"].format(type=proxy.result.types[column]),
-                                   role=TextRole.MUTED, theme=self.theme)
+        self._header(outer, parent)
+        self._sorting(outer)
+        self._condition(outer)
+        self._selection(outer, choices)
+        self._footer(outer)
+        self.operator_combo.setFocus()
+        self._fit_popup()
+
+    def _header(self, outer, parent):
+        row = CdwHBoxLayout(theme=self.theme)
+        heading = CdwSectionHeading(self.proxy.result.columns[self.column], theme=self.theme)
+        heading.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        heading.setMinimumWidth(0)
+        row.addWidget(heading)
+        self.type_label = CdwLabel(self.proxy.result.types[self.column], role=TextRole.MUTED, theme=self.theme)
         self.type_label.setAccessibleDescription(self.KIND_HELP[self.kind])
-        type_row = CdwHBoxLayout(theme=self.theme)
-        type_row.addWidget(self.type_label)
+        self.type_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.type_label.setMinimumWidth(0)
+        row.addWidget(self.type_label)
         sheet_actions = getattr(parent, "sheet_actions", None)
         if sheet_actions is not None:
-            self.type_button = CdwIconButton(tr("sheet.type"), icon=IconName.EDIT, theme=self.theme)
+            self.type_button = CdwIconButton(tr("sheet.type"), icon=IconName.EDIT, variant=ButtonVariant.TOOL, theme=self.theme)
+            self.type_button.set_header_action()
             self.type_button.clicked.connect(self.reject)
-            self.type_button.clicked.connect(lambda: sheet_actions.column_dialog("type", column))
-            type_row.addWidget(self.type_button)
-        type_row.addStretch(1)
-        outer.addLayout(type_row)
-        order = CdwHBoxLayout(theme=self.theme)
-        self.ascending_button = CdwButton(TEXT["ascending"], theme=self.theme)
-        self.descending_button = CdwButton(TEXT["descending"], theme=self.theme)
-        self.unsort_button = CdwButton(TEXT["unsort"], theme=self.theme)
-        for button in (self.ascending_button, self.descending_button, self.unsort_button):
-            order.addWidget(button)
-        outer.addLayout(order)
+            self.type_button.clicked.connect(lambda: sheet_actions.column_dialog("type", self.column))
+            row.addWidget(self.type_button)
+        row.addStretch(1)
+        self.close_button = CdwIconButton(tr("common.close"), icon=IconName.CLOSE, variant=ButtonVariant.TOOL, theme=self.theme)
+        self.close_button.set_header_action()
+        self.close_button.clicked.connect(self.reject)
+        row.addWidget(self.close_button)
+        outer.addLayout(row)
+
+    def _sorting(self, outer):
+        bar = CdwWidget(surface="filterSort", theme=self.theme)
+        order = CdwHBoxLayout(bar, role=LayoutRole.FLUSH, theme=self.theme)
+        order.setAlignment(Qt.Alignment())
+        options = dict(variant=ButtonVariant.TOOL, theme=self.theme)
+        self.ascending_button = CdwButton(TEXT["ascending"], icon=IconName.FIND_NEXT, icon_rotation=180, **options)
+        self.descending_button = CdwButton(TEXT["descending"], icon=IconName.FIND_NEXT, **options)
+        self.unsort_button = CdwButton(TEXT["unsort"], **options)
+        current = dict(self.proxy.sort_levels).get(self.column)
+        for button, direction in ((self.ascending_button, Qt.AscendingOrder),
+                                  (self.descending_button, Qt.DescendingOrder), (self.unsort_button, None)):
+            button.setAutoDefault(False)
+            button.set_header_action()
+            button.setMinimumHeight(self.theme.current.metric("editor_action_height"))
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            if direction is not None:
+                button.setCheckable(True)
+                button.setChecked(current == direction)
+            if order.count():
+                order.addWidget(ToolDivider(theme=self.theme))
+            order.addWidget(button, 1)
+        self.unsort_button.setEnabled(current is not None)
         self.ascending_button.clicked.connect(lambda: self._sort(Qt.AscendingOrder))
         self.descending_button.clicked.connect(lambda: self._sort(Qt.DescendingOrder))
         self.unsort_button.clicked.connect(self._unsort)
+        outer.addWidget(bar)
 
-        self.scroll = CdwScrollArea(theme=self.theme)
+    def _condition(self, outer):
         body = CdwWidget(theme=self.theme)
-        content = CdwVBoxLayout(body, role=LayoutRole.CONTENT, theme=self.theme)
-        self.scroll.setWidget(body)
-        outer.addWidget(self.scroll, 1)
-        self.form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
+        self.condition_button = _FilterSection(TEXT["condition"], body, theme=self.theme)
+        outer.addWidget(self.condition_button, 0, Qt.AlignLeft)
+        outer.addWidget(body)
+        row = CdwHBoxLayout(body, theme=self.theme)
+        row.setAlignment(Qt.Alignment())
         self.operator_combo = CdwComboBox(theme=self.theme)
+        self.operator_combo.setMinimumContentsLength(6)
         for operator in operators_for(self.kind):
             label = (ColumnFilterPopup.TEMPORAL_OPERATOR_LABELS.get(operator, ColumnFilterPopup.OPERATOR_LABELS[operator])
                      if self.kind in ColumnFilterPopup.TEMPORAL_KINDS else ColumnFilterPopup.OPERATOR_LABELS[operator])
@@ -609,41 +671,95 @@ class ColumnFilterPopup(CdwDialog):
         self.lower_edit = CdwLineEdit(theme=self.theme)
         self.upper_edit = CdwLineEdit(theme=self.theme)
         self.boolean_combo = CdwComboBox(theme=self.theme)
+        self.boolean_combo.setMinimumContentsLength(4)
         for label, value in ColumnFilterPopup.BOOLEAN_CHOICES:
             self.boolean_combo.addItem(label, value)
-        self.form.addRow(TEXT["condition"], self.operator_combo)
-        self.form.addRow(TEXT["first"], self.lower_edit)
-        self.form.addRow(TEXT["second"], self.upper_edit)
-        self.form.addRow(ColumnFilterPopup.KIND_LABELS[ColumnKind.BOOLEAN], self.boolean_combo)
-        content.addLayout(self.form)
-        self.search_edit = CdwLineEdit(theme=self.theme)
+        row.addWidget(self.operator_combo, 2, Qt.AlignTop)
+        operands = CdwVBoxLayout(role=LayoutRole.ROW, theme=self.theme)
+        for field in (self.lower_edit, self.upper_edit, self.boolean_combo):
+            operands.addWidget(field)
+        self.operand_box = CdwWidget(theme=self.theme)
+        self.operand_box.setLayout(operands)
+        row.addWidget(self.operand_box, 3)
+        self.operator_combo.currentIndexChanged.connect(self._condition_changed)
+        self.lower_edit.setText(self.initial_filter.first)
+        self.upper_edit.setText(self.initial_filter.second)
+        if self.kind is ColumnKind.BOOLEAN and self.initial_filter.operator not in OPERAND_FREE_OPERATORS:
+            self.boolean_combo.setCurrentIndex(self.boolean_combo.findData(
+                "true" if typed_value(self.initial_filter.first, self.kind) else "false"))
+        self.operator_combo.setCurrentIndex(self.operator_combo.findData(self.initial_filter.operator.value))
+        self._condition_changed()
+        self.condition_button.toggled.connect(self._fit_popup)
+
+    def _selection(self, outer, choices):
+        body = CdwWidget(theme=self.theme)
+        header = CdwHBoxLayout(theme=self.theme)
+        self.selection_button = _FilterSection(tr("common.choose"), body, theme=self.theme)
+        header.addWidget(self.selection_button)
+        header.addStretch()
+        self.summary = CdwLabel(role=TextRole.MUTED, theme=self.theme)
+        header.addWidget(self.summary)
+        outer.addLayout(header)
+        outer.addWidget(body, 1)
+        self.selection_button.toggled.connect(self._fit_popup)
+        content = CdwVBoxLayout(body, role=LayoutRole.OPTION_ROWS, theme=self.theme)
+        self.search_edit = ToolbarLineEdit(theme=self.theme)
         self.search_edit.setPlaceholderText(TEXT["search"])
+        self.search_edit.addAction(self.theme.icons.icon(IconName.SEARCH, self.theme.current.colors["muted"]),
+                                   CdwLineEdit.LeadingPosition)
         content.addWidget(self.search_edit)
-        selection = CdwHBoxLayout(theme=self.theme)
-        self.select_button = CdwButton(TEXT["select"], theme=self.theme)
-        self.deselect_button = CdwButton(TEXT["deselect"], theme=self.theme)
-        selection.addWidget(self.select_button)
-        selection.addWidget(self.deselect_button)
-        content.addLayout(selection)
+        self.select_all = _SelectMatches(tr("common.select_all"), theme=self.theme)
+        # Align the batch checkbox with Qt's item-view indicators.
+        inset = self.style().pixelMetric(QStyle.PM_FocusFrameHMargin) + 1
+        batch = CdwHBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
+        batch.addSpacing(inset)
+        batch.addWidget(self.select_all)
+        batch.addStretch()
+        content.addLayout(batch)
         selected = self.initial_filter.selected_keys
         if choices.index:
-            self.values_tree = VirtualValues(self.values, selected, TEXT, self.theme, choices.index)
+            self.values_tree = VirtualValues(self.values, selected, self.theme, choices.index)
+            self.values_tree.model().dataChanged.connect(self._update_counts)
         else:
             self.values_tree = GroupedValues(self.values, self.kind, selected, TEXT, self.theme)
             self.value_items = self.values_tree.value_items
-            self.all_item = self.values_tree.all_item
+            # Checking a date group can change thousands of descendants at once.
+            self._sync_timer = QTimer(self, singleShot=True)
+            self._sync_timer.timeout.connect(self._update_counts)
+            self.values_tree.itemChanged.connect(lambda *_: self._sync_timer.start(0))
+        self.values_tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.values_tree.customContextMenuRequested.connect(self._values_menu)
         self.values_tree.setMinimumHeight(self.theme.current.metric("filter_values_height"))
         content.addWidget(self.values_tree, 1)
+        self.select_all.clicked.connect(self._select_visible)
+        self.search_edit.textChanged.connect(self.values_tree.search)
+        self.search_edit.textChanged.connect(self._update_counts)
+        self._update_counts()
+
+    def _update_counts(self):
+        total, visible, checked = self.values_tree.counts()
+        self.summary.setText(tr("sheet.all") if total and total == len(self.values)
+                             else tr("ui.result_table.text.selected_count").format(count=total))
+        self.select_all.setEnabled(bool(visible))
+        self.select_all.setText(tr("common.select_all") if visible else
+                                tr("ui.result_table.text.no_results") if self.values else TEXT["empty"])
+        self.select_all.setCheckState(Qt.Unchecked if not checked else
+                                      Qt.Checked if checked == visible else Qt.PartiallyChecked)
+
+    def _select_visible(self, checked):
+        self.values_tree.select_visible(checked)
+        self._update_counts()
+
+    def _footer(self, outer):
         self.error_label = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.error_label.setWordWrap(True)
         self.error_label.hide()
-        content.addWidget(self.error_label)
+        outer.addWidget(self.error_label)
         actions = CdwHBoxLayout(theme=self.theme)
-        self.reset_button = CdwButton(TEXT["reset"], icon=IconName.RESET, theme=self.theme)
-        self.cancel_button = CdwButton(TEXT["cancel"], theme=self.theme)
+        self.reset_button = CdwButton(TEXT["reset"], icon=IconName.RESET, variant=ButtonVariant.TOOL, theme=self.theme)
+        self.cancel_button = CdwButton(TEXT["cancel"], variant=ButtonVariant.TOOL, theme=self.theme)
         self.apply_button = CdwButton(TEXT["apply"], variant=ButtonVariant.PRIMARY, icon=IconName.CHECK, theme=self.theme)
-        for button in (self.ascending_button, self.descending_button, self.unsort_button, self.select_button,
-                       self.deselect_button, self.reset_button, self.cancel_button):
+        for button in (self.reset_button, self.cancel_button):
             button.setAutoDefault(False)
         self.apply_button.setDefault(True)
         actions.addWidget(self.reset_button)
@@ -654,33 +770,42 @@ class ColumnFilterPopup(CdwDialog):
         self.cancel_button.clicked.connect(self.reject)
         self.apply_button.clicked.connect(self.apply)
         self.reset_button.clicked.connect(self._clear)
-        self.select_button.clicked.connect(lambda: self.values_tree.select_visible(True))
-        self.deselect_button.clicked.connect(lambda: self.values_tree.select_visible(False))
-        self.search_edit.textChanged.connect(self.values_tree.search)
-        self.operator_combo.currentIndexChanged.connect(self._condition_changed)
-        self.lower_edit.setText(self.initial_filter.first)
-        self.upper_edit.setText(self.initial_filter.second)
-        if self.kind is ColumnKind.BOOLEAN and self.initial_filter.operator not in OPERAND_FREE_OPERATORS:
-            self.boolean_combo.setCurrentIndex(self.boolean_combo.findData(
-                "true" if typed_value(self.initial_filter.first, self.kind) else "false"))
-        self.operator_combo.setCurrentIndex(self.operator_combo.findData(self.initial_filter.operator.value))
-        self._condition_changed()
-        self.resize(self.theme.current.metric("filter_popup_width"), self.theme.current.metric("filter_popup_height"))
+
+    def _fit_popup(self):
+        style = self.theme.current
+        self.layout().activate()
+        height = style.metric("filter_popup_height") if self.selection_button.isChecked() else self.sizeHint().height()
+        screen = self.screen().availableGeometry()
+        self.resize(min(style.metric("filter_popup_width"), screen.width()), min(height, screen.height()))
+        if self.isVisible():
+            self.move(max(screen.left(), min(self.x(), screen.right() + 1 - self.width())),
+                      max(screen.top(), min(self.y(), screen.bottom() + 1 - self.height())))
 
     def _condition_changed(self, *_):
         operator = FilterOperator(self.operator_combo.currentData())
         needs_operand = operator not in OPERAND_FREE_OPERATORS
-        self.form.setRowVisible(self.lower_edit, needs_operand and self.kind is not ColumnKind.BOOLEAN)
-        self.form.setRowVisible(self.upper_edit, operator is FilterOperator.BETWEEN)
-        self.form.setRowVisible(self.boolean_combo, needs_operand and self.kind is ColumnKind.BOOLEAN)
+        self.operand_box.setVisible(needs_operand)
+        self.lower_edit.setVisible(needs_operand and self.kind is not ColumnKind.BOOLEAN)
+        self.upper_edit.setVisible(operator is FilterOperator.BETWEEN)
+        self.boolean_combo.setVisible(needs_operand and self.kind is ColumnKind.BOOLEAN)
         single, lower, upper = ColumnFilterPopup.INPUT_LABELS[self.kind]
         label = ColumnFilterPopup.OPERATOR_LABELS[operator] if operator is FilterOperator.REGEX else (
             lower if operator is FilterOperator.BETWEEN else single)
-        self.form.labelForField(self.lower_edit).setText(label)
-        self.form.labelForField(self.upper_edit).setText(upper)
+        self.lower_edit.setAccessibleName(label)
+        self.upper_edit.setAccessibleName(upper)
         placeholder = TEXT["regex"] if operator is FilterOperator.REGEX else TEXT.get(self.kind.value, TEXT["text"])
-        self.lower_edit.setPlaceholderText(placeholder)
-        self.upper_edit.setPlaceholderText(placeholder)
+        self.lower_edit.setPlaceholderText(lower if operator is FilterOperator.BETWEEN else placeholder)
+        self.upper_edit.setPlaceholderText(upper)
+        if hasattr(self, "error_label"):
+            self.error_label.hide()
+            self._fit_popup()
+
+    def _values_menu(self, pos):
+        tree = self.values_tree
+        show_menu(tree, tree.viewport().mapToGlobal(pos), [
+            Command(TEXT["select"], IconName.SELECT_ALL, partial(self._select_visible, True), self.select_all.isEnabled()),
+            Command(TEXT["deselect"], IconName.CLEAR, partial(self._select_visible, False), self.select_all.isEnabled()),
+        ])
 
     def selected_keys(self):
         return self.values_tree.selected_keys()
@@ -694,7 +819,8 @@ class ColumnFilterPopup(CdwDialog):
         except ValueError as exc:
             self.error_label.setText(str(exc))
             self.error_label.show()
-            self.scroll.ensureWidgetVisible(self.error_label)
+            self.condition_button.setChecked(True)
+            self._fit_popup()
             return
         self.accept()
 

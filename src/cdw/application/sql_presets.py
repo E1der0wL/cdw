@@ -1,4 +1,5 @@
 """Rebuild a desktop SQL preset from captured command sources and attached catalogs."""
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
@@ -6,10 +7,9 @@ from threading import Event
 
 from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, Progress, RunState
 from cdw.domain.plans import TaskPlan
-from cdw.domain.sql_names import catalog_name, quote_identifier
 from cdw.domain.sql_presets import SqlPreset, SqlSource
 from cdw.i18n import tr
-from cdw.infrastructure.sql_presets import resolve_query, task_query, short_names
+from cdw.infrastructure.sql_presets import resolve_query, task_query, query_references, resolve_inputs
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,7 @@ class SqlPresets:
         self.service = service
         self.metadata = service.metadata
         self.recent = {}
+        self._references = lru_cache(maxsize=4)(query_references)
 
     def definitions(self):
         return {p.id: p for p in self.metadata.sql_presets()}
@@ -41,10 +42,10 @@ class SqlPresets:
         present = {t.name for t in tables if t.preset_id}
         self.recent = {key: src for key, src in self.recent.items() if src.qualified in present}
 
-    def discover(self, sql, tables, previous=()):
+    @staticmethod
+    def _available(tables, previous, presets):
         available = {s.parts: s for s in previous}
-        for source in self.metadata.workspace_sources():
-            item = SqlSource(source.table_name, source.id)
+        for item in presets:
             available.setdefault(item.parts, item)
         for table in tables:
             if table.storage_mode == StorageMode.FILE:
@@ -56,22 +57,39 @@ class SqlPresets:
             old = available.get(item.parts)
             if not old or old.preset_id != item.preset_id:
                 available[item.parts] = item
-        return resolve_query(sql, available.values())[0]
+        return available.values()
 
-    def persistent_inputs(self, sql, tables, sheets, previous=()):
-        short = short_names(sql)
-        originals = {".".join(map(quote_identifier, (catalog_name(t.storage_key), t.schema_name, t.display_name)))
-                     for t in tables}
+    def discover(self, sql, tables, previous=()):
+        presets = (SqlSource(s.table_name, s.id) for s in self.metadata.workspace_sources())
+        return resolve_query(sql, self._available(tables, previous, presets))[0]
+
+    def preview_inputs(self, sql, tables, sheets, previous, presets):
+        """Resolve against the loaded catalog only, without touching storage while typing."""
+        refs = self._references(sql)
+        self._check_sheets(refs, tables, sheets)
+        return resolve_inputs(refs, self._available(tables, previous, presets))
+
+    @staticmethod
+    def _check_sheets(refs, tables, sheets):
+        short = {table for catalog, schema, table in refs if not catalog and not schema}
+        originals = {t.quoted_name for t in tables}
         for sheet in sheets:
             if sheet.name.casefold() in short:
                 snap = sheet.snapshot
                 if (sheet.grid.dirty or not snap.whole_table or sheet.name != snap.title
                         or snap.editable_table not in originals):
                     raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.transient").format(name=sheet.name))
+
+    def persistent_inputs(self, sql, tables, sheets, previous=()):
+        self._check_sheets(self._references(sql), tables, sheets)
         return self.discover(sql, tables, previous)
 
     def task_plan(self, sql, tables, sheets=(), previous=()):
         inputs = self.persistent_inputs(sql, tables, sheets, previous)
+        return self.plan_from_inputs(sql, inputs)
+
+    @staticmethod
+    def plan_from_inputs(sql, inputs):
         sources, query = task_query(sql, inputs)
         if not sources:
             raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.needs_source"))

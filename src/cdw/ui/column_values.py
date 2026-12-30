@@ -6,7 +6,7 @@ from cdw.domain.filtering import OPERAND_FREE_OPERATORS
 from cdw.i18n import tr
 from cdw.ui.design.spec import LayoutRole
 from cdw.ui.result_table import ColumnFilterPopup
-from cdw.ui.row_editor import RowDeleteButton, RowEditor
+from cdw.ui.row_editor import RowEditor
 from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwWidget
 
 
@@ -70,7 +70,8 @@ class ValueField(CdwWidget):
         self.column = column_picker(columns, theme)
         self.literal = CdwLineEdit(theme=theme)
         self.literal.setPlaceholderText(tr("args.text") if part else tr("calc.value"))
-        self.row.addWidget(self.kind)
+        if not part:
+            self.row.addWidget(self.kind)
         self.row.addWidget(self.column, 1)
         self.row.addWidget(self.literal, 1)
         self.row.addStretch()
@@ -100,18 +101,17 @@ class ValueField(CdwWidget):
 
 class CombinationFields(RowEditor):
     def __init__(self, columns, *, theme, initial=None):
-        super().__init__(theme=theme)
+        super().__init__(theme=theme, title=tr("calc.parts"), headers=(tr("args.kind"), tr("plan.value")))
         self.columns = columns
-        self.parts = []
-        self.add_button.clicked.connect(self._append)
+        self.parts = self.rows
         for item in initial or (None,):
             self._add(item)
 
-    def _append(self):
+    def append_empty(self):
         self._add(None)
         part = self.parts[-1]
         (part.literal if part.kind.currentData() == "text" else part.column).setFocus()
-        self.reveal_add_button()
+        self.reveal_last_row()
 
     def _add(self, initial):
         field = ValueField(self.columns, theme=self.theme, part=True, initial=initial)
@@ -119,17 +119,7 @@ class CombinationFields(RowEditor):
             field.kind.setCurrentIndex(field.kind.findData("column"))
             if self.parts:
                 field.column.setCurrentIndex(-1)
-        remove = RowDeleteButton(theme=self.theme)
-        remove.clicked.connect(lambda: self._remove(field))
-        field.row.addWidget(remove)
-        self.entries.addWidget(field)
-        self.parts.append(field)
-
-    def _remove(self, field):
-        self.parts.remove(field)
-        self.entries.removeWidget(field)
-        field.hide()
-        field.deleteLater()
+        self.append_row((field.kind, field), field)
 
     def value(self):
         return tuple(field.value() for field in self.parts)

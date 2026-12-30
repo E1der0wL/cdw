@@ -1,21 +1,22 @@
 """Preset-local replacement rules for delimited input."""
 
-from qtpy.QtCore import QPersistentModelIndex
 from qtpy.QtWidgets import QHeaderView, QSizePolicy
 
 from cdw.domain.value_mappings import ValueMapping, normalize_mappings
 from cdw.i18n import tr
 from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS
-from cdw.ui.row_editor import RowDeleteButton
-from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwListTable
+from cdw.ui.row_editor import EditableRows
+from cdw.ui.widgets import CdwComboBox, CdwLineEdit
 
 
-class ValueMappingTable(CdwListTable):
+class ValueMappingTable(EditableRows):
     def __init__(self, columns, mappings, *, theme):
         headers = (tr("units.scope"), tr("units.column"), tr("units.source_value"),
-                   tr("units.action"), tr("units.target_value"), "")
+                   tr("units.action"), tr("units.target_value"))
         super().__init__(headers, theme=theme)
         self.setObjectName("value_mappings")
+        self.setProperty("cdwAttached", True)
+        self.setProperty("cdwMapping", True)
         self.columns = tuple(dict.fromkeys(c.strip() for c in columns if c.strip()))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -29,7 +30,7 @@ class ValueMappingTable(CdwListTable):
         header = self.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Stretch)
-        for index in (0, 3, 5):
+        for index in (0, 3):
             header.setSectionResizeMode(index, QHeaderView.ResizeToContents)
 
     def apply_style(self, style):
@@ -77,10 +78,7 @@ class ValueMappingTable(CdwListTable):
         target = CdwLineEdit(theme=self.theme)
         target.setEnabled(False)
         action.currentIndexChanged.connect(lambda: target.setEnabled(action.currentData() not in ("null", "zero")))
-        remove = RowDeleteButton(theme=self.theme, fill_cell=True)
-        index = QPersistentModelIndex(self.model().index(row, self.columnCount() - 1))
-        remove.clicked.connect(lambda: self.removeRow(index.row()))
-        for position, field in enumerate((scope, column, source, action, target, remove)):
+        for position, field in enumerate((scope, column, source, action, target)):
             self.setCellWidget(row, position, field)
         if rule is None:
             # An empty, visible table measured only the headers before the first widgets existed.
@@ -99,6 +97,13 @@ class ValueMappingTable(CdwListTable):
         elif rule.target is not None:
             action.setCurrentIndex(action.findData(rule.target_type))
             target.setText(rule.target)
+
+    def remove_current(self):
+        row = self.currentRow()
+        if row >= 0:
+            self.removeRow(row)
+            if self.rowCount():
+                self.setCurrentCell(min(row, self.rowCount() - 1), 2)
 
     def rules(self):
         values = []

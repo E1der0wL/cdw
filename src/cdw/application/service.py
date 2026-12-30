@@ -186,6 +186,9 @@ class ApplicationService:
     def table_count(self, path, name):
         return self._store.table_count(path, name)
 
+    def table_stamp(self, path, name):
+        return self._store.table_stamp(path, name)
+
     def upload_sheet(self, snapshot, grid, indices, upload):
         return self._store.upload_sheet(snapshot, grid, indices, upload, (self.config.metadata_database,))
 

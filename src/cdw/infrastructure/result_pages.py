@@ -28,6 +28,39 @@ def _values(array):
             return [v for v, in db.from_arrow(pa.table({"v": array})).fetchall()]
 
 
+def _integer_mask(column, spec):
+    from decimal import Decimal
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    from cdw.domain.filtering import FilterOperator as Op
+
+    if spec.selected_keys is not None:
+        return None
+    if spec.operator == Op.IS_NULL:
+        return pc.is_null(column)
+    if spec.operator == Op.NOT_NULL:
+        return pc.is_valid(column)
+    comparisons = {Op.EQUAL: pc.equal, Op.NOT_EQUAL: pc.not_equal, Op.GREATER: pc.greater,
+                   Op.GREATER_EQUAL: pc.greater_equal, Op.LESS: pc.less, Op.LESS_EQUAL: pc.less_equal}
+    if spec.operator not in comparisons and spec.operator != Op.BETWEEN:
+        return None
+
+    def operand(text):
+        # Stay on the regular Decimal path for fractions or out-of-range literals.
+        value = Decimal(text)
+        if value.copy_abs() >= 2**64 or value != value.to_integral_value():
+            raise ValueError
+        return pa.scalar(int(value), type=column.type)
+
+    try:
+        first = operand(spec.first)
+        if spec.operator == Op.BETWEEN:
+            return pc.and_(pc.greater_equal(column, first), pc.less_equal(column, operand(spec.second)))
+        return comparisons[spec.operator](column, first)
+    except (OverflowError, ValueError):
+        return None
+
+
 class PagedRows(Sequence):
     PAGE = 256
     CACHE_COLUMNS = 128
@@ -62,6 +95,32 @@ class PagedRows(Sequence):
         if len(rows) <= cls.PAGE and table.num_columns * len(rows) <= 8192:
             return tuple(rows)
         return rows
+
+    def view_indices(self, filters, ascending):
+        """Use exact Arrow integer comparisons and stable, NULL-last sorts where possible."""
+        if self._changes or not (filters or ascending):
+            return None
+        import pyarrow as pa
+        import pyarrow.compute as pc
+
+        columns = self._table.columns
+        if not all(pa.types.is_integer(columns[i].type) for i in filters.keys() | ascending.keys()):
+            return None
+        mask = None
+        for index, spec in filters.items():
+            matches = _integer_mask(columns[index], spec)
+            if matches is None:
+                return None
+            mask = matches if mask is None else pc.and_(mask, matches)
+        indices = pc.indices_nonzero(mask) if mask is not None else None
+        if ascending:
+            keys = [(str(i), "ascending" if asc else "descending") for i, asc in ascending.items()]
+            data = pa.table({str(i): columns[i] for i in ascending})
+            if indices is not None:
+                data = data.take(indices)
+            order = pc.sort_indices(data, sort_keys=keys, null_placement="at_end")
+            indices = order if indices is None else indices.take(order)
+        return indices.to_pylist()
 
     def updated(self, changes):
         return PagedRows(self._table, self._changes | changes)

@@ -3,7 +3,18 @@ from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QSizePolicy
 
 from cdw.ui.design.spec import TextRole
-from cdw.ui.widgets import CdwFormLayout, CdwLabel, CdwSectionHeading
+from cdw.ui.widgets import CdwFormLayout, CdwLabel, CdwSectionHeading, CdwTabWidget
+
+
+class OptionTabs(CdwTabWidget):
+    """Flat tabs aligned with the other sections in an option dialog."""
+
+    def __init__(self, *, theme):
+        super().__init__(theme=theme, underlined=True)
+        self.tabBar().setProperty("cdwOptionTabs", True)
+
+    def page_margins(self, style):
+        return 0, style.metric("section_gap"), 0, 0
 
 
 class OptionHeading(CdwSectionHeading):
@@ -14,7 +25,7 @@ class OptionHeading(CdwSectionHeading):
     def apply_style(self, style):
         super().apply_style(style)
         # Spanning rows and separate scroll areas contribute different layout gaps.
-        top = style.metric("option_section_gap") - style.metric(self.preceding_gap) if self.preceding_gap else 0
+        top = style.metric("section_gap") - style.metric(self.preceding_gap) if self.preceding_gap else 0
         self.setContentsMargins(0, top, 0, 0)
 
 

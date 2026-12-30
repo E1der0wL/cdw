@@ -3,18 +3,19 @@
 from pathlib import Path
 from weakref import WeakMethod, ref
 
-from qtpy.QtCore import QSignalBlocker
+from qtpy.QtCore import QSignalBlocker, QThreadPool, Qt, Slot
 
 from cdw.domain.contracts import CdwError, DuplicatePolicy, WriteMode
 from cdw.domain.plans import Destination, SheetUpload
 from cdw.i18n import tr
+from cdw.ui.background import ServerAction
 from cdw.ui.parameters import ParameterFields, add_parameter_row
 from cdw.ui.preset_inputs import InvalidCommandLine
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.unique_columns import duplicate_policy_combo
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
-from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwMessageBox, CdwPathEdit
+from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwFieldButton, CdwLabel, CdwMessageBox, CdwPathEdit
 
 
 CHANGES_ONLY = "changes_only"
@@ -23,7 +24,7 @@ CHANGES_ONLY = "changes_only"
 class CollectionDestination:
     """Only registered tables are selectable. Never silently retarget a missing table."""
 
-    def __init__(self, form, parent, service, target=None, *, create_schema=None):
+    def __init__(self, form, parent, service, target=None, *, create_schema=None, task=False):
         self._parent = ref(parent)
         self.form = form
         self.service = service
@@ -42,7 +43,7 @@ class CollectionDestination:
         form.addRow(tr("dbfile.file"), self.path_edit)
         if create_schema:
             row = CdwHBoxLayout(role=LayoutRole.ROW, theme=parent.theme)
-            self.create_button = CdwIconButton(tr("schema.new_table"), icon=IconName.ADD, theme=parent.theme)
+            self.create_button = CdwFieldButton(tr("schema.new_table"), icon=IconName.ADD, theme=parent.theme)
             self.create_button.clicked.connect(create_schema)
             row.addWidget(self.table_combo, 1)
             row.addWidget(self.create_button)
@@ -50,6 +51,14 @@ class CollectionDestination:
         else:
             form.addRow(tr("schema.table"), self.table_combo)
         form.addRow(tr("ui.preset_dialog.labels.write"), self.mode_combo)
+        self.empty_combo = None
+        if task:
+            self.empty_combo = CdwComboBox(theme=parent.theme)
+            self.empty_combo.addItem(tr("plan.keep_empty"), False)
+            self.empty_combo.addItem(tr("plan.replace_empty"), True)
+            form.addRow(tr("plan.empty_rows"), self.empty_combo)
+            form.setRowVisible(self.empty_combo, False)
+            self.mode_combo.currentIndexChanged.connect(self._mode_changed)
         form.addRow(tr("keys.conflict"), self.conflict_combo)
         form.setRowVisible(self.conflict_combo, False)
         self.table_combo.currentIndexChanged.connect(self._select_table)
@@ -64,8 +73,21 @@ class CollectionDestination:
                 parent.feedback.setText(tr("schema.replaced").format(name=target.table))
             if self.schema:
                 self.mode_combo.setCurrentIndex(self.mode_combo.findData(target.mode))
+                if self.empty_combo is not None and target.mode == WriteMode.REPLACE:
+                    self.empty_combo.setCurrentIndex(int(target.replace_empty))
             if self.schema and self.schema.keys.unique_columns:
                 self.conflict_combo.setCurrentIndex(self.conflict_combo.findData(target.duplicate_policy))
+
+    def _mode_changed(self):
+        replacing = self.mode_combo.currentData() == WriteMode.REPLACE
+        self.form.setRowVisible(self.empty_combo, replacing)
+        if not replacing:
+            self.empty_combo.setCurrentIndex(0)
+
+    @property
+    def replace_empty(self):
+        return bool(self.empty_combo is not None and self.mode_combo.currentData() == WriteMode.REPLACE
+                    and self.empty_combo.currentData())
 
     def _select_table(self):
         self._read_schema()
@@ -142,7 +164,8 @@ class CollectionDestination:
                   else DuplicatePolicy.ERROR)
         mode = self.mode_combo.currentData()
         target = Destination(str(Path(self.loaded).expanduser().resolve()), name, policy,
-                             WriteMode.APPEND if mode == CHANGES_ONLY else WriteMode(mode), self.schema.table_id)
+                             WriteMode.APPEND if mode == CHANGES_ONLY else WriteMode(mode), self.schema.table_id,
+                             self.replace_empty)
         if self.service.table_schema(target.path, target.table).revision != self.schema.revision:
             raise ValueError(tr("schema.invalid"))
         return target, self.schema
@@ -152,6 +175,8 @@ class SaveDatabaseDialog(ResultActionDialog):
     def __init__(self, service, parent=None, *, theme=None, pane=None):
         super().__init__(tr("dbfile.upload"), parent, theme=theme)
         self.pane = pane
+        self._stamp_worker = None
+        self._expected = None
         self.existing = None
         self.same = False
         self.summary = CdwLabel(role=TextRole.MUTED, theme=self.theme)
@@ -169,6 +194,8 @@ class SaveDatabaseDialog(ResultActionDialog):
         dest = self.destination
         self.existing = None
         self.same = False
+        self._expected = None
+        self._stamp_worker = None
         self.summary.clear()
         self.submit_button.setEnabled(True)
         mode = dest.mode_combo
@@ -233,8 +260,29 @@ class SaveDatabaseDialog(ResultActionDialog):
                 lines.append(tr("upload.duplicate"))
             self.summary.setText("\n".join(lines))
             self.confirm = mode == WriteMode.REPLACE or self.same or bool(self.excluded)
+        # A different destination has no open source snapshot to compare with.
+        if mode == WriteMode.REPLACE and not self.same and self._expected is None:
+            self.issue = tr("upload.checking")
+            if self._stamp_worker is None:
+                service, path, name = dest.service, dest.loaded, dest.schema.name
+                self._stamp_worker = ServerAction(lambda: service.table_stamp(path, name))
+                self._stamp_worker.signals.completed.connect(self._checked, Qt.QueuedConnection)
+                QThreadPool.globalInstance().start(self._stamp_worker)
         self.feedback.setText(self.issue)
         self.submit_button.setEnabled(not self.issue)
+
+    @Slot(object, object)
+    def _checked(self, stamp, error):
+        if not self._stamp_worker or self.sender() != self._stamp_worker.signals:
+            return
+        self._stamp_worker = None
+        if error or stamp.rows != self.existing:
+            if self.destination.mode_combo.currentData() == WriteMode.REPLACE:
+                self.issue = (getattr(error, "details", "") or str(error)) if error else tr("upload.stale")
+                self.feedback.setText(self.issue)
+            return
+        self._expected = stamp
+        self._describe()
 
     def _save(self):
         try:
@@ -249,7 +297,8 @@ class SaveDatabaseDialog(ResultActionDialog):
                     self.schema.validate_input((n, t) for n, t in zip(result.columns, result.types, strict=True)
                                                if n not in self.excluded)
                 self.upload = SheetUpload(self.target, self.schema.revision, self.existing,
-                                          () if self.changes else self.excluded, self.changes)
+                                          () if self.changes else self.excluded, self.changes,
+                                          self._expected if self.target.mode == WriteMode.REPLACE else None)
                 if self.confirm:
                     prompt = tr("upload.confirm").format(path=self.target.path, name=self.target.table,
                                                          summary=self.summary.text())

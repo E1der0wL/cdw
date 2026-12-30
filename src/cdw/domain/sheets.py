@@ -102,6 +102,7 @@ class Field:
     kind: ColumnKind = ColumnKind.TEXT
     source: int | None = None
     pages: dict = field(default_factory=dict)
+    position_key: int | str | None = None
 
     def edits(self):
         for page, values in self.pages.items():

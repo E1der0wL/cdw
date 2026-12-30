@@ -9,10 +9,28 @@ from cdw.ui.busy_overlay import BusyOverlay
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.pages.base import BasePage
+from cdw.ui.workspace_toolbar import Toolbar
 from cdw.ui.widgets import (
     CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit, CdwMessageBox, CdwScrollArea,
     CdwTabWidget, CdwVBoxLayout, CdwWidget,
 )
+
+
+class _EditorLayout(CdwVBoxLayout):
+    def apply_style(self, style):
+        super().apply_style(style)
+        # Include the space above the centered action in the outer inset.
+        above = (style.metric("toolbar_height") - style.metric("editor_action_height")) // 2
+        self.setContentsMargins(0, max(0, style.metric("editor_bar_inset") - above), 0, 0)
+
+
+class _EditorAction(CdwButton):
+    CONTROL = False
+
+    def apply_style(self, style):
+        super().apply_style(style)
+        content = max(self.fontMetrics().height(), self.iconSize().height())
+        self.setFixedHeight(max(style.metric("editor_action_height"), content + 2 * style.metric("tool_padding")))
 
 
 class _EditorName(CdwLineEdit):
@@ -76,9 +94,9 @@ class EmbeddedEditor(CdwWidget):
 
     def __init__(self, *, theme, back, surface="window", bar_role=LayoutRole.TOOLBAR_SPACED):
         super().__init__(theme=theme, surface=surface)
-        layout = CdwVBoxLayout(self, role=LayoutRole.ROW, theme=self.theme)
-        self.toolbar = CdwWidget(theme=self.theme, surface="editorBar")
-        header = CdwHBoxLayout(self.toolbar, role=bar_role, theme=self.theme)
+        layout = _EditorLayout(self, role=LayoutRole.ROW, theme=self.theme)
+        self.toolbar = Toolbar(theme=self.theme, role=bar_role, surface="editorBar")
+        header = self.toolbar.row
         layout.addWidget(self.toolbar)
         self.back_button = CdwIconButton(back, icon=IconName.CHEVRON_DOWN, icon_rotation=90,
                                          variant=ButtonVariant.TOOL, theme=self.theme)
@@ -127,11 +145,15 @@ class WorkspaceEditor(EmbeddedEditor):
         self.actions = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
         header.addLayout(self.actions)
         label = tr("ui.preset_dialog.labels.update") if editing else tr("ui.preset_dialog.labels.save")
-        self.save_button = CdwButton(label, icon=IconName.CHECK, variant=ButtonVariant.PRIMARY, theme=self.theme)
+        self.save_button = _EditorAction(label, icon=IconName.CHECK, variant=ButtonVariant.PRIMARY, theme=self.theme)
         self.save_button.clicked.connect(self._save)
         header.addWidget(self.save_button)
         self.tabs = CdwTabWidget(theme=self.theme, underlined=True)
-        layout.addWidget(self.tabs, 1)
+        # Reserve the frame even when a tab needs scrollbars. Tab content
+        # supplies its own padding below the tab bar on all four sides.
+        pane = CdwVBoxLayout(role=LayoutRole.EDITOR_TABS, theme=self.theme)
+        pane.addWidget(self.tabs, 1)
+        layout.addLayout(pane, 1)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
@@ -141,6 +163,8 @@ class WorkspaceEditor(EmbeddedEditor):
     def _add_tab(self, page, title):
         scroll = CdwScrollArea(theme=self.theme)
         scroll.setWidget(page)
+        # QScrollArea enables auto-fill on setWidget, covering the editor frame.
+        page.setAutoFillBackground(False)
         self.tabs.addTab(scroll, title)
         return scroll
 

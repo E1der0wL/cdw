@@ -17,6 +17,7 @@ from cdw.ui.widgets import CdwButton, CdwCard, CdwLabel, CdwVBoxLayout, CdwWidge
 
 _LABELS = {
     Operation.BOOT: tr("busy.boot"),
+    Operation.RESTORE: tr("busy.restore"),
     Operation.COLLECT: tr("busy.collect"),
     Operation.BATCH: tr("busy.collect"),
     Operation.CONTEXT: tr("busy.context"),

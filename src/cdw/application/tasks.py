@@ -114,6 +114,20 @@ class TaskService:
         return self._plans.evaluate(plan, inputs, cancel, preview=True, source_index=source_index,
                                     schema_only=schema_only, required=required)
 
+    def preview_cached_source(self, plan, index, cancel, session=None):
+        """Compare against the captured input without collecting any other sources."""
+        source = plan.sources[index]
+        with self._lock:
+            table = self._previews.get(session, {}).get(source.key)
+        if table is None:
+            raise CdwError(ErrorCode.NOT_FOUND)
+        return self._plans.evaluate(plan, {source.alias: table}, cancel, preview=True, source_index=index)
+
+    def preview_source_rows(self, source, session=None):
+        """Read the source count without materializing a second preview."""
+        with self._lock:
+            return self._previews[session][source.key].num_rows
+
     def clear_preview(self, session=None):
         with self._lock:
             self._previews.pop(session, None)
@@ -167,6 +181,7 @@ class TaskService:
                 return self.run_plan(task, cancel, progress, run=run)
             if result is not None and task.requires_input:
                 run.rows = len(result.rows)
+            run.stage = "program"
             return self.run_definition(task, result, cancel, context=context)
 
     def run_plan(self, task, cancel=None, progress=None, run_id=None, *, run):
@@ -180,13 +195,19 @@ class TaskService:
         try:
             clock = datetime.now()
             target = task.plan.destination
+            run.stage = "destination" if target else "prepare"
             if target and (not target.table_id or self.table_schema(target.path, target.table).table_id != target.table_id):
                 raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=target.table))
+            run.stage = "transform"
             required = required_relations(task.plan)
             sources = tuple(s for s in task.plan.sources if required is None or s.alias.casefold() in required)
+            run.stage = "source"
             inputs = self._plans.capture(sources, cancel, run_id=run_id, started=clock.isoformat())
 
+            run.stage = "transform"
+
             def saving(rows):
+                run.stage = "save"
                 run.rows = rows
                 if progress:
                     progress(Progress(run_id, RunState.SAVING, task.name))
@@ -194,6 +215,7 @@ class TaskService:
             def write_database(path):
                 run.rows = self._plans.evaluate(task.plan, inputs, cancel, database=path, run_id=run_id,
                                                clock=clock, required=required)
+                run.stage = "program"
 
             context = TaskInputContext(run_id, task.name, datetime.now(timezone.utc).isoformat())
             if task.input_format is TaskInputFormat.DUCKDB:
@@ -202,6 +224,7 @@ class TaskService:
                                         clock=clock, required=required)
             if task.plan.destination:
                 return TaskRunResult(task.id, task.name, data, "", time.monotonic() - started, 0)
+            run.stage = "program"
             run.rows = len(data.rows)
             return self.run_definition(task, data, cancel, context=context)
         finally:

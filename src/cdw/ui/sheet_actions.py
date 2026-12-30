@@ -6,13 +6,15 @@ from qtpy.QtCore import QEvent, QObject, Qt
 from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import QApplication
 
-from cdw.domain.calculations import operation_kind
+from cdw.domain.calculations import CalculationSchema, operation_kind
 from cdw.domain.contracts import CdwError
 from cdw.domain.schema import SCALAR_TYPES
 from cdw.domain.sheets import Grid, column_label, copy_cells, invalid, parse_clipboard
 from cdw.i18n import tr
 from cdw.ui.calculations import CalculationDialog
+from cdw.ui.context_menu import Command, show_menu
 from cdw.ui.controller import Operation
+from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import DialogSize
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.result_table import ViewChoices, ViewRows
@@ -216,34 +218,34 @@ class SheetActions(QObject):
         self.change(lambda g: g.extend_right(rows, seed, target, series), size=len(rows)*len(target))
 
     def _menu(self, widget, pos, options):
-        menu = CdwMenu(self.pane, theme=self.theme)
-        actions = {}
-        for option in options:
-            if option is None:
-                menu.addSeparator()
-            else:
-                label, callback = option
-                action = menu.addAction(label)
-                action.setEnabled(callback is not None)
-                actions[action] = callback
-        choice = menu.exec(widget.viewport().mapToGlobal(pos))
-        menu.deleteLater()
-        if actions.get(choice):
-            actions[choice]()
+        show_menu(self.pane, widget.viewport().mapToGlobal(pos), options)
 
     def cells(self, pos):
         index = self.view.indexAt(pos)
         if index.isValid() and not self.view.selectionModel().isSelected(index):
             self.view.setCurrentIndex(index)
-        options = [(tr("sheet.copy"), self.copy), (tr("sheet.cut"), lambda: self.copy(True)),
-                   (tr("sheet.paste"), self.paste), (tr("sheet.headers"), lambda: self.paste(True))]
+        options = [
+            Command(tr("sheet.copy"), IconName.COPY, self.copy),
+            Command(tr("sheet.cut"), IconName.CUT, lambda: self.copy(True)),
+            Command(tr("sheet.paste"), IconName.PASTE, self.paste),
+            Command(tr("sheet.headers"), IconName.TABLE, lambda: self.paste(True)),
+            None,
+        ]
         if index.isValid():
             if index.flags() & Qt.ItemIsEditable:
-                options.insert(0, (tr("common.edit"), lambda: self.view.edit(index)))
-            options += [None, (tr("sheet.clear"), lambda: self.fill("")), (tr("data.null"), lambda: self.fill(None)),
-                        (tr("sheet.fill"), self.ask_fill), (tr("sheet.down"), self.down),
-                        (tr("sheet.series"), lambda: self.down(True))]
-        options += [None, (tr("sheet.empty"), self.append_row), (tr("sheet.search"), self.search)]
+                options.insert(0, Command(tr("common.edit"), IconName.EDIT, lambda: self.view.edit(index)))
+            options.extend([
+                Command(tr("sheet.clear"), IconName.CLEAR, lambda: self.fill("")),
+                Command(tr("data.null"), IconName.OMIT, lambda: self.fill(None)),
+                Command(tr("sheet.fill"), IconName.REPLACE_ALL, self.ask_fill),
+                Command(tr("sheet.down"), IconName.FIND_NEXT, self.down),
+                Command(tr("sheet.series"), IconName.HASH, lambda: self.down(True)),
+                None,
+            ])
+        options.extend([
+            Command(tr("sheet.empty"), IconName.ADD, self.append_row),
+            Command(tr("sheet.search"), IconName.SEARCH, self.search),
+        ])
         self._menu(self.view, pos, options)
 
     def append_row(self):
@@ -265,9 +267,10 @@ class SheetActions(QObject):
             at = rows[-1]+1 if below else rows[0]
             self.change(lambda g: g.insert(at, len(rows), rows if duplicate else ()), size=size)
         self._menu(header, pos, [
-            (tr("sheet.above"), lambda: insert(False)), (tr("sheet.below"), lambda: insert(True)),
-            (tr("sheet.duplicate"), lambda: insert(True, True)),
-            (tr("sheet.delete"), lambda: self.change(lambda g: g.delete(rows), size=size))])
+            Command(tr("sheet.above"), IconName.ADD, lambda: insert(False)),
+            Command(tr("sheet.below"), IconName.ADD, lambda: insert(True)),
+            Command(tr("sheet.duplicate"), IconName.COPY, lambda: insert(True, True)),
+            Command(tr("sheet.delete"), IconName.DELETE, lambda: self.change(lambda g: g.delete(rows), size=size))])
 
     def columns(self, pos):
         header = self.pane.header
@@ -280,15 +283,16 @@ class SheetActions(QObject):
         def move(delta):
             self.change(lambda g: g.move(col, col+delta))
         self._menu(header, pos, [
-            (tr("sheet.add_left"), lambda: self.column_dialog("add_left", col)),
-            (tr("sheet.add_right"), lambda: self.column_dialog("add_right", col)),
-            (tr("sheet.rename"), lambda: self.column_dialog("rename", col)),
-            (tr("sheet.type"), lambda: self.column_dialog("type", col)),
-            (tr("sheet.left"), (lambda: move(-1)) if col else None),
-            (tr("sheet.right"), (lambda: move(1)) if col+1 < count else None),
-            (tr("sheet.drop"), (lambda: self.change(lambda g: g.drop(cols)))
+            Command(tr("sheet.add_left"), IconName.ADD, lambda: self.column_dialog("add_left", col)),
+            Command(tr("sheet.add_right"), IconName.ADD, lambda: self.column_dialog("add_right", col)),
+            Command(tr("sheet.rename"), IconName.EDIT, lambda: self.column_dialog("rename", col)),
+            Command(tr("sheet.type"), IconName.SETTINGS, lambda: self.column_dialog("type", col)),
+            Command(tr("sheet.left"), IconName.FIND_NEXT, (lambda: move(-1)) if col else None, rotation=90),
+            Command(tr("sheet.right"), IconName.FIND_NEXT, (lambda: move(1)) if col+1 < count else None, rotation=-90),
+            Command(tr("sheet.drop"), IconName.DELETE, (lambda: self.change(lambda g: g.drop(cols)))
              if len(cols) < count else None), None,
-            (tr("sheet.dedup_selected"), lambda: self.dedup(cols)), (tr("sheet.calc"), lambda: self.column_dialog("calc"))])
+            Command(tr("sheet.dedup_selected"), IconName.GROUP, lambda: self.dedup(cols)),
+            Command(tr("sheet.calc"), IconName.ADD, lambda: self.column_dialog("calc"))])
 
     def tools(self, menu):
         actions = {menu.addAction(key): callback for key, callback in (
@@ -328,7 +332,8 @@ class SheetActions(QObject):
                 source = replace(grid, fields=fields)
                 sample = {field.name: source.cell(row, col) for col, field in enumerate(fields)
                           if operation_kind(field.dtype) in ("date", "datetime")}
-            dialog = CalculationDialog(self.pane, {f.name: f.dtype for f in fields}, sample=sample)
+            columns = CalculationSchema({f.name: f.dtype for f in fields}, hidden=(f.name for f in grid.helpers))
+            dialog = CalculationDialog(self.pane, columns, sample=sample)
             try:
                 if dialog.exec():
                     spec = dialog.spec

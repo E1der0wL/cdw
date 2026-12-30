@@ -6,9 +6,10 @@ from uuid import uuid4
 
 import duckdb
 
-from cdw.domain.calculations import Calculation, runtime_step
+from cdw.domain.calculations import Calculation, CalculationSchema, runtime_step
 from cdw.infrastructure.calculations import CalculationContext, calculate_table
 from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, KeyPolicy
+from cdw.domain.join_keys import JoinKeys
 from cdw.i18n import tr
 from cdw.infrastructure.database_files import DatabaseFiles
 from cdw.infrastructure.duckdb_queries import fetch_result, preview_source, relation_schema
@@ -37,10 +38,14 @@ def _hidden_columns(db, step, helpers, columns):
         right = helpers.get(step["right"], set())
         pairs = step.get("pairs")
         hidden.update({new for old, new in pairs if old in right} if pairs else right)
-    elif kind == "join" and step["mode"] not in ("ANTI", "SEMI"):
+    elif kind == "join":
+        keys = JoinKeys.read(step)
+        hidden.difference_update(keys.left_drop)
         right = helpers.get(step["right"], set())
-        if right:
-            labels = step["columns"] or db.sql(f"FROM {col(step['right'])}").columns
+        if right and step["mode"] not in ("ANTI", "SEMI"):
+            hidden.update(a for a, b in keys.combine if b in right)
+            available = db.sql(f"FROM {col(step['right'])}").columns
+            labels = keys.right_columns(step["columns"], available)
             hidden.update(c for key, c in zip(labels, columns[-len(labels):]) if key in right)
     elif kind == "sql":
         # Explicit aliases create new outputs. SELECT * keeps the original labels.
@@ -159,6 +164,20 @@ class PlanEngine:
         statements = []
         generated = True
         helpers = {}
+        placements = {}
+
+        def record(step, spec):
+            name = step["name"]
+            track = bool(helpers) or (spec is not None and spec.hidden)
+            if schemas is None and not track:
+                return
+            relation = db.sql(f"FROM {col(name)}")
+            if track:
+                helpers[name] = _hidden_columns(db, step, helpers, relation.columns)
+            if schemas is not None:
+                schemas[name] = CalculationSchema(relation_schema(relation), hidden=helpers.get(name, ()),
+                                                  placements=placements.get(name))
+
         last = plan.sources[source_index].alias
         for step in execution_steps(plan.steps):
             if required is not None and step["name"].casefold() not in required:
@@ -166,25 +185,32 @@ class PlanEngine:
             check(cancel)
             last = step["name"]
             name = col(last)
-            track = bool(helpers)
+            spec = None
+            previous = placements.get(step["input"], {})
+            if previous:
+                placements[last] = previous
             if step["kind"] == "calculate":
                 spec = Calculation.read(step["calculation"])
-                track = track or spec.hidden
                 source = f"SELECT * FROM {col(step['input'])}"
-                bound = db.sql(source)
-                spec.check_name(bound.columns)
-                spec.check_types(relation_schema(bound))
+                schema = CalculationSchema(relation_schema(db.sql(source)), hidden=helpers.get(step["input"], ()),
+                                           placements=previous)
+                spec.check_name(schema)
+                spec.check_types(schema)
+                if spec.position_key is not None:
+                    placements[last] = {**previous, spec.name: spec.position_key}
                 if runtime_step(step):
                     context.table = step["input"]
                     table = db.execute(source).fetch_arrow_table()
                     output = calculate_table(db, table, spec, context)
+                    if spec.position_key is not None:
+                        names = list(schema)
+                        names.insert(schema.index_for(spec), spec.name)
+                        output = output.select(names)
                     db.register(last, output)
-                    if schemas is not None:
-                        schemas[last] = relation_schema(db.sql(f"SELECT * FROM {name}"))
-                    if track:
-                        helpers[last] = _hidden_columns(db, step, helpers, output.column_names)
+                    record(step, spec)
                     generated = False
                     continue
+                step = schema.bind_position(step)
             sql = step_sql(step)
             dynamic_pivot = step["kind"] == "sql" and validate_query(db, sql)
             if (warnings is not None and step["kind"] == "join" and step["mode"] not in ("SEMI", "ANTI")
@@ -202,11 +228,7 @@ class PlanEngine:
             else:
                 storage = "TABLE" if step["kind"] == "pivot" or dynamic_pivot else "VIEW"
                 db.execute(f"CREATE TEMP {storage} {name} AS {sql}\n")
-            if schemas is not None:
-                schemas[last] = relation_schema(db.sql(f"SELECT * FROM {name}"))
-            if track:
-                columns = list(schemas[last]) if schemas is not None else db.sql(f"FROM {name}").columns
-                helpers[last] = _hidden_columns(db, step, helpers, columns)
+            record(step, spec)
             statements.append(f"{name} AS (\n  {sql}\n)")
         exclude = ""
         if hidden := helpers.get(last):

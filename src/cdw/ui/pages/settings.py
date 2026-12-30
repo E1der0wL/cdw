@@ -9,7 +9,7 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 from cdw.ui.widgets import (
-    CdwButton, CdwColorEdit, CdwComboBox, CdwDoubleSpinBox, CdwFormLayout, CdwLabel, CdwSection,
+    CdwButton, CdwCheckBox, CdwColorEdit, CdwComboBox, CdwDoubleSpinBox, CdwFormLayout, CdwLabel, CdwSection,
 )
 
 
@@ -47,7 +47,8 @@ class SettingsPage(BasePage):
 
     SPEC = PageSpec(PageId.SETTINGS, TEXT["title"], TEXT["title"], TEXT["subtitle"], IconName.SETTINGS)
 
-    def __init__(self, parent=None, *, theme=None):
+    def __init__(self, parent=None, *, theme=None, workspace=None):
+        self.workspace = workspace
         super().__init__(parent, theme=theme)
         self.build_content()
 
@@ -83,6 +84,11 @@ class SettingsPage(BasePage):
                           self.font_combo, self.code_font_combo, self.font_size_spin, self.scale_spin)
         for key, control in zip(("mode", *(name for name, _ in SettingsPage.COLOR_FIELDS), "font", "code_font", "font_size", "scale"), self._controls):
             form.addRow(SettingsPage.TEXT[key], control)
+        if self.workspace:
+            self.restore_workspace = CdwCheckBox(tr("session.restore"), theme=self.theme)
+            self.restore_workspace.setChecked(self.workspace.enabled)
+            self.restore_workspace.toggled.connect(self.workspace.toggle)
+            form.addRow(tr("session.title"), self.restore_workspace)
         self.scale_spin.setAccessibleDescription(SettingsPage.TEXT["font_help"])
         self.reset_button = CdwButton(SettingsPage.TEXT["reset"], icon=IconName.RESET, theme=self.theme)
         self.reset_button.setObjectName("appearance_reset")

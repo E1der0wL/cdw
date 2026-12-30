@@ -9,6 +9,7 @@ import duckdb
 from cdw.domain.contracts import (
     CdwError, ErrorCode, KeyMatch, KeyPolicy, TABLE_NAME_PATTERN, UniqueKey, WriteMode,
 )
+from cdw.domain.plans import TableStamp, UploadConflict
 from cdw.domain.schema import Column, DefaultKind, TableSchema
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import MAIN_SCHEMA, qualified, quote_identifier as ident, quote_literal
@@ -312,6 +313,14 @@ def row_count(db, catalog, name):
     return db.execute(f"SELECT count(*) FROM {qualified(catalog, MAIN_SCHEMA, name)}").fetchone()[0]
 
 
+def table_stamp(db, table, *, ordinal=None):
+    """Order-independent comparison including duplicates, without fetching rows into Python."""
+    columns = "*" if not ordinal else f"* EXCLUDE ({ident(ordinal)})"
+    values = db.execute(f"""SELECT count(*), coalesce(sum(h), 0), coalesce(bit_xor(h), 0)
+                            FROM (SELECT hash(*COLUMNS({columns})) AS h FROM {table})""").fetchone()
+    return TableStamp(*values)
+
+
 def check_changes(db, state, grid, upload):
     """Verify the original physical table and immutable identity columns inside the transaction."""
     target = state.target
@@ -335,7 +344,7 @@ def check_changes(db, state, grid, upload):
     return sequences
 
 
-def collect_rows(db, catalog, target, sql, parameters, revision=None, *, upload=None):
+def collect_rows(db, catalog, target, sql, parameters, revision=None, *, upload=None, validate_only=False):
     schema = read_schema(db, catalog, target.table)
     if target.table_id and target.table_id != schema.table_id:
         raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=target.table))
@@ -344,7 +353,13 @@ def collect_rows(db, catalog, target, sql, parameters, revision=None, *, upload=
     policy = KeyPolicy(schema.keys.unique_columns, schema.keys.key_match, target.duplicate_policy)
     table = qualified(catalog, MAIN_SCHEMA, target.table)
     if upload:
-        if row_count(db, catalog, target.table) != upload.existing:
+        if target.mode == WriteMode.REPLACE:
+            current = table_stamp(db, table)
+            if current.rows != upload.existing:
+                raise CdwError(ErrorCode.STORAGE_FAILED, tr("upload.stale"))
+            if upload.expected != current:
+                raise UploadConflict(current)
+        elif row_count(db, catalog, target.table) != upload.existing:
             raise CdwError(ErrorCode.STORAGE_FAILED, tr("upload.stale"))
         if upload.excluded:
             if not set(upload.excluded) <= set(schema.automatic):
@@ -352,6 +367,9 @@ def collect_rows(db, catalog, target, sql, parameters, revision=None, *, upload=
             sql = f"SELECT * EXCLUDE ({', '.join(map(ident, upload.excluded))}) FROM ({sql})"
     incoming = db.execute(f"DESCRIBE {sql}", parameters).fetchall()
     schema.validate_input((row[0], row[1]) for row in incoming)
+    # Task results have a known row count. Still verify the target and column types on a no-op.
+    if validate_only:
+        return
     types = {row[0] for row in incoming}
     names = []
     expressions = []

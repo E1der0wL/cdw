@@ -21,7 +21,7 @@ from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.task_editor import TaskEditor
 from cdw.ui.preview_table import ListOptionsDialog
-from cdw.ui.widgets import CdwMenu
+from cdw.ui.widgets import CdwCommandMenu
 from test_collection_v2 import collection_preset
 from test_result_workflow_ui import application, window
 from test_sql_editor import helper
@@ -118,7 +118,7 @@ def test_preset_list_menu_reuses_preview_and_persists(application, service, tmp_
     try:
         dialog.preview_button.click()
         wait_for(lambda: not dialog._preview_busy)
-        monkeypatch.setattr(CdwMenu, "exec", lambda menu, *args: next(a for a in menu.actions() if a.data() == "list"))
+        monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, *args: next(a for a in menu.actions() if a.data() == "list"))
         monkeypatch.setattr(ListOptionsDialog, "exec", submit)
         dialog.preview_table._choose_column_type(1)
         wait_for(lambda: not dialog._preview_busy)
@@ -181,7 +181,7 @@ def test_task_register_and_edit_list_helper(application, window, monkeypatch):
             assert step.step is None and step.feedback.text()
             step.fields["piece"].setText("2")
 
-        configure_helper(ed, "list", extract, monkeypatch)
+        configure_helper(ed, "list", extract, monkeypatch, register=True)
         assert ed.steps[0]["operation"] == "extract"
         assert ed.preview.model().result.rows == ((1, [8, 2], 2), (2, [1], None))
 
@@ -204,9 +204,9 @@ def test_list_column_selection_tracks_the_current_source(application, window):
     initial = dict(input="plain", name="out")
     dialog = StepDialog("list", schemas, initial, window.page(PageId.SQL), preparing=True, register=True)
     try:
-        assert not dialog.submit_button.isEnabled() and not dialog.sql_button.isEnabled()
+        assert not dialog.submit_button.isEnabled() and not dialog.register_button.isEnabled()
         dialog.base.setCurrentText("jobs")
-        assert dialog.submit_button.isEnabled() and dialog.sql_button.isEnabled()
+        assert dialog.submit_button.isEnabled() and dialog.register_button.isEnabled()
         assert dialog.fields["column"].count() == 1
         assert dialog.fields["column"].currentData() == "host"
     finally:

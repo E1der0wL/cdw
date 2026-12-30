@@ -10,11 +10,13 @@ from cdw.domain.unit_rules import UnitRules
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
-from cdw.ui.row_editor import RowEditor
+from cdw.ui.context_menu import bind_rows
+from cdw.ui.row_editor import RowActions
+from cdw.ui.workspace_toolbar import AttachedToolbar
 from cdw.ui.value_mappings import ValueMappingTable
 from cdw.ui.widgets import (
-    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwIconButton, CdwPathEdit,
-    CdwDoubleSpinBox, CdwFileDialog, CdwFormLayout, CdwHBoxLayout, CdwLabel, CdwSectionHeading,
+    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwFieldButton, CdwPathEdit,
+    CdwDoubleSpinBox, CdwFileDialog, CdwFormLayout, CdwHBoxLayout, CdwLabel,
     CdwPlainTextEdit, CdwVBoxLayout, CdwWidget,
 )
 
@@ -29,7 +31,9 @@ class RulesDialog(CdwDialog):
         self.setWindowTitle(tr("units.edit_rules"))
         layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
         self.form = CdwFormLayout(theme=self.theme)
-        layout.addLayout(self.form)
+        sections = CdwVBoxLayout(role=LayoutRole.SECTIONS, theme=self.theme)
+        layout.addLayout(sections, 1)
+        sections.addLayout(self.form)
         source = CdwWidget(theme=self.theme)
         row = CdwHBoxLayout(source, role=LayoutRole.ROW, theme=self.theme)
         self.source_combo = CdwComboBox(theme=self.theme)
@@ -37,7 +41,7 @@ class RulesDialog(CdwDialog):
         self.source_combo.addItem(tr("units.json"), True)
         self.source_combo.setCurrentIndex(int(bool(path)))
         row.addWidget(self.source_combo, 1)
-        self.edit_button = CdwIconButton(tr("common.edit"), icon=IconName.EDIT, theme=self.theme)
+        self.edit_button = CdwFieldButton(tr("common.edit"), icon=IconName.EDIT, theme=self.theme)
         self.edit_button.clicked.connect(self._edit_json)
         row.addWidget(self.edit_button)
         self.form.addRow(tr("units.rules"), source)
@@ -57,13 +61,22 @@ class RulesDialog(CdwDialog):
         self.mismatch_combo.addItem(tr("units.null"), True)
         self.mismatch_combo.setCurrentIndex(int(null_on_mismatch))
         self.form.addRow(tr("units.mismatch"), self.mismatch_combo)
-        layout.addWidget(CdwSectionHeading(tr("units.value_mappings"), theme=self.theme))
-        mappings_editor = RowEditor(theme=self.theme)
-        self.mapping_table = ValueMappingTable(columns, mappings, theme=self.theme)
-        mappings_editor.entries.addWidget(self.mapping_table)
-        self.add_mapping = mappings_editor.add_button
-        self.add_mapping.clicked.connect(lambda: self.mapping_table.add_rule())
-        layout.addWidget(mappings_editor, 1)
+        mappings_editor = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
+        sections.addLayout(mappings_editor, 1)
+        self.toolbar = AttachedToolbar(tr("units.value_mappings"), theme=self.theme)
+        mappings_editor.addWidget(self.toolbar)
+        table = self.mapping_table = ValueMappingTable(columns, mappings, theme=self.theme)
+        mappings_editor.addWidget(table)
+        tools = self.row_actions = RowActions(self.toolbar.row, theme=self.theme, add=table.add_rule,
+                                             remove=table.remove_current, move=table.move_current)
+        self.toolbar.row.addStretch()
+        self.add_mapping = tools.add
+        table.currentCellChanged.connect(self._sync_mapping)
+        table.model().rowsRemoved.connect(self._sync_mapping)
+        table.model().rowsMoved.connect(self._sync_mapping)
+        bind_rows(table, lambda row: [tools.add, tools.up, tools.down, None, tools.remove]
+                  if row >= 0 else [tools.add])
+        self._sync_mapping()
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.rules_path_edit.path_selected.connect(self.feedback.hide)
         self.feedback.setWordWrap(True)
@@ -76,6 +89,9 @@ class RulesDialog(CdwDialog):
         layout.addWidget(buttons)
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         self._source_changed()
+
+    def _sync_mapping(self):
+        self.row_actions.sync(self.mapping_table.currentRow(), self.mapping_table.rowCount())
 
     def _source_changed(self):
         custom = self.source_combo.currentData()

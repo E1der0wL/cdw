@@ -1,8 +1,64 @@
 """Session-local query drafts, optionally persisted in this workspace only."""
 from qtpy.QtCore import QSettings, QTimer
+from qtpy.QtGui import QTextCursor, QTextDocument
+from qtpy.QtWidgets import QPlainTextDocumentLayout
 
 from cdw.i18n import tr
 from cdw.ui.widgets import CdwMenu
+
+
+class SqlBuffer:
+    """Keep undo history in a document owned by its tab, not by the shared editor."""
+
+    def __init__(self, owner, editor, text=""):
+        self.document = QTextDocument(owner)
+        self.document.setDocumentLayout(QPlainTextDocumentLayout(self.document))
+        self.document.setDefaultFont(editor.font())
+        self.document.setPlainText(text)
+        self.position = self.anchor = self.vertical = self.horizontal = 0
+        self.preset = self.chain = None
+
+    def state(self):
+        return dict(sql=self.document.toPlainText(), position=self.position, anchor=self.anchor,
+                    vertical=self.vertical, horizontal=self.horizontal)
+
+    def restore(self, state):
+        self.document.setPlainText(state["sql"])
+        self.position, self.anchor = state["position"], state["anchor"]
+        self.vertical, self.horizontal = state["vertical"], state["horizontal"]
+
+    def reset_query(self, sql):
+        """After a new result opens, leave the originating sheet on its own query."""
+        if sql == self.document.toPlainText():
+            return
+        cursor = QTextCursor(self.document)
+        cursor.select(QTextCursor.Document)
+        cursor.insertText(sql)
+        self.position = self.anchor = self.vertical = self.horizontal = 0
+        self.preset = self.chain = None
+
+    def capture(self, page):
+        editor = page.sql_editor
+        cursor = editor.textCursor()
+        self.position, self.anchor = cursor.position(), cursor.anchor()
+        self.vertical = editor.verticalScrollBar().value()
+        self.horizontal = editor.horizontalScrollBar().value()
+        self.preset, self.chain = page.workspace_presets.editing, page.sql_panel._chain
+
+    def activate(self, page):
+        editor = page.sql_editor
+        editor.completer.popup().hide()
+        self.document.setDefaultFont(editor.font())
+        editor.setDocument(self.document)
+        cursor = editor.textCursor()
+        limit = self.document.characterCount() - 1
+        cursor.setPosition(min(self.anchor, limit))
+        cursor.setPosition(min(self.position, limit), QTextCursor.KeepAnchor)
+        editor.setTextCursor(cursor)
+        editor.verticalScrollBar().setValue(self.vertical)
+        editor.horizontalScrollBar().setValue(self.horizontal)
+        page.workspace_presets.editing = self.preset
+        page.sql_panel._chain = self.chain
 
 
 class SqlDrafts:
@@ -48,8 +104,8 @@ class SqlDrafts:
     def _entries(self):
         page = self.page
         current = page.sql_editor.toPlainText() if not page.properties else ""
-        others = [getattr(tab, "sql_draft", ("",))[0] for tab in page.result_tabs.data_panes()
-                  if tab is not page._sql_owner]
+        others = [tab.sql_buffer.document.toPlainText() for tab in page.result_tabs.data_panes()
+                  if tab is not page._sql_owner and hasattr(tab, "sql_buffer")]
         return list(dict.fromkeys(x for x in (current, *others, *self.recent) if x.strip()))[:self.LIMIT]
 
     def flush(self):

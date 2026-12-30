@@ -152,12 +152,6 @@ class SheetFindBar(FindBar):
         if self.search and self.pane.source_model.grid is not self.search.grid:
             self.refresh()
 
-    def _launch(self):
-        if self.isHidden():
-            self.open_find()
-        else:
-            self.close_find()
-
     def open_find(self, replace=False):
         if self.pane and self.launcher.isEnabled():
             super().open_find(replace)

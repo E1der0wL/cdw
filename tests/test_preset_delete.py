@@ -8,7 +8,9 @@ from cdw.config import build_config
 from cdw.desktop import DesktopService
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.plans import Destination, PlanSource, TaskPlan
+from cdw.domain.schema import Column, TableSchema
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
+from cdw.i18n import tr
 from cdw.ui.pages.base import PageId
 from cdw.ui.preset_delete import CatalogDeleteDialog
 from cdw.ui.option_form import OptionLabel
@@ -23,8 +25,9 @@ def test_delete_checks_both_source_types_and_rolls_back_on_failure(tmp_path, mon
         p = command(service, "jobs")
         service.collect(p.id)
         sql = save(service, "from jobs", "summary")
-        plan = TaskPlan((PlanSource("src", preset_id=p.id),),
-                        destination=Destination(str(tmp_path / "result.duckdb"), "jobs"))
+        path = service.create_database(tmp_path / "result.duckdb")
+        service.save_schema(path, TableSchema("jobs", (Column("id", "BIGINT"),)))
+        plan = TaskPlan((PlanSource("src", preset_id=p.id),), destination=Destination(str(path), "jobs"))
         task = TaskDefinition("task", "Daily", "", (), None, {}, TaskInputFormat.NONE, ",", plan=plan)
         service.tasks.save_task(task)
         assert set(service.metadata.preset_references(p.id)) == {("task", "Daily"), ("sql", "summary")}
@@ -109,6 +112,43 @@ def test_trash_combined_and_preset_only(application, window, monkeypatch, sql):
     assert service.query_workspace(None, "from source.more_jobs").result.rows
 
 
+@pytest.mark.parametrize("sql", [False, True])
+def test_context_delete_table_keeps_preset(application, window, monkeypatch, sql):
+    service = window.service
+    page = window.page(PageId.SQL)
+    preset = command(service, "jobs")
+    if sql:
+        preset = save(service, "from jobs")
+        run(service, preset)
+    else:
+        service.collect(preset.id)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    tree = page.schema_tree
+    item = tree.collected[preset.qualified_table]
+    drop, delete = tr("data.drop"), tr("preset.delete")
+
+    def choose_table(menu, pos):
+        actions = {a.text(): a for a in menu.actions()}
+        assert actions[drop].isEnabled() and actions[delete].isEnabled()
+        return actions[drop]
+
+    def confirm(dialog):
+        assert dialog.table == preset.qualified_table
+        assert dialog.also is None and not dialog.delete_preset
+
+    monkeypatch.setattr(CdwCommandMenu, "exec", choose_table)
+    modal(application, lambda: tree._file_menu(tree.visualItemRect(item).center()), CatalogDeleteDialog, confirm)
+    idle(application, window)
+    assert preset.qualified_table not in {t.name for t in service.workspace_tables()}
+    remaining = tree.preset_items[preset.id]
+    assert remaining.data(0, Qt.UserRole) is None
+    labels = []
+    monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, pos: labels.extend(a.text() for a in menu.actions()))
+    tree._file_menu(tree.visualItemRect(remaining).center())
+    assert delete in labels and drop not in labels
+
+
 def test_used_preset_disables_definition_only_and_enter_cancels(application, window):
     service = window.service
     p = command(service, "jobs")
@@ -135,7 +175,8 @@ def test_used_preset_disables_definition_only_and_enter_cancels(application, win
     assert not service.workspace_tables() and service.get_preset(p.id) == p
 
 
-def test_file_delete_only_removes_selected_table(application, window, tmp_path):
+@pytest.mark.parametrize("context_menu", [False, True])
+def test_file_delete_only_removes_selected_table(application, window, tmp_path, monkeypatch, context_menu):
     path = tmp_path / "example.duckdb"
     with duckdb.connect(str(path)) as db:
         db.execute("create table jobs(id int); create table other(id int)")
@@ -150,6 +191,16 @@ def test_file_delete_only_removes_selected_table(application, window, tmp_path):
         assert d.also is None and not d.delete_preset
         assert any(label.text() == str(path) for label in d.findChildren(QLabel))
 
-    modal(application, page.drop_button.click, CatalogDeleteDialog, file_only)
+    def choose(menu, pos):
+        actions = {a.text(): a for a in menu.actions()}
+        assert tr("preset.delete") not in actions
+        return actions[tr("data.drop")]
+
+    if context_menu:
+        monkeypatch.setattr(CdwCommandMenu, "exec", choose)
+        pos = tree.visualItemRect(tree.currentItem()).center()
+        modal(application, lambda: tree._file_menu(pos), CatalogDeleteDialog, file_only)
+    else:
+        modal(application, page.drop_button.click, CatalogDeleteDialog, file_only)
     idle(application, window)
     assert [t.display_name for t in tree.tables] == ["other"]

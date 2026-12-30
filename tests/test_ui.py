@@ -277,8 +277,15 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         assert [button.toolTip() for button in buttons] == ["새로고침", "추가", "삭제", "되돌리기", "다시 실행"]
         assert all(not b.text() and not b.icon().isNull() and b.accessibleName() == b.toolTip() for b in buttons)
         assert environment.toolbar.geometry().bottom() + 1 == environment.table.y()
+        margins = environment.table.contentsMargins()
+        style = environment.theme.current
+        assert margins.top() == style.metric("radius")
+        assert margins.left() == margins.right() == margins.bottom() == margins.top() + style.metric("border")
+        assert environment.table._top_rule.pos() == environment.table.contentsRect().topLeft()
         assert environment.toolbar.width() == environment.table.width()
-        assert headings[0].geometry().center().y() == environment.capture_button.geometry().center().y()
+        title, refresh = headings[0], environment.capture_button
+        assert title.mapTo(environment.toolbar, title.rect().center()).y() == refresh.mapTo(
+            environment.toolbar, refresh.rect().center()).y()
         count = environment.table.rowCount()
         QTest.mouseClick(environment.add_button, Qt.LeftButton)
         assert environment.table.rowCount() == count + 1
@@ -506,7 +513,8 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
         def cancel_edit(editor):
             table = editor.mapping_table
             assert table.rules() == saved.parsing.value_mappings
-            table.cellWidget(1, 5).click()
+            table.setCurrentCell(1, 2)
+            editor.row_actions.remove.click()
             assert table.rowCount() == 3
             editor.reject()
 
@@ -888,13 +896,13 @@ def test_busy_overlay_blocks_content_and_restores_input_on_cancel(application, d
     cancelled = threading.Event()
     release = threading.Event()
 
-    def slow_query(preset_id, sql, cancel):
+    def slow_query(preset_id, sql, cancel, *, sheets):
         if cancel.wait(5):
             cancelled.set()
         release.wait(5)
         raise CdwError(ErrorCode.CANCELLED)
 
-    monkeypatch.setattr(desktop_service, "query_workspace", slow_query)
+    monkeypatch.setattr(desktop_service, "run_editor_sql", slow_query)
     window = MainWindow(desktop_service)
     window.show()
     try:

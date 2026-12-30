@@ -104,7 +104,7 @@ class ThemeManager(QObject):
         # color change forces every open table to measure its headers again.
         if previous is None and app.style().objectName().lower() != self.QT_STYLE.lower():
             app.setStyle(self.QT_STYLE)
-        install_popup_style(QApplication.instance())
+        install_popup_style(app, self)
         for effect in ThemeManager.DISABLED_UI_EFFECTS:
             QApplication.setEffectEnabled(effect, False)
         self._apply()

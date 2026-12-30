@@ -12,6 +12,7 @@ from cdw.i18n import tr
 @dataclass
 class TaskExecution:
     rows: int | None = None
+    stage: str = "prepare"
 
 
 class TaskHistory:
@@ -37,7 +38,10 @@ class TaskHistory:
         except Exception as exc:
             cancelled = isinstance(exc, CdwError) and exc.code is ErrorCode.CANCELLED
             state = "cancelled" if cancelled else "failed"
-            error = str(exc) if isinstance(exc, CdwError) else type(exc).__name__
+            if not cancelled:
+                # Only localized, predefined labels are safe to persist. Details can contain secrets.
+                reason = str(exc) if isinstance(exc, CdwError) else type(exc).__name__
+                error = f"{tr('task.stage.' + run.stage)} · {reason}"
             raise
         finally:
             elapsed = time.monotonic() - clock

@@ -3,17 +3,21 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from qtpy.QtCore import QAbstractListModel, QModelIndex, Qt
-from qtpy.QtWidgets import QTreeWidgetItem
+from qtpy.QtCore import QAbstractListModel, QModelIndex, QSignalBlocker, Qt
+from qtpy.QtWidgets import QListView, QTreeWidgetItem
 
 from cdw.domain.filtering import ColumnKind
-from cdw.ui.table_widgets import CdwTableView, CdwTreeWidget, IndicatorDelegate
+from cdw.ui.primitives import StyledWidgetMixin
+from cdw.ui.table_widgets import CdwTreeWidget, IndicatorDelegate
 
 
 class GroupedValues(CdwTreeWidget):
     def __init__(self, values, kind, selected, labels, theme):
         super().__init__(theme=theme)
         self.setItemDelegate(IndicatorDelegate(self))
+        self.setProperty("cdwInsetTree", True)
+        self.setProperty("cdwFilterValues", True)
+        self.setRootIsDecorated(kind in (ColumnKind.DATE, ColumnKind.DATETIME))
         self.setHeaderHidden(True)
         self.setUniformRowHeights(True)
         self.setSelectionMode(self.SelectionMode.NoSelection)
@@ -42,30 +46,25 @@ class GroupedValues(CdwTreeWidget):
         return item
 
     def _build_values(self):
-        self.all_item = self._branch(self, self.labels["all"])
         years, months, days = {}, {}, {}
         for value in self.values:
             if self.kind in (ColumnKind.DATE, ColumnKind.DATETIME) and isinstance(value.value, date):
                 day = value.value.date() if isinstance(value.value, datetime) else value.value
                 days.setdefault(day, []).append(value)
             else:
-                self._leaf(self.all_item, value.label, [value], value.label)
+                self._leaf(self, value.label, [value], value.label)
         for day, values in sorted(days.items()):
             if day.year not in years:
-                years[day.year] = self._branch(self.all_item, self.labels["year"].format(year=day.year))
+                years[day.year] = self._branch(self, self.labels["year"].format(year=day.year))
             month_key = (day.year, day.month)
             if month_key not in months:
                 months[month_key] = self._branch(years[day.year], self.labels["month"].format(month=day.month))
             search = " ".join([str(day.year), self.labels["month"].format(month=day.month), *(value.label for value in values)])
             self._leaf(months[month_key], self.labels["day"].format(day=day.day), values, search)
-        self.all_item.setExpanded(True)
         for year in years.values():
             year.setExpanded(True)
         for month in months.values():
             month.setExpanded(True)
-        if not self.values:
-            self.all_item.setText(0, self.labels["empty"])
-            self.all_item.setDisabled(True)
 
     def search(self, text):
         needle = text.casefold()
@@ -79,12 +78,25 @@ class GroupedValues(CdwTreeWidget):
             item.setHidden(not visible)
             return visible
 
-        update_branch(self.all_item)
+        for i in range(self.topLevelItemCount()):
+            update_branch(self.topLevelItem(i))
 
     def select_visible(self, selected):
-        for item, _, _ in self._leaves:
+        with QSignalBlocker(self):
+            for item, _, _ in self._leaves:
+                if not item.isHidden():
+                    item.setCheckState(0, Qt.Checked if selected else Qt.Unchecked)
+
+    def counts(self):
+        total = visible = checked = 0
+        for item, keys, _ in self._leaves:
+            state = item.checkState(0)
+            n = len(keys) if state == Qt.Checked else len(keys & self._initial_keys) if state == Qt.PartiallyChecked else 0
+            total += n
             if not item.isHidden():
-                item.setCheckState(0, Qt.Checked if selected else Qt.Unchecked)
+                visible += len(keys)
+                checked += n
+        return total, visible, checked
 
     def selected_keys(self):
         keys = set()
@@ -109,16 +121,16 @@ class ValueIndex:
 class ValueListModel(QAbstractListModel):
     """Keep selection independent of search and materialize only visible cells."""
 
-    def __init__(self, values, selected, all_label, parent, index):
+    def __init__(self, values, selected, parent, index):
         super().__init__(parent)
         self._values = self._visible = values
         self._search_text = index.search_text
         self._keys = index.keys
         self._checked = self._keys if selected is None else set(selected & self._keys)
-        self._all_label = all_label
+        self._checked_visible = len(self._checked)
 
     def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() or not self._visible else len(self._visible) + 1
+        return 0 if parent.isValid() else len(self._visible)
 
     def flags(self, index):
         return (Qt.ItemIsEnabled | Qt.ItemIsUserCheckable) if index.isValid() else Qt.NoItemFlags
@@ -126,42 +138,36 @@ class ValueListModel(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():
             return None
-        row = index.row()
+        item = self._visible[index.row()]
         if role == Qt.DisplayRole:
-            return self._visible[row - 1].label if row else self._all_label
+            return item.label
         if role == Qt.CheckStateRole:
-            if row:
-                return Qt.Checked if self._visible[row - 1].key in self._checked else Qt.Unchecked
-            if len(self._checked) == len(self._keys):
-                return Qt.Checked
-            return Qt.PartiallyChecked if self._checked else Qt.Unchecked
+            return Qt.Checked if item.key in self._checked else Qt.Unchecked
         return None
 
     def setData(self, index, value, role=Qt.EditRole):
         if role != Qt.CheckStateRole or not index.isValid():
             return False
         checked = Qt.CheckState(value) == Qt.Checked
-        if not index.row():
-            self._checked = self._keys if checked else set()
-            self._refresh()
-        else:
-            key = self._visible[index.row() - 1].key
-            if self._checked is self._keys:
-                self._checked = set(self._keys)
-            (self._checked.add if checked else self._checked.discard)(key)
-            self.dataChanged.emit(index, index, [Qt.CheckStateRole])
-            self.dataChanged.emit(self.index(0), self.index(0), [Qt.CheckStateRole])
+        key = self._visible[index.row()].key
+        if checked == (key in self._checked):
+            return True
+        if self._checked is self._keys:
+            self._checked = set(self._keys)
+        (self._checked.add if checked else self._checked.discard)(key)
+        self._checked_visible += 1 if checked else -1
+        self.dataChanged.emit(index, index, [Qt.CheckStateRole])
         return True
 
-    def _refresh(self):
-        if self._visible:
-            self.dataChanged.emit(self.index(0), self.index(len(self._visible)), [Qt.CheckStateRole])
+    def counts(self):
+        return len(self._checked), len(self._visible), self._checked_visible
 
     def search(self, text):
         needle = text.casefold()
         visible = tuple(v for v, s in zip(self._values, self._search_text) if needle in s) if needle else self._values
         self.beginResetModel()
         self._visible = visible
+        self._checked_visible = (sum(v.key in self._checked for v in visible) if needle else len(self._checked))
         self.endResetModel()
 
     def select_visible(self, selected):
@@ -172,22 +178,26 @@ class ValueListModel(QAbstractListModel):
                 self._checked = set(self._keys)
             update = self._checked.update if selected else self._checked.difference_update
             update(value.key for value in self._visible)
-        self._refresh()
+        self._checked_visible = len(self._visible) if selected else 0
+        if self._visible:
+            self.dataChanged.emit(self.index(0), self.index(len(self._visible) - 1), [Qt.CheckStateRole])
 
     def selected_keys(self):
         return None if len(self._checked) == len(self._keys) else frozenset(self._checked)
 
 
-class VirtualValues(CdwTableView):
-    def __init__(self, values, selected, labels, theme, index):
-        super().__init__(theme=theme)
+class VirtualValues(StyledWidgetMixin, QListView):
+    def __init__(self, values, selected, theme, index):
+        super().__init__()
+        self.setProperty("cdwFilterValues", True)
+        self._bind_theme(theme)
         self.setItemDelegate(IndicatorDelegate(self))
-        self.setModel(ValueListModel(values, selected, labels["all"], self, index))
+        self.setModel(ValueListModel(values, selected, self, index))
         self.setSelectionMode(self.SelectionMode.NoSelection)
-        self.setShowGrid(False)
-        self.horizontalHeader().hide()
-        self.horizontalHeader().setStretchLastSection(True)
-        self.verticalHeader().hide()
+        self.setUniformItemSizes(True)
+
+    def counts(self):
+        return self.model().counts()
 
     def search(self, text):
         self.model().search(text)

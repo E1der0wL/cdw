@@ -62,9 +62,11 @@ class DialogSize(StrEnum):
 class LayoutRole(StrEnum):
     ALERT = "alert"
     FLUSH = "flush"
+    COLUMN_PICKER = "column_picker"
     TOOLBAR = "toolbar"
     FIND_BAR = "find_bar"
     EDITOR_BAR = "editor_bar"
+    EDITOR_TABS = "editor_tabs"
     TOOLBAR_SPACED = "toolbar_spaced"
     SECTION_HEADER = "section_header"
     PANE_STACK = "pane_stack"
@@ -75,9 +77,13 @@ class LayoutRole(StrEnum):
     TITLE = "title"
     SECTION = "section"
     SUBSECTION = "subsection"
+    SECTION_GROUPS = "section_groups"
     SECTIONS = "sections"
     CARD = "card"
     FORM = "form"
+    OPTION_DIALOG = "option_dialog"
+    OPTION_ROWS = "option_rows"
+    OPTION_SECTIONS = "option_sections"
     SIDEBAR = "sidebar"
     DIALOG = "dialog"
     WINDOW_TITLEBAR = "window_titlebar"
@@ -161,9 +167,11 @@ METRICS = MappingProxyType({
     "underline_radius": MetricRule(0),
     "tab_underline": MetricRule(3, MetricMode.SCALED),
     "editor_name_width": MetricRule(280, MetricMode.SCALED),
-    "editor_bar_inset": MetricRule(16, MetricMode.CLAMPED, 12, 24),
+    "editor_bar_inset": MetricRule(20, MetricMode.CLAMPED, 16, 30),
+    "editor_action_height": MetricRule(31, MetricMode.SCALED),
     # Floating windows stay opaque/rectangular on the non-composited X11 target.
     "popup_radius": MetricRule(0),
+    "tooltip_padding_x": MetricRule(3, MetricMode.SCALED),
     "log_padding_y": MetricRule(2),
     "padding_x": MetricRule(12, MetricMode.CLAMPED, 10, 18),
     "padding_y": MetricRule(7, MetricMode.CLAMPED, 5, 10),
@@ -173,7 +181,6 @@ METRICS = MappingProxyType({
     "page_margin": MetricRule(24, MetricMode.CLAMPED, 16, 32),
     "section_padding": MetricRule(20, MetricMode.CLAMPED, 16, 28),
     "section_gap": MetricRule(20, MetricMode.CLAMPED, 16, 28),
-    "option_section_gap": MetricRule(24, MetricMode.CLAMPED, 16, 32),
     "option_row_gap": MetricRule(6, MetricMode.CLAMPED, 4, 9),
     "option_label_width": MetricRule(98, MetricMode.SCALED),
     "card_margin": MetricRule(18, MetricMode.CLAMPED, 14, 24),
@@ -197,10 +204,11 @@ METRICS = MappingProxyType({
     "spinner_size": MetricRule(88, MetricMode.SCALED),
     "spinner_stroke": MetricRule(5, MetricMode.SCALED),
     "control_height": MetricRule(34, MetricMode.SCALED),
+    "toolbar_height": MetricRule(44, MetricMode.SCALED),
     "field_button_width": MetricRule(28, MetricMode.SCALED),
-    "filter_popup_width": MetricRule(380, MetricMode.SCALED),
-    "filter_popup_height": MetricRule(560, MetricMode.SCALED),
-    "filter_values_height": MetricRule(200, MetricMode.SCALED),
+    "filter_popup_width": MetricRule(348, MetricMode.SCALED),
+    "filter_popup_height": MetricRule(437, MetricMode.SCALED),
+    "filter_values_height": MetricRule(56, MetricMode.SCALED),
     "filter_header_button_width": MetricRule(28, MetricMode.SCALED),
     "dialog_alert_width": MetricRule(420, MetricMode.SCALED),
     "dialog_small_width": MetricRule(400, MetricMode.SCALED),
@@ -227,21 +235,27 @@ METRICS = MappingProxyType({
 LAYOUTS = MappingProxyType({
     LayoutRole.FLUSH: LayoutRecipe(("zero",) * 4, "zero"),
     LayoutRole.SECTION_HEADER: LayoutRecipe(("zero",) * 4, "header_gap"),
-    LayoutRole.PANE_STACK: LayoutRecipe(("zero", "section_padding") * 2, "zero"),
-    LayoutRole.PANE_CONTENT: LayoutRecipe(("section_padding", "zero") * 2, "gap_small"),
+    LayoutRole.PANE_STACK: LayoutRecipe(("border", "gap_small") * 2, "zero"),
+    LayoutRole.PANE_CONTENT: LayoutRecipe(("gap_small", "zero") * 2, "gap_small"),
     LayoutRole.FIND_BAR: LayoutRecipe(("tool_padding", "header_padding_y") * 2, "header_gap"),
-    LayoutRole.EDITOR_BAR: LayoutRecipe(("editor_bar_inset", "gap", "editor_bar_inset", "tool_padding"), "gap_small"),
-    LayoutRole.TOOLBAR_SPACED: LayoutRecipe(("padding_x", "gap_small") * 2, "gap_small"),
-    LayoutRole.TOOLBAR: LayoutRecipe(("padding_x", "gap_small") * 2, "zero"),
+    LayoutRole.EDITOR_TABS: LayoutRecipe(("border", "zero", "border", "border"), "zero"),
+    LayoutRole.EDITOR_BAR: LayoutRecipe(("editor_bar_inset", "zero") * 2, "gap_small"),
+    LayoutRole.TOOLBAR_SPACED: LayoutRecipe(("padding_x", "zero") * 2, "gap_small"),
+    LayoutRole.COLUMN_PICKER: LayoutRecipe(("padding_x", "gap_small") * 2, "header_gap"),
+    LayoutRole.TOOLBAR: LayoutRecipe(("padding_x", "zero") * 2, "zero"),
     LayoutRole.ROW: LayoutRecipe(("zero",) * 4, "gap_small"),
     LayoutRole.CONTENT: LayoutRecipe(("zero",) * 4, "gap"),
     LayoutRole.PAGE: LayoutRecipe(("page_margin",) * 4, "section_gap"),
     LayoutRole.TITLE: LayoutRecipe(("section_padding",) * 4, "gap_small"),
     LayoutRole.SECTION: LayoutRecipe(("section_padding",) * 4, "gap_small"),
     LayoutRole.SUBSECTION: LayoutRecipe(("zero", "gap", "zero", "zero"), "gap_small"),
+    LayoutRole.SECTION_GROUPS: LayoutRecipe(("section_padding",) * 4, "section_gap"),
     LayoutRole.SECTIONS: LayoutRecipe(("zero",) * 4, "section_gap"),
     LayoutRole.CARD: LayoutRecipe(("card_margin",) * 4, "gap"),
     LayoutRole.FORM: LayoutRecipe(("zero",) * 4, "gap_small"),
+    LayoutRole.OPTION_DIALOG: LayoutRecipe(("card_margin",) * 4, "section_gap"),
+    LayoutRole.OPTION_ROWS: LayoutRecipe(("zero",) * 4, "option_row_gap"),
+    LayoutRole.OPTION_SECTIONS: LayoutRecipe(("zero",) * 4, "section_gap"),
     LayoutRole.SIDEBAR: LayoutRecipe(("section_padding",) * 4, "gap_small"),
     LayoutRole.ALERT: LayoutRecipe(("section_gap",) * 4, "gap_small"),
     LayoutRole.DIALOG: LayoutRecipe(("card_margin",) * 4, "gap_small"),
@@ -308,7 +322,7 @@ FIELD_ICON_COLORS = MappingProxyType({
     VisualState.DISABLED: "disabled_text",
 })
 BUTTON_RECIPES = MappingProxyType({
-    ButtonVariant.SECONDARY: _recipes(ColorRecipe("surface", "text", "border"), ColorRecipe("hover", "text", "accent"),
+    ButtonVariant.SECONDARY: _recipes(ColorRecipe("surface", "text", "border"), ColorRecipe("hover", "text", "border"),
                                      ColorRecipe("selection", "selection_text", "accent"), DISABLED_RECIPE),
     ButtonVariant.PRIMARY: _recipes(ColorRecipe("accent", "on_accent", "accent"), ColorRecipe("accent_hover", "on_accent", "accent_hover"),
                                    ColorRecipe("accent_hover", "on_accent", "accent_hover"), DISABLED_RECIPE),
@@ -318,7 +332,7 @@ BUTTON_RECIPES = MappingProxyType({
                                       ColorRecipe("selection", "selection_text", "selection"), DISABLED_RECIPE),
     ButtonVariant.FIELD_ACTION: _recipes(ColorRecipe("surface", "muted", "surface"), ColorRecipe("hover", "text", "hover"),
                                         ColorRecipe("selection", "selection_text", "selection"), DISABLED_RECIPE),
-    ButtonVariant.TOOL: _recipes(ColorRecipe("subtle", "text", "subtle"), ColorRecipe("hover", "text", "hover"),
+    ButtonVariant.TOOL: _recipes(ColorRecipe("subtle", "text", "subtle"), ColorRecipe("tool_hover", "text", "tool_hover"),
                                 ColorRecipe("selection", "selection_text", "selection"),
                                 ColorRecipe("subtle", "disabled_text", "subtle")),
 })
@@ -394,6 +408,7 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC,
         colors[role] = blend(background, neutral, COLOR_BLEND_WEIGHTS[role])
     muted_text = blend(background, foreground, COLOR_BLEND_WEIGHTS["disabled_text"])
     colors["disabled_text"] = legible_text(muted_text, colors["disabled_bg"])
+    colors["tool_hover"] = blend(secondary, foreground, COLOR_BLEND_WEIGHTS["hover"])
     colors["sidebar_hover"] = blend(colors["sidebar"], foreground, COLOR_BLEND_WEIGHTS["sidebar_hover"])
     colors["selection"] = blend(background, accent, COLOR_BLEND_WEIGHTS["selection"])
     colors["selection_text"] = legible_text(foreground, colors["selection"])

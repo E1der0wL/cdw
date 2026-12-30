@@ -319,10 +319,14 @@ def test_task_editor_restores_policy_and_resets_when_target_changes(application,
         dialog.tabs.setCurrentIndex(1)
         fields = dialog.destination
         assert fields.mode_combo.currentData() == WriteMode.REPLACE
+        assert not fields.empty_combo.isHidden() and not fields.replace_empty
+        fields.empty_combo.setCurrentIndex(1)
+        assert fields.values()[0].replace_empty
         assert not fields.conflict_combo.isHidden()
         assert fields.conflict_combo.currentData() == DuplicatePolicy.UPDATE
         fields.table_combo.setCurrentText("plain")
         assert fields.mode_combo.currentData() == WriteMode.APPEND
+        assert fields.empty_combo.isHidden() and not fields.replace_empty
         assert fields.mode_combo.isEnabled()
         assert fields.conflict_combo.isHidden()
         assert fields.values()[0].duplicate_policy == DuplicatePolicy.ERROR
@@ -659,18 +663,16 @@ def test_compound_primary_key_and_fixed_match_key(service, tmp_path):
             db.execute("INSERT INTO items VALUES (1,NULL,12)")
 
 
-def test_schema_keeps_headers_and_scrollbars_inside_the_rounded_frame(application, window):
+def test_schema_uses_the_tab_frame_without_an_inner_border(application, window):
     page = window.page(PageId.SQL)
     page.schema_action.trigger()
     editor = page.properties
     grid = editor.grid
-    style = window.theme.current
-    radius = style.metric("radius")
-    inset = radius + style.metric("border")
-
     def check_frame():
         application.processEvents()
-        bounds = grid.rect().adjusted(inset, radius, -inset, -inset)
+        assert grid.frameWidth() == 0 and grid.showGrid()
+        assert grid.width() == editor.toolbar.width()
+        bounds = grid.rect()
         assert grid.verticalHeader().x() == bounds.left()
         assert grid.horizontalHeader().y() == bounds.top()
         for child in (grid.viewport(), grid.horizontalHeader(), grid.verticalHeader(),
@@ -690,6 +692,97 @@ def test_schema_keeps_headers_and_scrollbars_inside_the_rounded_frame(applicatio
     check_frame()
     assert grid.horizontalScrollBar().isVisible()
     page.result_tabs.remove_properties(editor)
+
+
+def test_schema_target_joins_header_and_aligns_with_checks(application, window):
+    from qtpy.QtGui import QColor
+    from cdw.domain.appearance import AppearanceSettings, ThemeMode
+
+    window.resize(1960, 920)
+    data = window.page(PageId.SQL)
+    data.schema_action.trigger()
+    editor = data.properties
+    grid = editor.grid
+    assert grid.horizontalHeaderItem(grid.REQUIRED).text() == "필수 키"
+    for mode, scale in ((ThemeMode.DARK, 1), (ThemeMode.LIGHT, 1.25)):
+        window.theme.set_preferences(AppearanceSettings(mode=mode, ui_scale=scale))
+        for rows in (2, 30, 2):
+            grid.load([Column(f"field_{i}", "VARCHAR") for i in range(rows)])
+            idle(application, window)
+            QTest.qWait(50)
+            style = window.theme.current
+            assert grid.verticalScrollBar().isVisible() == (rows == 30)
+            assert editor.heading_icon.isVisible()
+            box = grid.batch.all_box
+            center = box.mapTo(editor, box.rect().center()).x()
+            icon = editor.heading_icon
+            assert abs(icon.mapTo(editor, icon.rect().center()).x() - center) <= 1
+            cell = grid.visualRect(grid.model().index(0, grid.INDEX))
+            edge = grid.viewport().mapTo(editor, cell.center()).x() + style.metric("check_size") // 2
+            name = editor.name_edit
+            assert abs(name.mapTo(editor, name.rect().topRight()).x() - edge) <= 1
+            assert editor.toolbar.geometry().bottom() + 1 == grid.y()
+            image = editor.grab().toImage()
+            ratio = image.devicePixelRatio()
+            w = image.width()
+            bottom = grid.rowViewportPosition(rows - 1) + grid.rowHeight(rows - 1)
+            end = grid.viewport().mapTo(editor, grid.viewport().rect().topLeft()).y()
+            end += min(grid.viewport().height(), bottom)
+            h = round(end * ratio)
+            frame = QColor(style.colors["table_header_line"])
+            right = round((grid.viewport().geometry().right() + 1) * ratio) - 1
+            for x in (0, w // 2, right):
+                assert image.pixelColor(x, 0) == image.pixelColor(x, h - 1) == frame
+            for x in (0, w - 1):
+                assert image.pixelColor(x, editor.toolbar.height() // 2) != frame
+            if rows == 2:
+                y = round(grid.viewport().mapTo(editor, cell.center()).y() * ratio)
+                for x in (0, w - 1):
+                    assert image.pixelColor(x, y) != frame
+                    assert image.pixelColor(x, y) != QColor(style.colors["table_grid"])
+                for x in (0, w // 2, w - 1):
+                    assert image.pixelColor(x, h) == image.pixelColor(w // 2, h) != frame
+                    assert image.pixelColor(x, image.height() - 1) != frame
+            divider = editor.target_divider
+            line = divider.x() + divider.width() // 2
+            assert line == grid.viewport().x() + grid.columnViewportPosition(grid.DEFAULT) - 1
+            for x in (0, w // 2, right):
+                assert image.pixelColor(x, round(grid.y() * ratio)) == frame
+            for y in (grid.y() - 1, grid.y() + style.metric("border")):
+                assert image.pixelColor(2, round(y * image.devicePixelRatio())) == QColor(style.colors["table_header"])
+    data.result_tabs.remove_properties(editor)
+
+
+def test_schema_hover_preserves_editor_focus_and_selection(application, window):
+    from qtpy.QtCore import QPoint
+
+    window.resize(1740, 900)
+    data = window.page(PageId.SQL)
+    editor = data.open_schema()
+    grid = editor.grid
+    grid.load([Column("a", "VARCHAR"), Column("b", "VARCHAR")])
+    idle(application, window)
+    QTest.qWait(150)
+    name = grid.cellWidget(0, grid.NAME)
+    name.setFocus()
+    grid.setCurrentCell(0, grid.NAME)
+    grid.clearSelection()
+    initial = grid.snapshot()
+    for column in (grid.NAME, grid.TYPE, grid.DEFAULT, grid.REQUIRED, grid.PRIMARY, grid.UNIQUE, grid.INDEX):
+        rect = grid.visualRect(grid.model().index(1, column))
+        # Include the grid lines that belong to the index but lie outside its editor.
+        for pos in (rect.center(), QPoint(rect.right() - 10, rect.center().y()),
+                    QPoint(rect.right() + 1, rect.center().y()), QPoint(rect.center().x(), rect.bottom() + 1)):
+            QTest.mouseMove(window.windowHandle(), grid.viewport().mapTo(window, pos))
+            application.processEvents()
+            assert grid.currentRow() == 0 and name.hasFocus(), (column, pos)
+            assert grid.batch.selected() == () and grid.batch.all_box.checkState() == Qt.Unchecked
+    assert grid.snapshot() == initial
+    other = grid.cellWidget(1, grid.NAME)
+    QTest.mouseClick(other, Qt.LeftButton)
+    assert other.hasFocus() and grid.currentRow() == 1
+    assert grid.batch.selected() == (1,)
+    data.result_tabs.remove_properties(editor)
 
 
 def test_schema_toolbars_and_cell_backgrounds(application, window):
@@ -719,7 +812,7 @@ def test_schema_toolbars_and_cell_backgrounds(application, window):
         for row in range(2):
             y = round((grid.rowViewportPosition(row) + 5) * scale)
             samples = {image.pixelColor(round((grid.columnViewportPosition(col) + 4) * scale), y).name()
-                       for col in (grid.NAME, grid.TYPE, grid.DEFAULT, grid.REQUIRED, grid.REMOVE)
+                       for col in (grid.NAME, grid.TYPE, grid.DEFAULT, grid.REQUIRED)
                        if not grid.isColumnHidden(col)}
             assert len(samples) == 1
             colors.append(samples.pop())
@@ -732,7 +825,9 @@ def test_schema_toolbars_and_cell_backgrounds(application, window):
     assert button.height() == default.kind.height() == default.height()
     assert button.geometry().right() == default.rect().right()
     assert default.kind.geometry().right() + 1 == button.x()
-    grid.cellWidget(1, grid.REMOVE).click()
+    grid.setCurrentCell(1, grid.NAME)
+    editor.row_actions.remove.click()
+    assert grid.rowCount() == 2
     check_rows()
     grid.load(columns, locked=True)
     check_rows()
@@ -804,6 +899,7 @@ def test_properties_tabs_isolate_sql_history_and_stage_schema(application, windo
     assert not page.sql_editor.placeholderText()
     assert page.result_tabs.current_pane() is None and page.result_tabs.last_data() is pane
     assert page.sql_editor.catalog.ddl and page.results.find_bar.isHidden()
+    assert page.results.toolbar.find_button.isHidden()
     assert "ALTER TABLE" in page.sql_editor.catalog.complete("AL", 2)[1]
     sql = "CREATE TABLE jobs (id INT PRIMARY KEY, queue VARCHAR DEFAULT 'a,b')"
     page.sql_editor.setPlainText(sql)
@@ -816,6 +912,7 @@ def test_properties_tabs_isolate_sql_history_and_stage_schema(application, windo
     page.result_tabs.setCurrentWidget(pane)
     assert page.sql_editor.toPlainText() == "SELECT 42 AS id" and page.save_sql_button.isVisible()
     assert not page.sql_editor.catalog.ddl and page.database_button.isVisible()
+    assert page.results.toolbar.find_button.isVisible()
     page.result_tabs.setCurrentWidget(editor)
     assert page.sql_editor.toPlainText() == sql and not page.database_button.isVisible()
     editor.save_button.click()
@@ -911,6 +1008,7 @@ def test_properties_rename_follows_open_data_and_warns_about_references(applicat
     assert not prop.dirty and page.open_schema(path, "history") is prop
     assert page.result_tabs.tabText(page.result_tabs.indexOf(pane)) == "history"
     assert pane.snapshot.main_table == "history" and pane.snapshot.result.rows[0][0] == 7
+    assert pane.snapshot.executed_sql.endswith(".main.history;")
     assert [t.display_name for t in page.schema_tree.tables if t.storage_key == path] == ["history"]
     staged = service.run_editor_sql(None, "UPDATE history SET val=9", sheets=page.result_tabs.editor_sheets())
     assert staged.snapshot.id == pane.snapshot.id and staged.grid.cell(0, 2) == 9
@@ -940,3 +1038,30 @@ def test_schema_rename_checks_conflicts_and_rolls_back_failed_alter(service, tmp
         service.save_schema(path, draft, old)
     with duckdb.connect(path, read_only=True) as db:
         assert db.execute("FROM archived").fetchall() == [(1, "one", 4)]
+
+
+def test_schema_row_actions_move_selection_and_protect_keys(application, window):
+    page = window.page(PageId.SQL)
+    page.schema_action.trigger()
+    editor = page.properties
+    grid, tools = editor.grid, editor.row_actions
+    try:
+        columns = (Column("id", "BIGINT", primary_key=True), Column("label", "VARCHAR"))
+        grid.load(columns, originals=columns)
+        grid.setCurrentCell(0, grid.NAME)
+        assert not tools.remove.isEnabled() and not tools.down.isEnabled()
+        grid.setCurrentCell(1, grid.NAME)
+        assert tools.remove.isEnabled() and not tools.up.isEnabled()
+        tools.add.click()
+        grid.cellWidget(2, grid.NAME).setText("a")
+        assert not tools.up.isEnabled()
+        tools.add.click()
+        grid.cellWidget(3, grid.NAME).setText("b")
+        assert tools.up.isEnabled() and not tools.down.isEnabled()
+        tools.up.click()
+        assert grid.currentRow() == 2 and grid.cellWidget(2, grid.NAME).text() == "b"
+        assert not tools.up.isEnabled()
+        tools.remove.click()
+        assert grid.rowCount() == 3 and grid.cellWidget(2, grid.NAME).text() == "a"
+    finally:
+        page.result_tabs.remove_properties(editor)

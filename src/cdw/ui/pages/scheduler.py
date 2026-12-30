@@ -5,6 +5,7 @@ from qtpy.QtWidgets import QDialog
 
 from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
+from cdw.ui.context_menu import Command, bind_rows, selection_commands
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, TextRole
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
@@ -82,6 +83,7 @@ class SchedulerPage(BasePage):
         self.content.addWidget(sections, 1)
         self.feedback = CdwLabel(role=TextRole.ERROR, theme=self.theme)
         self.feedback.setWordWrap(True)
+        self.feedback.hide()
         self.content.addWidget(self.feedback)
 
         self.start_button.clicked.connect(self.start_server)
@@ -95,6 +97,14 @@ class SchedulerPage(BasePage):
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda *_: self.edit_schedule())
         self.history_table.cellDoubleClicked.connect(self._show_run)
+        bind_rows(self.table, lambda row: [
+            self.run_button, self.edit_button, self.pause_button, None,
+            self.new_button, self.refresh_button, None, self.delete_button,
+        ] if row >= 0 else [self.new_button, self.refresh_button])
+        bind_rows(self.history_table, lambda row: [
+            Command(tr("schedule.ui.history_title"), IconName.DOCUMENT, lambda: self._show_run(row, 0)),
+            *selection_commands(self.history_table), None, self.refresh_button,
+        ] if row >= 0 else [self.refresh_button])
 
     def on_enter(self):
         self.refresh()
@@ -124,6 +134,7 @@ class SchedulerPage(BasePage):
     def _failure(self, exc):
         detail = f"{exc}\n{exc.details}" if isinstance(exc, CdwError) else str(exc)
         self.feedback.setText(tr("schedule.ui.failed").format(details=detail.strip()))
+        self.feedback.show()
 
     def _poll(self):
         if self._server_action is None:
@@ -157,6 +168,7 @@ class SchedulerPage(BasePage):
             self.summary.setText(tr("schedule.ui.count").format(count=count) if count else tr("schedule.ui.empty"))
             self.history_hint.setVisible(not self._tables.history)
             self.feedback.clear()
+            self.feedback.hide()
         except (CdwError, ValueError, OSError) as exc:
             self._online = False
             self._failure(exc)
@@ -180,6 +192,7 @@ class SchedulerPage(BasePage):
         self.server_activity.emit(message)
         self.server_state.setText(status)
         self.feedback.clear()
+        self.feedback.hide()
         self._selection_changed()
         QThreadPool.globalInstance().start(action)
 

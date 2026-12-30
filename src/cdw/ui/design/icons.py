@@ -41,6 +41,11 @@ class IconName(StrEnum):
     RESTORE = "window-restore"
     FOLDER = "folder-open"
     DOCUMENT = "document-text"
+    COPY = "copy"
+    CUT = "cut"
+    PASTE = "paste"
+    SELECT_ALL = "select-all"
+    CLEAR = "clear"
     SAVE = "save"
     UNDO = "undo"
     REDO = "redo"
@@ -85,6 +90,12 @@ WINDOW_PATHS = {
 
 # Original CDW paths use the same 24-unit grid as the bundled icons.
 WORKSPACE_PATHS = {
+    IconName.COPY: "M8 8h12v13H8zM4 16V3h12v2",
+    IconName.CUT: ("M9 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
+                   "M8.5 8.5 21 20M8.5 15.5 21 4"),
+    IconName.PASTE: "M8 5H5v16h14V5h-3M8 3h8v4H8zM9 12h6m-6 4h6",
+    IconName.SELECT_ALL: "M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M8 8h8v8H8z",
+    IconName.CLEAR: "M3 14 14 3l7 7-10 11H9zM8 9l8 7m-5 5h10",
     IconName.HASH: "M10 3 6 21M18 3l-4 18M4 9h17M3 15h17",
     IconName.DATABASE_ADD: ("M2 6a8 3.5 0 1 0 16 0 8 3.5 0 1 0-16 0M2 6v11c0 2 3 3.5 8 3.5"
                             "M2 11.5c0 2 3 3.5 9 3.5M18 6v4M17 13v9m-4.5-4.5h9"),

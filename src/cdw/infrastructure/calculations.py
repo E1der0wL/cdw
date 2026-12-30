@@ -303,7 +303,15 @@ def apply_calculations(frame, specs, context, *, hidden_types=None):
     with private_engine() as db:
         for spec in specs:
             table = calculate_table(db, table, spec, context)
-    hidden = [spec.name for spec in specs if spec.hidden]
-    if hidden_types is not None:
-        hidden_types.update((name, str(table.schema.field(name).type)) for name in hidden)
-    return pl.from_arrow(table.drop(hidden))
+    # Evaluate in definition order. Only the final projection changes display order.
+    names = list(frame.columns)
+    placements = {}
+    for spec in specs:
+        if spec.hidden:
+            if hidden_types is not None:
+                hidden_types[spec.name] = str(table.schema.field(spec.name).type)
+            continue
+        names.insert(spec.insertion_index(names, placements=placements), spec.name)
+        if spec.position_key is not None:
+            placements[spec.name] = spec.position_key
+    return pl.from_arrow(table.select(names))

@@ -22,7 +22,10 @@ class MessageAction:
                             destructive=True, cancel=tr("alert.continue"))
     SAVE_STEPS = Confirmation(tr("alert.save_steps_title"), tr("alert.save_steps"), IconName.SAVE,
                               destructive=True, cancel=tr("alert.continue"))
+    MAKE_TASK = Confirmation(tr("plan.make_task"), tr("plan.make_task"), IconName.ADD)
     SAVE_TASK = Confirmation(tr("alert.save_task_title"), tr("alert.save_task"), IconName.SAVE)
+    REPLACE_CHANGED = Confirmation(tr("upload.conflict_title"), tr("alert.replace"), IconName.REPLACE,
+                                   destructive=True)
     REPLACE_TABLE = Confirmation(tr("alert.replace_table_title"), tr("alert.replace"), IconName.REPLACE,
                                  destructive=True)
     REPLACE_COLUMNS = Confirmation(tr("alert.replace_columns_title"), tr("alert.replace"), IconName.REPLACE,

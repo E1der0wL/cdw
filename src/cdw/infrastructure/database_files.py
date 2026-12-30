@@ -15,7 +15,7 @@ from cdw.infrastructure.duckdb_session import (
     INTERNAL_SCHEMA, MAIN_SCHEMA, MEMORY_TARGET, RESULT_SCHEMA, qualified, quote_identifier, quote_literal, transaction,
 )
 from cdw.infrastructure.unique_keys import write_archive_rows
-from cdw.infrastructure.table_schema import collect_rows, define_table, managed_id, read_schema, registered_tables, row_count
+from cdw.infrastructure.table_schema import collect_rows, define_table, managed_id, read_schema, registered_tables, row_count, table_stamp
 
 
 class DatabaseFiles:
@@ -99,20 +99,26 @@ class DatabaseFiles:
         with self._open(path) as (db, catalog, _):
             return row_count(db, catalog, name)
 
-    def collect(self, target, sql, parameters, protected, revision=None, *, upload=None):
+    def table_stamp(self, path, name):
+        with self._open(path) as (db, catalog, _):
+            return table_stamp(db, qualified(catalog, MAIN_SCHEMA, name))
+
+    def collect(self, target, sql, parameters, protected, revision=None, *, upload=None, refresh=None, validate_only=False):
         with self._open(target.path, writing=True, existing=True, protected=protected) as (db, catalog, destination):
             with transaction(db):
-                collect_rows(db, catalog, target, sql, parameters, revision, upload=upload)
-            if self.session.linked_catalog(destination):
+                collect_rows(db, catalog, target, sql, parameters, revision, upload=upload, validate_only=validate_only)
+                result = refresh(db) if refresh else str(destination)
+            if not validate_only and self.session.linked_catalog(destination):
                 self.session.record_change(catalog, MAIN_SCHEMA, target.table)
-            return str(destination)
+            return result
 
     def collect_arrow(self, target, data, protected):
         db = self.session.connection(MEMORY_TARGET, create=False)
         alias = "_cdw_output_" + uuid4().hex
         db.register(alias, data)
         try:
-            return self.collect(target, f"SELECT * FROM {alias}", (), protected)
+            return self.collect(target, f"SELECT * FROM {alias}", (), protected,
+                                validate_only=data.num_rows == 0 and not target.replace_empty)
         finally:
             db.unregister(alias)
 

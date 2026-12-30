@@ -127,13 +127,13 @@ class FindBar(CdwWidget):
         self.count.setMinimumWidth(self.count.fontMetrics().horizontalAdvance(tr("find.invalid")))
 
     def _launch(self):
-        self.open_find()
+        if self.isHidden():
+            self.open_find()
+        else:
+            self.close_find()
 
     def open_find(self, replace=False):
-        if not self.launcher.isCheckable():
-            self.launcher.hide()
-        else:
-            self.launcher.setChecked(True)
+        self.launcher.setChecked(True)
         self.show()
         if replace:
             self._expand(True)
@@ -144,7 +144,6 @@ class FindBar(CdwWidget):
     def close_find(self):
         self.hide()
         self.launcher.setChecked(False)
-        self.launcher.show()
         self.refresh()
         if self.table is not None:
             self.table.setFocus()

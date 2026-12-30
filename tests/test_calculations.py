@@ -22,7 +22,7 @@ from cdw.infrastructure.plan_engine import PlanEngine
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.calculations import CalculationDialog
 from cdw.ui.option_form import OptionForm, OptionHeading
-from cdw.ui.widgets import OptionButtons
+from cdw.ui.widgets import CdwDivider, OptionButtons
 from cdw.ui.parameters import ParameterDialog
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_editor import PresetEditor
@@ -64,7 +64,8 @@ def test_preset_to_task_and_database(service, tmp_path):
     service.save_schema(path, TableSchema("items", tuple(Column(name, kind) for name, kind in (
         ("JOBID", "BIGINT"), ("SUBMIT_TIME", "TIMESTAMP"), ("EXPIRY_TIME", "TIMESTAMP"),
         ("result", "INTEGER"), ("counted", "BIGINT"), ("due", "TIMESTAMP")))))
-    plan = TaskPlan((PlanSource("jobs", preset_id=p.id),), steps, destination=Destination(path, "items"))
+    plan = TaskPlan((PlanSource("jobs", preset_id=p.id),), steps, destination=Destination(
+        path, "items", table_id=service.table_schema(path, "items").table_id))
     saved = service.tasks.save_task(save_task(plan))
     assert service.tasks.get_task(saved.id).plan == plan
     result = service.tasks.preview_plan(plan)[0]
@@ -152,7 +153,8 @@ def test_visual_columns_in_preset_sheet_and_saved_task(service, tmp_path):
                                                  Column("FLAG", "VARCHAR"))))
     steps = (dict(kind="calculate", name="named", input="jobs", calculation=filename.to_dict()),
              dict(kind="calculate", name="flagged", input="named", calculation=flag.to_dict()))
-    plan = TaskPlan((PlanSource("jobs", preset_id=base.id),), steps, destination=Destination(path, "logs"))
+    plan = TaskPlan((PlanSource("jobs", preset_id=base.id),), steps, destination=Destination(
+        path, "logs", table_id=service.table_schema(path, "logs").table_id))
     saved = service.tasks.save_task(save_task(plan))
     assert service.tasks.get_task(saved.id).plan == plan
     assert tuple(service.tasks.preview_plan(plan)[0].rows) == expected
@@ -257,6 +259,7 @@ def test_option_forms_share_sections_and_actions(application, window):
             dialog.show()
             QTest.qWait(50)
             assert isinstance(dialog.form, OptionForm)
+            assert not dialog.findChildren(CdwDivider)
             headings = sorted(dialog.findChildren(OptionHeading), key=lambda h: h.mapTo(dialog, h.rect().topLeft()).y())
             expected = ["수집 설정", "인자"] if dialog is collect else ["열 설정", "계산 과정", "출력 처리"]
             assert [h.text() for h in headings] == expected
@@ -266,8 +269,11 @@ def test_option_forms_share_sections_and_actions(application, window):
                 previous = (column.fields if dialog is column else step.calculation).mode
             top = headings[1].mapTo(dialog, headings[1].contentsRect().topLeft()).y()
             bottom = previous.mapTo(dialog, previous.rect().bottomLeft()).y()
-            assert top - bottom - 1 == dialog.theme.current.metric("option_section_gap")
+            assert top - bottom - 1 == dialog.theme.current.metric("section_gap")
             buttons = dialog.findChild(OptionButtons)
+            if dialog is column:
+                gap = buttons.y() - dialog.form_scroll.geometry().bottom() - 1
+                assert gap == dialog.theme.current.metric("section_gap") + 2 * dialog.content.spacing()
             cancel, = [b for b in buttons.buttons() if buttons.buttonRole(b) == buttons.ButtonRole.RejectRole]
             assert cancel.x() < dialog.submit_button.x()
             assert dialog.submit_button.isDefault()

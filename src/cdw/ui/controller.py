@@ -18,6 +18,7 @@ from cdw.domain.workspace import CopyFormat
 
 class Operation(StrEnum):
     BOOT = "boot"
+    RESTORE = "restore"
     COLLECT = "collect"
     BATCH = "batch"
     CONTEXT = "context"

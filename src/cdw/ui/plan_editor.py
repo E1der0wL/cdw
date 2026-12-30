@@ -1,14 +1,14 @@
 """Build a named graph of sources and steps. Preview never invokes the final action."""
 import threading
 from dataclasses import dataclass, replace
-from pathlib import Path
 
-from qtpy.QtCore import QSignalBlocker, QThreadPool, QTimer, Qt, Signal, Slot
-from qtpy.QtWidgets import QApplication, QSizePolicy, QTableWidgetItem
+from qtpy.QtCore import QEvent, QThreadPool, QTimer, Qt, Signal, Slot
+from qtpy.QtWidgets import QApplication, QSizePolicy
 
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.i18n import tr
+from cdw.ui.context_menu import Command, bind_readonly, bind_rows
 from cdw.ui.database_dialogs import TaskSourceDialog
 from cdw.ui.parameters import add_parameter_row
 from cdw.ui.design.icons import IconName
@@ -21,7 +21,7 @@ from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import CdwResultTableView
 from cdw.ui.background import ServerAction
 from cdw.ui.workspace_toolbar import ToolbarActionEdit
-from cdw.ui.widgets import (CdwIconButton, CdwLabel, CdwLineEdit,
+from cdw.ui.widgets import (CdwButton, CdwHBoxLayout, CdwIconButton, CdwLabel, CdwLineEdit,
                             CdwMessageBox, CdwSectionSplitter,
                             CdwVBoxLayout, CdwWidget)
 
@@ -92,11 +92,14 @@ class PlanEditor(CdwWidget):
         self.steps = list(plan.steps) if plan else []
         self.schemas = {}
         self._output_columns = ()
+        self.output_rows = 0
         self.worker = None
         self._editing = None
         self._validated = None
         self._schema_plan = None
+        self._final_preview = None
         self._displayed_plan = None
+        self._preferred_source = None
         self._unused = ()
         self._pending = None
         self._refresh_steps = False
@@ -104,24 +107,21 @@ class PlanEditor(CdwWidget):
         self._used = False
         self._build()
         self._refresh()
-        self.theme.changed.connect(self._source_icons)
 
     def _build(self):
-        layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
+        layout = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=self.theme)
         self.sidebar = PlanSidebar(theme=self.theme)
         sources = self.sidebar.sources.header
-        self.source_table = self.sidebar.sources.table
+        self.source_list = self.sidebar.sources.items
         self.load_button = self._icon(sources, IconName.REFRESH, tr("plan.load"),
                                       lambda: self.run_preview(refresh=True))
-        self._icon(sources, IconName.ADD, tr("common.add"), lambda: self.source())
+        self.add_source_button = self._icon(sources, IconName.ADD, tr("common.add"), lambda: self.source())
         self.edit_source_button = self._icon(sources, IconName.EDIT, tr("common.edit"), lambda: self.source(True))
         self.delete_source_button = self._icon(sources, IconName.DELETE, tr("common.delete"), self.delete_source)
-        self.source_table.currentCellChanged.connect(self._source_controls)
-        self.source_table.cellDoubleClicked.connect(lambda *_: self.source(True))
+        self.source_list.currentRowChanged.connect(self._source_controls)
+        self.source_list.itemDoubleClicked.connect(lambda *_: self.source(True))
         steps = self.sidebar.steps.header
-        self.step_table = self.sidebar.steps.table
-        for column in (0, 1):
-            self.step_table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
+        self.step_list = self.sidebar.steps.items
         self.add_step_button = self._icon(steps, IconName.ADD, tr("plan.add_step"), self.add_step)
         self.step_buttons = [
             self._icon(steps, IconName.EDIT, tr("common.edit"), self.edit),
@@ -129,13 +129,15 @@ class PlanEditor(CdwWidget):
             self._icon(steps, IconName.CHEVRON_DOWN, tr("plan.up"), lambda: self.move(-1), rotation=180),
             self._icon(steps, IconName.CHEVRON_DOWN, tr("plan.down"), lambda: self.move(1)),
         ]
-        self.step_table.currentCellChanged.connect(self._step_controls)
-        self.step_table.itemChanged.connect(self._toggle_step)
-        self.step_table.cellDoubleClicked.connect(lambda row, column: self.edit_sql(row) if column else None)
+        self.step_list.currentRowChanged.connect(self._step_controls)
+        self.step_list.itemChanged.connect(self._toggle_step)
+        self.step_list.doubleClicked.connect(lambda index: self.edit_sql(index.row()))
         self.inspect_timer = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval())
         self.inspect_timer.timeout.connect(self._inspect)
-        self.step_table.cellClicked.connect(self._queue_step)
-        self.source_table.cellClicked.connect(self._queue_inspection)
+        self.step_list.clicked.connect(lambda index: self._queue_step(index.row()))
+        self.source_list.clicked.connect(self._queue_inspection)
+        bind_rows(self.source_list, self._source_menu)
+        bind_rows(self.step_list, self._step_menu)
 
         self.sql_panel = SqlEditorPanel(theme=self.theme)
         self.sql_panel.requested.connect(self.configure)
@@ -163,20 +165,68 @@ class PlanEditor(CdwWidget):
         self.sql.textChanged.connect(self._sql_changed)
         self.preview = CdwResultTableView(theme=self.theme)
         self.preview.setModel(ResultTableModel(self.preview, theme=self.theme))
+        self.preview.model().modelReset.connect(self._sync_preview_frame)
+        self._sync_preview_frame()
+        bind_readonly(self.preview)
         results = CdwWidget(theme=self.theme)
-        preview_layout = CdwVBoxLayout(results, role=LayoutRole.SECTION, theme=self.theme)
+        preview_layout = CdwVBoxLayout(results, role=LayoutRole.ROW, theme=self.theme)
+        self.status = CdwLabel(theme=self.theme)
+        self.status.setWordWrap(True)
+        self.status.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.status.setTextFormat(Qt.PlainText)
+        summary = CdwHBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
+        summary.addWidget(self.status, 1)
+        self.compare_button = CdwButton(variant=ButtonVariant.TOOL, theme=self.theme)
+        self.compare_button.clicked.connect(self._compare)
+        summary.addWidget(self.compare_button)
+        preview_layout.addLayout(summary)
+        self._set_status(tr("plan.hint") if self.sources else "")
         preview_layout.addWidget(self.preview, 1)
         self.split = self.sql_panel.split_with(results, self.INITIAL_SPLIT, "plan_query_split")
         self.workspace_split = CdwSectionSplitter(Qt.Horizontal, self.sidebar, self.split,
                                                   self.SIDEBAR_SPLIT, theme=self.theme)
         layout.addWidget(self.workspace_split, 1)
-        self.status = CdwLabel(tr("plan.hint") if self.sources else "", theme=self.theme)
-        self.status.setWordWrap(True)
-        self.status.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.status)
 
-    def _source_controls(self, *_):
-        selected = 0 <= self.source_table.currentRow() < len(self.sources)
+    def _sync_preview_frame(self):
+        view = self.preview
+        empty = not view.model().rowCount()
+        if view.property("cdwEmptyPreview") == empty:
+            return
+        view.setProperty("cdwEmptyPreview", empty)
+        view.style().unpolish(view)
+        view.style().polish(view)
+        # QFrame caches its viewport inset until Qt delivers a style change.
+        QApplication.sendEvent(view, QEvent(QEvent.StyleChange))
+
+    def _set_status(self, text):
+        self.compare_button.hide()
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+
+    def _source_menu(self, row):
+        self.inspect_timer.stop()
+        if self.worker:
+            return []
+        if row < 0:
+            return [self.add_source_button, self.load_button]
+        preview = Command(tr("common.preview"), IconName.TABLE, lambda: self._inspect_source(row))
+        return [preview, self.edit_source_button, None, self.add_source_button, self.load_button,
+                None, self.delete_source_button]
+
+    def _step_menu(self, row):
+        self.inspect_timer.stop()
+        if self.worker:
+            return []
+        if row < 0:
+            return [self.add_step_button]
+        edit, delete, up, down = self.step_buttons
+        preview = Command(tr("common.preview"), IconName.TABLE, lambda: self._preview_through(row))
+        return [preview, edit, self.add_step_button, None, up, down, None, delete]
+
+    def _source_controls(self, *_, reset=False):
+        row = self.source_list.currentRow()
+        selected = 0 <= row < len(self.sources)
+        self._preferred_source = self.sources[row].alias if selected and not reset else None
         self.edit_source_button.setEnabled(selected)
         self.delete_source_button.setEnabled(selected)
 
@@ -186,7 +236,8 @@ class PlanEditor(CdwWidget):
         layout.addWidget(button)
         return button
 
-    def _base_name(self):
+    @property
+    def output_name(self):
         return next((s["name"] for s in reversed(self.steps) if s.get("enabled", True)),
                     self.sources[0].alias if self.sources else None)
 
@@ -211,23 +262,21 @@ class PlanEditor(CdwWidget):
         self.apply_button.setEnabled(bool(has_sql and self.step_name.text().strip()))
 
     def _step_controls(self, *_):
-        index = self.step_table.currentRow()
+        index = self.step_list.currentRow()
         selected = 0 <= index < len(self.steps)
         self.add_step_button.setEnabled(bool(self.sources))
-        if not self.steps and self.step_table.hasFocus():
-            self.source_table.setFocus()
-        self.step_table.setEnabled(bool(self.steps))
+        if not self.steps and self.step_list.hasFocus():
+            self.source_list.setFocus()
+        self.step_list.setEnabled(bool(self.sources))
         movable = selected and self._editing is None
         for button, enabled in zip(self.step_buttons, (selected, movable, movable and index > 0,
                                                        movable and index+1 < len(self.steps))):
             if not enabled and button.hasFocus():
-                (self.step_table if self.steps else self.source_table).setFocus()
+                (self.step_list if self.steps else self.source_list).setFocus()
             button.setEnabled(enabled)
 
     def _toggle_step(self, item):
-        if item.column() != 0:
-            return
-        index = item.row()
+        index = self.step_list.row(item)
         step = self.steps[index]
         enabled = item.checkState() == Qt.Checked
         if enabled == step.get("enabled", True):
@@ -236,13 +285,14 @@ class PlanEditor(CdwWidget):
         self.steps[index] = dict(step, enabled=enabled)
         self.schemas = {s.alias: self.schemas[s.alias] for s in self.sources if s.alias in self.schemas}
         self._update_catalog()
+        self._mark_output()
         if self.worker:
             self._refresh_steps = True
         else:
             self.run_preview()
 
     def _sql_step(self, name):
-        base = self.steps[self._editing.index]["input"] if self._editing else self._base_name()
+        base = self.steps[self._editing.index]["input"] if self._editing else self.output_name
         return dict(kind="sql", name=name, input=base, sql=self.sql.toPlainText())
 
     def _draft_steps(self):
@@ -259,7 +309,7 @@ class PlanEditor(CdwWidget):
         taken = {s.alias.casefold() for s in self.sources}
         taken.update(s["name"].casefold() for i, s in enumerate(self.steps) if i != index)
         if name.casefold() in taken:
-            self.status.setText(tr("plan.duplicate"))
+            self._set_status(tr("plan.duplicate"))
             self.step_name.setFocus()
             self.step_name.selectAll()
             return
@@ -273,7 +323,7 @@ class PlanEditor(CdwWidget):
         try:
             steps = self._renamed(self.steps, old["name"], name, index + 1)
         except ValueError as exc:
-            self.status.setText(str(exc))
+            self._set_status(str(exc))
             return
         if self.sql.toPlainText() == self._editing.original_sql:
             steps[index] = dict(old, name=name)
@@ -298,7 +348,7 @@ class PlanEditor(CdwWidget):
             plan = TaskPlan(tuple(self.sources), tuple(steps))
             self.service.plan_sql(self.sources, steps)
         except (CdwError, ValueError, KeyError) as exc:
-            self.status.setText(str(exc))
+            self._set_status(str(exc))
             return
 
         def accept():
@@ -308,7 +358,7 @@ class PlanEditor(CdwWidget):
                 self._finish_edit()
             self._refresh()
             if not applying and index >= 0:
-                self.step_table.selectRow(index)
+                self.step_list.setCurrentRow(index)
             self._show_status(tr("plan.all_steps"))
 
         self.run_preview(steps=plan.steps, then=accept)
@@ -322,35 +372,21 @@ class PlanEditor(CdwWidget):
         names.extend(s["name"] for s in self.steps[:stop] if s.get("enabled", True))
         self.sql.set_catalog({(name,): tuple(self.schemas.get(name, ())) for name in names})
 
-    def _source_icons(self):
-        color = self.theme.current.colors["muted"]
-        for row, source in enumerate(self.sources):
-            icon = IconName.TERMINAL if source.preset_id else IconName.DATABASE
-            self.source_table.item(row, 0).setIcon(self.theme.icons.icon(icon, color))
+    def _mark_output(self):
+        for view in (self.source_list, self.step_list):
+            view.output_name = self.output_name
+            view.viewport().update()
 
     def _refresh(self):
         self._update_catalog()
-        for table, rows in (
-            (self.source_table, [(s.alias, Path(s.path).name if s.path else tr("common.preset")) for s in self.sources]),
-            (self.step_table, [("", str(i), s["name"]) for i, s in enumerate(self.steps, 1)])):
-            with QSignalBlocker(table):
-                table.setRowCount(len(rows))
-                for i, values in enumerate(rows):
-                    for j, value in enumerate(values):
-                        item = QTableWidgetItem(value)
-                        if table is self.step_table and j == 0:
-                            item.setCheckState(Qt.Checked if self.steps[i].get("enabled", True) else Qt.Unchecked)
-                        elif table is self.step_table and j == 1:
-                            item.setTextAlignment(Qt.AlignCenter)
-                        table.setItem(i, j, item)
-            if table is self.source_table:
-                self._source_icons()
-            table.fit_columns(fill_column=2 if table is self.step_table else None)
+        self.source_list.populate(self.sources)
+        self.step_list.populate(self.steps)
+        self._mark_output()
         self.actions.setEnabled(bool(self.schemas))
         self._step_controls()
         self._sql_controls()
         self.load_button.setEnabled(bool(self.sources))
-        self._source_controls()
+        self._source_controls(reset=True)
 
     def _commit(self, sources, steps, *, source_index=None):
         self.inspect_timer.stop()
@@ -359,12 +395,13 @@ class PlanEditor(CdwWidget):
                 TaskPlan(tuple(sources), tuple(steps))
                 self.service.plan_sql(sources, steps)
         except (CdwError, ValueError, KeyError) as exc:
-            self.status.setText(str(exc))
+            self._set_status(str(exc))
             return
         sources_changed = sources != self.sources
         appended = bool(self.sources and source_index == len(self.sources) and sources[:-1] == self.sources)
         self.sources, self.steps = sources, steps
         if sources_changed:
+            self._final_preview = None
             self.schemas = {}
             self._output_columns = ()
         self._refresh()
@@ -374,13 +411,13 @@ class PlanEditor(CdwWidget):
             self._displayed_plan = None
             self._finish_edit()
             self.preview.model().set_result(None)
-            self.status.clear()
+            self._set_status("")
             self.service.clear_preview()
             return
         if source_index is not None:
-            self.source_table.selectRow(source_index)
+            self.source_list.setCurrentRow(source_index)
         if sources_changed and source_index is None and not self._used:
-            self.status.setText(tr("plan.hint"))
+            self._set_status(tr("plan.hint"))
         elif appended and steps:
             # Validate the final query and refresh its catalog before showing the new cached input.
             self.run_preview(steps=tuple(steps), then=lambda: self.run_preview(steps=(), source=source_index))
@@ -391,7 +428,7 @@ class PlanEditor(CdwWidget):
 
     def source(self, edit=False):
         self.inspect_timer.stop()
-        index = self.source_table.currentRow() if edit else -1
+        index = self.source_list.currentRow() if edit else -1
         if edit and index < 0:
             return
         dialog = None
@@ -414,13 +451,13 @@ class PlanEditor(CdwWidget):
                     sources.append(item)
                 self._commit(sources, steps, source_index=index if edit else len(sources) - 1)
         except (CdwError, ValueError) as error:
-            self.status.setText(str(error))
+            self._set_status(str(error))
         finally:
             if dialog is not None:
                 dialog.deleteLater()
 
     def delete_source(self):
-        index = self.source_table.currentRow()
+        index = self.source_list.currentRow()
         if index >= 0:
             if len(self.sources) == 1 and not self.steps:
                 if not self._confirm_switch(tr("plan.discard_for_source")):
@@ -429,7 +466,7 @@ class PlanEditor(CdwWidget):
             self._commit(self.sources[:index] + self.sources[index + 1:], self.steps)
 
     def edit(self):
-        index = self.step_table.currentRow()
+        index = self.step_list.currentRow()
         if index >= 0:
             kind = self.steps[index]["kind"]
             if kind == "sql" or self._editing:
@@ -441,7 +478,7 @@ class PlanEditor(CdwWidget):
         if not self.has_unapplied_changes or CdwMessageBox.question(self, CdwMessageBox.Action.DISCARD, prompt) == CdwMessageBox.Yes:
             return True
         if self._editing:
-            self.step_table.selectRow(self._editing.index)
+            self.step_list.setCurrentRow(self._editing.index)
         self.sql_panel.focus_editor()
         return False
 
@@ -471,7 +508,7 @@ class PlanEditor(CdwWidget):
         try:
             text = self.service.editable_step_sql(step)
         except (CdwError, ValueError, KeyError) as error:
-            self.status.setText(str(error))
+            self._set_status(str(error))
             return
         if not self._confirm_switch(tr("plan.discard_for_edit").format(name=step["name"])):
             return
@@ -485,7 +522,7 @@ class PlanEditor(CdwWidget):
             return
         self.inspect_timer.stop()
         self.sql_panel.reset_chain()
-        self.step_table.selectRow(self._editing.index)
+        self.step_list.setCurrentRow(self._editing.index)
         self.step_name.setText(self.steps[self._editing.index]["name"])
         self.sql.setPlainText(self._editing.original_sql)
         self._restore_status()
@@ -510,7 +547,7 @@ class PlanEditor(CdwWidget):
 
     def _finish_edit(self):
         self._editing = None
-        self.step_table.setCurrentCell(-1, -1)
+        self.step_list.setCurrentRow(-1)
         self.step_name.clear()
         self.sql_panel.reset_chain()
         self.sql.clear()
@@ -521,7 +558,7 @@ class PlanEditor(CdwWidget):
         if self.preview.model().result is not None:
             self._show_status(self._result_title)
         else:
-            self.status.clear()
+            self._set_status("")
 
     def configure(self, kind, index=None):
         self.inspect_timer.stop()
@@ -538,10 +575,12 @@ class PlanEditor(CdwWidget):
             return
         schemas = {key: self.schemas[key] for key in refs}
         if index is None:
-            selected = self.source_table.currentRow()
-            right = self.sources[selected].alias if 0 <= selected < len(self.sources) else None
+            base = active[-1] if active else refs[0]
+            right = None
+            if not draft and self._preferred_source in schemas:
+                base, right = self._preferred_source, base
             register = None if draft or self.has_unapplied_changes else self._register_helper
-            step = self.sql_panel.prepare(kind, schemas, active[-1] if active else refs[0], right=right,
+            step = self.sql_panel.prepare(kind, schemas, base, right=right,
                                           reserved=[s["name"] for s in self.steps], on_register=register)
             if step is not None:
                 self._insert_sql([*draft, step])
@@ -554,7 +593,7 @@ class PlanEditor(CdwWidget):
                 steps[index] = dialog.step if self.steps[index].get("enabled", True) else dict(dialog.step, enabled=False)
                 self._validate_steps(steps, index)
         except ValueError as exc:
-            self.status.setText(str(exc))
+            self._set_status(str(exc))
         finally:
             dialog.deleteLater()
 
@@ -571,17 +610,17 @@ class PlanEditor(CdwWidget):
             reserved = [s.alias for s in self.sources] + [s["name"] for s in self.steps]
             self.sql_panel.insert(draft, reserved, render)
         except (CdwError, ValueError, KeyError) as exc:
-            self.status.setText(str(exc))
+            self._set_status(str(exc))
 
     def delete_step(self):
-        i = self.step_table.currentRow()
+        i = self.step_list.currentRow()
         if i >= 0:
             removed = self.steps[i]
             steps = change_reference(self.steps[:i] + self.steps[i+1:], removed["name"], removed["input"])
             self._validate_steps(steps, min(i, len(steps)-1))
 
     def move(self, delta):
-        index = self.step_table.currentRow()
+        index = self.step_list.currentRow()
         if index < 0 or not 0 <= index + delta < len(self.steps):
             return
         steps = self.steps.copy()
@@ -606,25 +645,31 @@ class PlanEditor(CdwWidget):
     def plan(self, destination=None):
         if not self.sources:
             return None
-        sql = self.service.plan_sql(self.sources, self.steps)
+        sql = self.service.plan_sql(self.sources, self.steps, schemas=self.schemas if self.validated else None)
         return TaskPlan(tuple(self.sources), tuple(self.steps), sql, destination)
 
     def _queue_inspection(self):
+        self._source_controls()
         if self.schemas:
             self._inspect_step = None
             self.inspect_timer.start()
 
-    def _queue_step(self, row, column):
+    def _queue_step(self, row):
         self.inspect_timer.stop()
-        if column and not self.worker:
+        if not self.worker:
             self._inspect_step = row
             self.inspect_timer.start()
 
     def _inspect(self):
         if self._inspect_step is not None:
             self._preview_through(self._inspect_step)
-        elif (row := self.source_table.currentRow()) >= 0:
-            self.run_preview(steps=(), source=row)
+        elif (row := self.source_list.currentRow()) >= 0:
+            self._inspect_source(row)
+
+    def _inspect_source(self, row):
+        source = self.sources[row]
+        cached = self.validated and source.alias in self.schemas
+        self.run_preview(steps=(), source=row, cached_source=cached, label=source.alias)
 
     def _preview_through(self, row):
         steps = tuple(self.steps[:row + 1])
@@ -639,7 +684,7 @@ class PlanEditor(CdwWidget):
         self.run_preview(steps=steps, label=label)
 
     def run_preview(self, *, refresh=False, steps=None, source=0, then=None, schema_only=False, label=None,
-                    final_only=False):
+                    final_only=False, cached_source=False):
         self.inspect_timer.stop()
         if self.worker or not self.sources:
             return
@@ -647,14 +692,19 @@ class PlanEditor(CdwWidget):
             preview = tuple(self.steps) if steps is None else steps
             plan = TaskPlan(tuple(self.sources), preview)
         except ValueError as exc:
-            self.status.setText(str(exc))
+            self._set_status(str(exc))
             return
-        self._validating = not schema_only and (preview == tuple(self.steps) or then is not None)
+        self._validating = not schema_only and not cached_source and (
+            preview == tuple(self.steps) or then is not None)
+        if refresh:
+            self.schemas = {}
         if refresh or (self._validating and then is None):
             self._validated = None
+            self._final_preview = None
         self._used = True
         self._pending = then
         self._running_plan = plan
+        self._running_source = plan.sources[source].alias if not plan.steps and steps is not None else None
         self.cancel = threading.Event()
         if label:
             self._label = label
@@ -663,17 +713,23 @@ class PlanEditor(CdwWidget):
         else:
             self._label = plan.steps[-1]["name"] if plan.steps else self.sources[source].alias
         if not schema_only and then is None:
-            self.status.clear()
+            self._set_status("")
             self.preview.model().set_result(None)
         service = self.service
         validating = self._validating
         cancel = self.cancel
 
         def preview_work():
-            value = service.preview_plan(plan, refresh, cancel=cancel, source_index=source,
-                                         schema_only=schema_only, final_only=final_only)
+            if cached_source:
+                value = service.preview_cached_source(plan, source, cancel)
+            else:
+                value = service.preview_plan(plan, refresh, cancel=cancel, source_index=source,
+                                             schema_only=schema_only, final_only=final_only)
             unused = service.unused_sources(plan) if validating and not cancel.is_set() else ()
-            return value, unused
+            rows = None
+            if validating:
+                rows = len(value[0].rows) if plan.steps else service.preview_source_rows(plan.sources[0])
+            return value, unused, rows
 
         self.worker = ServerAction(preview_work)
         self.worker.signals.completed.connect(self._completed, Qt.QueuedConnection)
@@ -698,31 +754,65 @@ class PlanEditor(CdwWidget):
             self.run_preview()
             return
         if self.cancel.is_set():
-            self.status.setText(str(CdwError(ErrorCode.CANCELLED)))
+            self._set_status(str(CdwError(ErrorCode.CANCELLED)))
             self.busyChanged.emit(False)
             return
         self.busyChanged.emit(False)
         if error:
-            self.status.setText(getattr(error, "details", "") or str(error))
+            self._set_status(getattr(error, "details", "") or str(error))
             return
-        (result, schemas, _, warnings), unused = value
+        (result, schemas, _, warnings), unused, rows = value
         if self._validating:
+            self.output_rows = rows
             self._unused = unused
             self._output_columns = (tuple(zip(result.columns, result.types, strict=True)) if self._running_plan.steps
                                     else tuple(schemas[self._running_plan.sources[0].alias].items()))
             self._validated = self._running_plan.sources, self._running_plan.steps
+            if self._running_plan.steps or self._running_source in (None, self._running_plan.sources[0].alias):
+                self._final_preview = result, warnings
+        elif (not self.steps and self.validated and result is not None
+              and self._running_source == self.output_name):
+            self._final_preview = result, warnings
         self._schema_plan = self._running_plan
         self.schemas.update(schemas)
         self._update_catalog()
         self.actions.setEnabled(True)
         if result is not None:
             self._displayed_plan = self._running_plan
+            self._preferred_source = self._running_source
             self._warnings = warnings
             self.preview.model().set_result(result)
             self.preview.fit_columns()
             self._show_status(self._label)
         if pending:
             pending()
+
+    def _comparison_index(self):
+        selected = self.source_list.currentRow()
+        if 0 <= selected < len(self.sources) and self.sources[selected].alias in self.schemas:
+            return selected
+        return next((i for i, s in enumerate(self.sources) if s.alias in self.schemas), None)
+
+    def _compare(self):
+        if self.worker or not self.validated or not self.sources:
+            return
+        self.inspect_timer.stop()
+        if not self._final_preview:
+            if not self.steps:
+                self._inspect_source(0)
+            return
+        result, warnings = self._final_preview
+        if self.preview.model().result is result:
+            row = self._comparison_index()
+            if row is not None:
+                self._inspect_source(row)
+        else:
+            self._displayed_plan = TaskPlan(*self._validated)
+            self._preferred_source = None
+            self._warnings = warnings
+            self.preview.model().set_result(result)
+            self.preview.fit_columns()
+            self._show_status(tr("plan.all_steps"))
 
     def _show_status(self, title):
         self._result_title = title
@@ -732,16 +822,24 @@ class PlanEditor(CdwWidget):
         if self._warnings:
             status += "   ·   " + ", ".join(self._warnings) + "   " + tr("plan.check_join")
         if self.validated and self.sources:
-            final = tr("plan.final_name").format(name=self._base_name())
-            if title == tr("plan.all_steps"):
+            final = tr("plan.final_name").format(name=self.output_name)
+            if self._final_preview and result is self._final_preview[0]:
                 status = final + status[len(title):]
             else:
-                status += "   ·   " + final
+                status += "   →   " + final + "   ·   " + label.format(
+                    rows=self.output_rows, cols=len(self._output_columns))
             if self._unused:
                 status += "   ·   " + tr("plan.unused").format(names=", ".join(self._unused))
-        self.status.setText(status)
+        self._set_status(status)
+        if self.validated and self.sources and (self._final_preview or not self.steps):
+            at_final = self._final_preview and result is self._final_preview[0]
+            row = self._comparison_index()
+            if not at_final or (row is not None and self.sources[row].alias != self.output_name):
+                self.compare_button.setText(tr("plan.show_source" if at_final else "plan.all_steps"))
+                self.compare_button.show()
 
     def dispose(self):
+        self._final_preview = None
         self.inspect_timer.stop()
         self.cancel_preview()
         if self._used:

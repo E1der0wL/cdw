@@ -12,6 +12,7 @@ import duckdb
 from cdw.domain.contracts import (
     CdwError, ErrorCode, Preset, QueryPolicy, QueryResult, StorageTarget,
 )
+from cdw.domain.plans import TableStamp
 from cdw.domain.workspace import QuerySnapshot, WorkspaceSource
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import (
@@ -24,6 +25,7 @@ from cdw.infrastructure.plan_sql import grouped
 from cdw.infrastructure.duckdb_mutations import Target, editable_source, save_cells, _target
 from cdw.infrastructure.editor_sql import execute_staged, sheet_views
 from cdw.infrastructure.duckdb_session import MEMORY_TARGET, transaction
+from cdw.infrastructure.table_schema import check_changes, table_stamp
 from cdw.infrastructure.sheet_store import apply_rows, materialize, transform
 
 
@@ -84,6 +86,7 @@ class _SnapshotState:
     index_column: str
     target: Target | None = None
     complete: bool = False
+    baseline: TableStamp | None = None
 
 
 @dataclass(frozen=True)
@@ -113,7 +116,7 @@ class SnapshotStore:
     def state(self, identifier):
         return self._snapshots.get(identifier)
 
-    def create(self, relation, title, started, cancel, target=None, *, complete=False) -> QuerySnapshot:
+    def create(self, relation, title, started, cancel, target=None, *, complete=False, sql="", views=None) -> QuerySnapshot:
         connection = self._session.engine
         path = self._session.linked_file(target.catalog) if target else ""
         if path and self._session.is_read_only(path):
@@ -142,8 +145,12 @@ class SnapshotStore:
             result = fetch_result(cursor, started, cancel, paged=True)
             snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "", path,
                                      main_table=target.name if path and target.schema == "main" else "",
-                                     whole_table=complete)
-            self._snapshots[snapshot_id] = _SnapshotState(snapshot, table, index_column, target, complete)
+                                     whole_table=complete, executed_sql=sql, from_editor=views is not None,
+                                     sheet_inputs=tuple((name, view.sheet.key or view.sheet.snapshot.id)
+                                                        for name, view in (views or {}).items()))
+            # Full results already keep the original rows. Only partial views need a separate baseline.
+            baseline = table_stamp(connection, target.sql) if snapshot.main_table and not complete else None
+            self._snapshots[snapshot_id] = _SnapshotState(snapshot, table, index_column, target, complete, baseline)
             return snapshot
         finally:
             if created and snapshot_id not in self._snapshots:
@@ -184,7 +191,7 @@ class SnapshotStore:
         # Old tabs must not write into a newly attached file with the same path and table IDs.
         for key, state in self._snapshots.items():
             if state.snapshot.editable_file == path:
-                snapshot = replace(state.snapshot, editable_table="", editable_file="")
+                snapshot = replace(state.snapshot, editable_table="", editable_file="", executed_sql="")
                 self._snapshots[key] = replace(state, snapshot=snapshot, target=None)
 
     def transform_sheet(self, grid, **options):
@@ -206,6 +213,31 @@ class SnapshotStore:
         self._snapshots[snapshot.id] = _SnapshotState(snapshot, table, index)
         return snapshot.id
 
+    def replacement_baseline(self, state):
+        if state.baseline is not None:
+            return state.baseline
+        if state.complete:
+            return table_stamp(self._session.engine, state.table, ordinal=state.index_column)
+        return None
+
+    def refresh_uploaded(self, db, state):
+        """Rebuild the original tab inside the write transaction, including DB defaults."""
+        started = time.monotonic()
+        target = _target(db, state.target.parts)
+        if target != state.target:
+            raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=state.target.name))
+        ordinal = quote_identifier(state.index_column)
+        db.execute(f"CREATE OR REPLACE TEMP TABLE {state.table} AS "
+                   f"SELECT row_number() OVER () - 1 AS {ordinal}, * FROM {target.sql}")
+        cursor = db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {state.table} ORDER BY {ordinal}")
+        result = fetch_result(cursor, started, None, paged=True)
+        return replace(state.snapshot, result=result, created_at=utc_now(), whole_table=True,
+                       executed_sql=f"SELECT * FROM {target.sql};", from_editor=False, sheet_inputs=())
+
+    def accept_upload(self, snapshot):
+        state = self._snapshots[snapshot.id]
+        self._snapshots[snapshot.id] = replace(state, snapshot=snapshot, complete=True, baseline=None)
+
     def save_grid(self, snapshot, grid, *, upload=None):
         started = time.monotonic()
         db = self._session.connection(MEMORY_TARGET, create=False)
@@ -226,6 +258,8 @@ class SnapshotStore:
                     return self._snapshots[snapshot.id].snapshot
             table, index = state.table, state.index_column
         ordinal = quote_identifier(index)
+        refresh = bool(upload and state and state.complete)
+        baseline = None
         try:
             with transaction(db):
                 if snapshot.sheet:
@@ -233,19 +267,22 @@ class SnapshotStore:
                     if state:
                         db.execute(f"DROP TABLE {state.table}")
                 else:
-                    sequences = {}
+                    sequences = check_changes(db, state, grid, upload) if upload else {}
+                    apply_rows(db, state, grid, sequences, update_snapshot=not refresh)
+                if refresh:
+                    result = self.refresh_uploaded(db, state).result
+                else:
+                    cursor = db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {table} ORDER BY {ordinal}")
+                    result = fetch_result(cursor, started, None, paged=True)
                     if upload:
-                        from cdw.infrastructure.table_schema import check_changes
-                        sequences = check_changes(db, state, grid, upload)
-                    apply_rows(db, state, grid, sequences)
-                cursor = db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {table} ORDER BY {ordinal}")
-                result = fetch_result(cursor, started, None, paged=True)
+                        baseline = table_stamp(db, state.target.sql)
         except duckdb.Error as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
         if not snapshot.sheet:
             self._session.record_change(*state.target.parts)
         saved = replace(snapshot, result=result, created_at=utc_now())
-        self._snapshots[snapshot.id] = _SnapshotState(saved, table, index, state.target if state else None, bool(state and state.complete))
+        self._snapshots[snapshot.id] = _SnapshotState(saved, table, index, state.target if state else None,
+                                                      bool(state and state.complete), baseline)
         return saved
 
     def save_edits(self, snapshot_id, edits):
@@ -380,4 +417,5 @@ class QueryExecutor:
             title, editable, complete = self._query_info(connection, sql, require_catalog=not self._session.has_catalog(target))
             if views and title.casefold() in views:
                 editable, complete = None, False
-            return self._snapshots.create(connection.sql(sql), title, started, cancel, editable, complete=complete)
+            return self._snapshots.create(connection.sql(sql), title, started, cancel, editable,
+                                          complete=complete, sql=sql, views=views)

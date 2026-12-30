@@ -13,7 +13,7 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
 from cdw.ui.option_form import OptionForm
 from cdw.ui.widgets import (
-    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwDivider, CdwPathEdit, OptionButtons,
+    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwPathEdit, DialogActionGap, OptionButtons,
     CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwDialogScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
@@ -70,7 +70,7 @@ class ResultActionDialog(CdwDialog):
         self.content.addStretch()
         if isinstance(self.form, OptionForm):
             self.feedback.hide()
-            self.content.addWidget(CdwDivider(theme=self.theme, inset=False))
+            self.content.addWidget(DialogActionGap(theme=self.theme))
             buttons = OptionButtons(self, TEXT["cancel"], theme=self.theme)
         else:
             buttons = CdwDialogButtonBox(theme=self.theme)

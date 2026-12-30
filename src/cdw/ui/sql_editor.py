@@ -3,6 +3,7 @@ from qtpy.QtCore import QEvent, Qt, Signal
 from qtpy.QtGui import QTextCursor
 from qtpy.QtWidgets import QSizePolicy
 
+from cdw.domain.calculations import Calculation, CalculationSchema
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
@@ -34,9 +35,7 @@ class SqlEditorPanel(CdwWidget):
 
     def __init__(self, *, theme):
         super().__init__(theme=theme)
-        section = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=theme)
-        content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=theme)
-        section.addLayout(content, 1)
+        content = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
         self.fold_button = CdwIconButton(tr("plan.fold"), icon=IconName.CHEVRON_DOWN, icon_rotation=180,
                                          variant=ButtonVariant.TOOL, theme=theme)
         self.toolbar = AttachedToolbar(tr("plan.sql_title"), theme=theme, fold_button=self.fold_button)
@@ -65,7 +64,7 @@ class SqlEditorPanel(CdwWidget):
                 self.menu.addAction(label).triggered.connect(lambda checked=False, k=kind: self.requested.emit(k))
         more.clicked.connect(lambda: self.menu.popup(more.mapToGlobal(more.rect().bottomLeft())))
         row.addWidget(more)
-        self.diagnostic = CdwLabel(role=TextRole.ERROR, theme=theme)
+        self.diagnostic = CdwLabel(role=TextRole.ERROR, padding_role=LayoutRole.TOOLBAR, theme=theme)
         self.diagnostic.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.toolbar.row.addWidget(self.diagnostic, 1)
         self.toolbar.installEventFilter(self)
@@ -126,21 +125,40 @@ class SqlEditorPanel(CdwWidget):
         self._chain = None
 
     def prepare(self, kind, schemas, base, *, right=None, reserved=(), labels=None, on_register=None):
-        name = unique_name(KINDS[kind], [*schemas, *reserved])
-        initial = dict(name=name, input=base)
-        if kind in ("join", "merge") and right in schemas and right != base:
+        taken = [*schemas, *reserved]
+        names = {key: unique_name(title, taken) for key, title in KINDS.items()}
+        initial = dict(name=names[kind], input=base)
+        if right in schemas and right != base:
             initial["right"] = right
         dialog = StepDialog(kind, schemas, initial, self, preparing=True, labels=labels,
-                            register=on_register is not None)
+                            register=on_register is not None, names=names)
         try:
             if not dialog.exec():
                 return None
             if dialog.register:
                 on_register(dialog.step)
                 return None
-            return dialog.step
+            step = dialog.step
+            if step["kind"] == "calculate":
+                schema = schemas[step["input"]]
+                if step["input"] == base and self._chain and self.editor.toPlainText() == self._chain[0]:
+                    schema = self._draft_schema(schema)
+                elif not isinstance(schema, CalculationSchema):
+                    schema = CalculationSchema(schema)
+                return schema.bind_position(step)
+            return step
         finally:
             dialog.deleteLater()
+
+    def _draft_schema(self, schema):
+        # SQL inspection returns names and types but loses the placement of earlier helpers.
+        placements = dict(getattr(schema, "placements", {}))
+        for step in reversed(self._chain[1]):
+            if step["kind"] != "calculate":
+                break
+            spec = Calculation.read(step["calculation"])
+            placements[spec.name] = spec.position_key
+        return CalculationSchema(schema, hidden=getattr(schema, "hidden", ()), placements=placements)
 
     def insert(self, draft, reserved, render):
         # Flatten consecutive helpers while the generated query is unchanged.

@@ -250,12 +250,39 @@ def test_enter_in_condition_field_applies_filter_instead_of_sorting(application,
     assert not popup.isVisible()
 
 
+def test_filter_popup_folds_without_losing_pending_input(application, pane_factory):
+    pane = pane_factory([(1, "one"), (2, "two"), (10, "ten")])
+    popup = pane.open_filter(0)
+    assert popup.condition_button.text() == "조건"
+    assert popup.selection_button.text() == "선택"
+    assert popup.search_edit.placeholderText() == "검색"
+    popup.operator_combo.setCurrentIndex(popup.operator_combo.findData("greater"))
+    popup.lower_edit.setText("1")
+    popup.search_edit.setText("10")
+    popup.select_all.click()
+    assert popup.summary.text() == "2개"
+    opened = popup.height()
+    popup.selection_button.click()
+    popup.condition_button.click()
+    application.processEvents()
+    assert popup.height() < opened
+    assert not popup.search_edit.isVisible() and not popup.lower_edit.isVisible()
+    assert pane.row_indices() == (0, 1, 2)
+    popup.condition_button.click()
+    popup.selection_button.click()
+    application.processEvents()
+    assert popup.search_edit.text() == "10" and popup.lower_edit.text() == "1"
+    assert popup.select_all.checkState() == Qt.Unchecked
+    popup.apply_button.click()
+    assert pane.row_indices() == (1,)
+
+
 def test_search_selection_and_cancel_do_not_change_existing_filter(pane_factory):
     pane = pane_factory([(1, "apple"), (2, "banana"), (3, "apple")])
     popup = pane.open_filter(1)
     popup.search_edit.setText("app")
     assert popup.value_items[value_key("banana")].isHidden()
-    QTest.mouseClick(popup.deselect_button, Qt.LeftButton)
+    QTest.mouseClick(popup.select_all, Qt.LeftButton)
     popup.search_edit.clear()
     assert not popup.value_items[value_key("banana")].isHidden()
     assert popup.value_items[value_key("apple")].checkState(0) == Qt.Unchecked
@@ -276,7 +303,7 @@ def test_date_tree_year_month_day_selection_and_timestamps(pane_factory):
     assert day is popup.value_items[value_key(values[2])]
     month, year = day.parent(), day.parent().parent()
     assert (day.text(0), month.text(0), year.text(0)) == ("02일", "01월", "2026년")
-    popup.all_item.setCheckState(0, Qt.Unchecked)
+    QTest.mouseClick(popup.select_all, Qt.LeftButton)
     month.setCheckState(0, Qt.Checked)
     assert year.checkState(0) == Qt.PartiallyChecked
     QTest.mouseClick(popup.apply_button, Qt.LeftButton)
@@ -293,7 +320,7 @@ def test_empty_result_keeps_schema_and_keyboard_sort_controls(application, pane_
     empty = pane_factory([], types=("DATE",))
     assert empty.current_result().types == ("DATE",) and empty.row_indices() == ()
     popup = empty.open_filter(0)
-    assert popup.all_item.isDisabled()
+    assert not popup.select_all.isEnabled()
     QTest.mouseClick(popup.apply_button, Qt.LeftButton)
     pane = pane_factory([(2, "b"), (1, "a")])
     pane.view.setCurrentIndex(pane.proxy.index(0, 0))
@@ -341,7 +368,7 @@ def test_filter_controls_follow_actual_sql_column_types(tmp_path, pane_factory, 
         assert {"equal", "not_equal", "contains", "starts_with", "ends_with", "regex", "is_empty"} <= operators
         assert not {"greater", "less", "between"} & operators
         # Date-looking VARCHAR data remains a flat text checklist.
-        assert popup.all_item.child(0).text(0) == "2026-11-01"
+        assert popup.values_tree.topLevelItem(0).text(0) == "2026-11-01"
     elif kind is ColumnKind.BOOLEAN:
         assert operators == {"any", "equal", "not_equal", "is_null", "not_null"}
         popup.operator_combo.setCurrentIndex(popup.operator_combo.findData("equal"))
@@ -405,26 +432,28 @@ def test_large_value_list_keeps_hidden_selections_across_search_and_reopen(pane_
     pane = pane_factory([(i, f"row-{i:04}") for i in range(1000)])
     popup = pane.open_filter(1)
     model = popup.values_tree.model()
-    assert model.rowCount() == 1001 and popup.selected_keys() is None
+    assert model.rowCount() == 1000 and popup.selected_keys() is None
     popup.search_edit.setText("ROW-000")
-    assert model.rowCount() == 11
-    QTest.mouseClick(popup.deselect_button, Qt.LeftButton)
-    assert model.index(0).data(Qt.CheckStateRole) == Qt.PartiallyChecked
-    assert model.setData(model.index(1), Qt.Checked, Qt.CheckStateRole)
+    assert model.rowCount() == 10
+    QTest.mouseClick(popup.select_all, Qt.LeftButton)
+    assert popup.select_all.checkState() == Qt.Unchecked
+    assert popup.summary.text() == "990개"
+    assert model.setData(model.index(0), Qt.Checked, Qt.CheckStateRole)
+    assert popup.select_all.checkState() == Qt.PartiallyChecked
     popup.search_edit.setText("no match")
     assert model.rowCount() == 0
     popup.search_edit.clear()
-    assert model.index(1).data(Qt.CheckStateRole) == Qt.Checked
-    assert model.index(2).data(Qt.CheckStateRole) == Qt.Unchecked
+    assert model.index(0).data(Qt.CheckStateRole) == Qt.Checked
+    assert model.index(1).data(Qt.CheckStateRole) == Qt.Unchecked
     QTest.mouseClick(popup.apply_button, Qt.LeftButton)
     assert pane.row_indices() == (0, *range(10, 1000))
     popup = pane.open_filter(1)
     model = popup.values_tree.model()
-    assert model.index(2).data(Qt.CheckStateRole) == Qt.Unchecked
-    assert model.setData(model.index(0), Qt.Unchecked, Qt.CheckStateRole)
-    assert popup.selected_keys() == frozenset()
-    assert model.setData(model.index(0), Qt.Checked, Qt.CheckStateRole)
+    assert model.index(1).data(Qt.CheckStateRole) == Qt.Unchecked
+    QTest.mouseClick(popup.select_all, Qt.LeftButton)
     assert popup.selected_keys() is None
+    QTest.mouseClick(popup.select_all, Qt.LeftButton)
+    assert popup.selected_keys() == frozenset()
 
 
 def test_date_tree_keeps_partial_selection_of_timestamps_on_the_same_day(pane_factory):

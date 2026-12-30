@@ -37,12 +37,12 @@ class ScheduleDialog(CdwDialog):
         scroll = CdwDialogScrollArea(theme=self.theme)
         body = CdwWidget(theme=self.theme)
         content = CdwVBoxLayout(body, role=LayoutRole.FLUSH, theme=self.theme)
-        sections = CdwSectionGroup(theme=self.theme)
+        sections = CdwSectionGroup(theme=self.theme, inset=True)
         content.addWidget(sections)
         scroll.setWidget(body)
         layout.addWidget(scroll, 1)
 
-        flow = CdwSection(tr("schedule.dialog.flow"), theme=self.theme)
+        flow = CdwSection(tr("schedule.dialog.flow"), theme=self.theme, inset=True)
         flow_form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
         flow.content.addLayout(flow_form)
         self.name_edit = CdwLineEdit(theme=self.theme)
@@ -61,7 +61,7 @@ class ScheduleDialog(CdwDialog):
         flow_form.addRow(tr("schedule.dialog.enabled"), self.enabled_combo)
         sections.add_section(flow)
 
-        timing = CdwSection(tr("schedule.dialog.timing"), theme=self.theme)
+        timing = CdwSection(tr("schedule.dialog.timing"), theme=self.theme, inset=True)
         self.timing_form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
         timing.content.addLayout(self.timing_form)
         self.trigger_combo = CdwComboBox(theme=self.theme)

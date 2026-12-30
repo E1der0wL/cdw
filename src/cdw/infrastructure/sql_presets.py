@@ -57,6 +57,42 @@ def _cte_names(node):
             yield from _cte_names(child)
 
 
+def _reference(node):
+    return tuple(node[k].casefold() for k in ("catalog_name", "schema_name", "table_name"))
+
+
+def _match(reference, available):
+    catalog, schema, table = reference
+    name = ".".join(filter(None, (catalog, schema, table)))
+    candidates = []
+    for src in available:
+        cat, sch, tbl = (part.casefold() for part in src.parts)
+        if tbl != table or catalog and catalog != cat:
+            continue
+        if not schema or schema == sch or (not catalog and schema == cat and sch == "main"):
+            candidates.append(src)
+    if len(candidates) != 1:
+        error = tr("sqlpreset.ambiguous") if candidates else tr("sqlpreset.missing")
+        raise CdwError(ErrorCode.INVALID_QUERY, error.format(name=name))
+    return candidates[0]
+
+
+def query_references(sql):
+    """Parse only. Use a private cursor so a readiness check cannot consume another result."""
+    try:
+        with duckdb.default_connection().cursor() as cursor:
+            parsed = json.loads(cursor.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+        if not parsed.get("error"):
+            return tuple(_reference(node) for node in _tables(parsed))
+    except (duckdb.Error, RecursionError):
+        pass
+    raise CdwError(ErrorCode.INVALID_QUERY, tr("sqlpreset.select"))
+
+
+def resolve_inputs(references, available):
+    return tuple(_match(ref, available) for ref in references)
+
+
 def resolve_query(sql, available, *, remap=None, reserved=None):
     """Return unique physical inputs in SQL order and a catalog-bound SELECT."""
     try:
@@ -73,19 +109,8 @@ def resolve_query(sql, available, *, remap=None, reserved=None):
             rewrite = False
             qualifiers = {}
             for node in sorted(_tables(parsed), key=lambda n: n["query_location"]):
-                catalog, schema, table = (node[k].casefold() for k in ("catalog_name", "schema_name", "table_name"))
-                name = ".".join(filter(None, (catalog, schema, table)))
-                candidates = []
-                for src in available:
-                    cat, sch, tbl = (part.casefold() for part in src.parts)
-                    if tbl != table or catalog and catalog != cat:
-                        continue
-                    if not schema or schema == sch or (not catalog and schema == cat and sch == "main"):
-                        candidates.append(src)
-                if len(candidates) != 1:
-                    error = tr("sqlpreset.ambiguous") if candidates else tr("sqlpreset.missing")
-                    raise CdwError(ErrorCode.INVALID_QUERY, error.format(name=name))
-                source = candidates[0]
+                catalog, schema, table = _reference(node)
+                source = _match((catalog, schema, table), available)
                 used[source.parts] = source
                 if remap and source.parts in remap:
                     dest = remap[source.parts]
@@ -104,13 +129,6 @@ def resolve_query(sql, available, *, remap=None, reserved=None):
             return tuple(used.values()), query_body(bound)
     except duckdb.Error as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
-
-
-def short_names(sql):
-    with duckdb.connect(config=DuckDBSession.CONNECTION_OPTIONS) as db:
-        parsed = json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
-    return {n["table_name"].casefold() for n in _tables(parsed)
-            if not n["catalog_name"] and not n["schema_name"]}
 
 
 def task_query(sql, available):

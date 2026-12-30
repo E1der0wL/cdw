@@ -157,8 +157,15 @@ class Calculation:
     unit: str = "days"
     regex: RegexRule | None = None
     hidden: bool = False
+    position: str = "last"
+    after: str = ""
+    ordinal: int = 1
 
     def __post_init__(self):
+        if (self.position not in ("last", "first", "after", "ordinal") or not _text(self.after)
+                or (self.position == "after" and not self.after.strip())
+                or type(self.ordinal) is not int or not 1 <= self.ordinal <= 2**31 - 1):
+            raise ValueError(tr("calc.invalid_position"))
         if (not _text(self.name) or not _text(self.dtype) or not self.name.strip() or not self.dtype.strip()
                 or type(self.hidden) is not bool
                 or self.mode not in ("operation", "regex", "sql", "formula", "date", "fixed", "concat",
@@ -196,6 +203,36 @@ class Calculation:
             data["expression"] = list(data["expression"])
         return data
 
+    @property
+    def position_key(self):
+        if self.hidden or self.position == "last":
+            return None
+        if self.position == "after":
+            return self.after.casefold()
+        return self.ordinal if self.position == "ordinal" else 1
+
+    def insertion_index(self, columns, *, hidden=(), placements=None):
+        """Map a visible one-based position to a physical column, keeping ties stable."""
+        key = self.position_key
+        if key is None:
+            return len(columns)
+        visible = [i for i, name in enumerate(columns) if name not in hidden]
+        if isinstance(key, str):
+            anchor = next((i for i in visible if columns[i].casefold() == key), None)
+            if anchor is None:
+                raise ValueError(tr("calc.missing_anchor").format(name=self.after))
+            index = anchor + 1
+        else:
+            index = visible[key - 1] if key <= len(visible) else len(columns)
+        if placements:
+            # Later calculations in the same slot follow the earlier ones.
+            for i in reversed(visible):
+                if i < index:
+                    break
+                if placements.get(columns[i]) == key:
+                    return i + 1
+        return index
+
     def check_types(self, columns):
         if self.mode not in ("operation", "date", "regex"):
             return
@@ -228,6 +265,26 @@ class Calculation:
             return cls(**item)
         except TypeError as exc:
             raise ValueError(tr("calc.invalid")) from exc
+
+
+class CalculationSchema(dict):
+    """Typed input names, with helpers available to calculations but not to placement."""
+
+    def __init__(self, types, *, hidden=(), placements=None):
+        super().__init__(types)
+        self.hidden = frozenset(hidden)
+        self.placements = placements or {}
+
+    def index_for(self, spec):
+        return spec.insertion_index(tuple(self), hidden=self.hidden, placements=self.placements)
+
+    def bind_position(self, step):
+        """Bind a projection only while rendering SQL. Saved steps use their current input."""
+        spec = Calculation.read(step["calculation"])
+        if spec.position_key is None:
+            return step
+        at = self.index_for(spec)
+        return dict(step, column_prefix=tuple(self)[:at] if at < len(self) else None)
 
 
 def runtime_step(step):

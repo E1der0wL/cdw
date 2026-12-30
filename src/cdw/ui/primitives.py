@@ -29,9 +29,12 @@ class StyledWidgetMixin:
     def apply_style(self, style):
         self.setFont(self.theme.font(self.TEXT_ROLE, style))
         if self.CONTROL:
-            content = QFontMetrics(self.font()).height()
-            self.setMinimumHeight(max(style.metric("control_height"), content + 2 * style.metric("padding_y") + 2 * style.metric("border")))
+            self.setMinimumHeight(self.control_height(style))
         self.updateGeometry()
+
+    def control_height(self, style):
+        content = QFontMetrics(self.font()).height()
+        return max(style.metric("control_height"), content + 2 * (style.metric("padding_y") + style.metric("border")))
 
 
 class CdwWidget(StyledWidgetMixin, QWidget):

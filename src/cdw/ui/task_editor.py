@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from qtpy.QtCore import Qt
+
 from cdw.application.tasks import TaskService
 from cdw.domain.contracts import CdwError, WriteMode
 from cdw.ui.workspace_editor import WorkspaceEditor
@@ -15,7 +17,7 @@ from cdw.i18n import tr
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.preset_inputs import TAB_LITERAL
 from cdw.ui.design.spec import LayoutRole
-from cdw.ui.widgets import CdwComboBox, CdwFormLayout, CdwLineEdit, CdwMessageBox, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwComboBox, CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwVBoxLayout, CdwWidget
 
 
 class TaskEditor(WorkspaceEditor):
@@ -46,6 +48,11 @@ class TaskEditor(WorkspaceEditor):
         self.finished.connect(lambda *_: self.data_editor.dispose())
         action = CdwWidget(theme=self.theme)
         action_layout = CdwVBoxLayout(action, role=LayoutRole.SECTION, theme=self.theme)
+        self.output_label = CdwLabel(theme=self.theme)
+        self.output_label.setWordWrap(True)
+        self.output_label.setTextFormat(Qt.PlainText)
+        self.output_label.hide()
+        action_layout.addWidget(self.output_label)
         self.action_combo = CdwComboBox(theme=self.theme)
         self.action_combo.addItem(tr("plan.program"), "program")
         self.action_combo.addItem(tr("plan.collection"), "file")
@@ -53,13 +60,13 @@ class TaskEditor(WorkspaceEditor):
         self.file_page = CdwWidget(theme=self.theme)
         file_form = CdwFormLayout(self.file_page, theme=self.theme)
         target = plan.destination if plan else None
-        self.destination = CollectionDestination(file_form, self, service, target, create_schema=create_schema)
+        self.destination = CollectionDestination(file_form, self, service, target, create_schema=create_schema, task=True)
         if target or initial_plan:
             self.action_combo.setCurrentIndex(1)
         action_layout.addWidget(self.file_page)
         self.program_page = CdwWidget(theme=self.theme)
         action_layout.addWidget(self.program_page)
-        program = CdwVBoxLayout(self.program_page, role=LayoutRole.ROW, theme=self.theme)
+        program = CdwVBoxLayout(self.program_page, role=LayoutRole.SECTIONS, theme=self.theme)
         self._add_tab(action, tr("plan.action"))
 
         self.environment_editor = EnvironmentEditor(theme=self.theme, reserve_cdw=True)
@@ -97,7 +104,7 @@ class TaskEditor(WorkspaceEditor):
         return (super()._state(), self.command_edit.text(), self.format_combo.currentData(),
                 self.delimiter_edit.text(), self.action_combo.currentData(), target.path_edit.text(),
                 target.table_combo.currentData(), target.mode_combo.currentData(), target.conflict_combo.currentData(),
-                data.sources, data.steps, data.has_unapplied_changes)
+                target.replace_empty, data.sources, data.steps, data.has_unapplied_changes)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -134,7 +141,14 @@ class TaskEditor(WorkspaceEditor):
         self.program_page.setVisible(not file)
 
     def _tab_changed(self, index):
-        if index == 1 and self.data_editor.sources and self.format_combo.currentData() == TaskInputFormat.NONE:
+        if index != 1:
+            return
+        columns = self.data_editor.output_columns()
+        self.output_label.setVisible(bool(self.data_editor.sources))
+        self.output_label.setText(tr("plan.output_summary").format(name=self.data_editor.output_name,
+                                                                  rows=self.data_editor.output_rows, count=len(columns))
+                                  if columns else tr("plan.validate_first"))
+        if self.data_editor.sources and self.format_combo.currentData() == TaskInputFormat.NONE:
             self.format_combo.setCurrentIndex(self.format_combo.findData(TaskInputFormat.DUCKDB))
 
     def _load(self, task):
@@ -185,7 +199,8 @@ class TaskEditor(WorkspaceEditor):
                                       DEFAULT_EXPORT_DELIMITER, plan=plan)
                 previous = self.original.plan.destination if self.original and self.original.plan else None
                 if target.mode == WriteMode.REPLACE and target != previous:
-                    prompt = tr("plan.confirm_replace").format(path=target.path, name=target.table)
+                    prompt = tr("plan.confirm_replace" if target.replace_empty else "plan.confirm_protected").format(
+                        path=target.path, name=target.table)
                     if CdwMessageBox.question(self, CdwMessageBox.Action.SAVE_TASK, prompt) != CdwMessageBox.Yes:
                         return
             else:

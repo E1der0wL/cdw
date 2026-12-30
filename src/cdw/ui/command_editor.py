@@ -8,14 +8,16 @@ from qtpy.QtCore import Qt
 from qtpy.QtGui import QKeySequence, QShortcut
 from qtpy.QtWidgets import QApplication
 
+from cdw.ui.context_menu import Command, bind_rows, selection_commands
 from cdw.ui.preset_inputs import format_command_line, split_command_line
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.environment_find import EnvironmentFindBar
 from cdw.ui.environment_table import EnvironmentTable
+from cdw.ui.row_editor import RowActions
 from cdw.ui.widgets import CdwIconButton, CdwLineEdit, CdwPathEdit, CdwVBoxLayout, CdwWidget
-from cdw.ui.workspace_toolbar import AttachedToolbar
+from cdw.ui.workspace_toolbar import SearchToolbar
 
 
 class CommandFields:
@@ -57,40 +59,40 @@ class EnvironmentEditor(CdwWidget):
     def __init__(self, parent=None, *, theme=None, reserve_cdw=False):
         super().__init__(parent, theme=theme)
         self.reserve_cdw = reserve_cdw
-        layout = CdwVBoxLayout(self, role=LayoutRole.SUBSECTION, theme=self.theme)
+        layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
         content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
         layout.addLayout(content, 1)
-        self.toolbar = AttachedToolbar(tr("collection.preset.environment_tab"), theme=self.theme)
+        self.toolbar = SearchToolbar(tr("collection.preset.environment_tab"), theme=self.theme)
         self.toolbar.heading.setAccessibleDescription(tr("collection.preset.environment_hint"))
         style = dict(variant=ButtonVariant.TOOL, theme=self.theme)
         self.capture_button = CdwIconButton(tr("common.refresh"), icon=IconName.REFRESH, **style)
         self.capture_button.setAccessibleDescription(tr("collection.environment.help"))
-        self.add_button = CdwIconButton(tr("common.add"), icon=IconName.ADD, **style)
-        self.remove_button = CdwIconButton(tr("common.delete"), icon=IconName.DELETE, **style)
+        self.toolbar.row.addWidget(self.capture_button)
+        self.table = EnvironmentTable(theme=self.theme)
+        self.row_actions = RowActions(self.toolbar.row, theme=self.theme, add=self.add_variable,
+                                      remove=self.remove_selected, move=self.table.move_selected, batch=True)
+        self.add_button = self.row_actions.add
+        self.remove_button = self.row_actions.remove
         self.undo_button = CdwIconButton(tr("data.undo"), icon=IconName.UNDO, **style)
         self.redo_button = CdwIconButton(tr("data.redo"), icon=IconName.REDO, **style)
-        for button in (self.capture_button, self.add_button, self.remove_button):
-            self.toolbar.row.addWidget(button)
         self.toolbar.add_divider()
         self.toolbar.row.addWidget(self.undo_button)
         self.toolbar.row.addWidget(self.redo_button)
-        self.toolbar.row.addStretch()
         self.find_button = CdwIconButton(tr("sheet.find"), icon=IconName.SEARCH, **style)
-        self.toolbar.row.addWidget(self.find_button)
+        self.find_button.setCheckable(True)
+        self.toolbar.row.addStretch()
         content.addWidget(self.toolbar)
-        self.table = EnvironmentTable(theme=self.theme)
         content.addWidget(self.table, 1)
         self.find_bar = EnvironmentFindBar(self.table, self.find_button, theme=self.theme)
-        self.toolbar.row.addWidget(self.find_bar)
+        self.toolbar.set_find_bar(self.find_bar)
         find = QShortcut(QKeySequence.Find, self)
         find.activated.connect(self.find_bar.open_find)
         replace = QShortcut(QKeySequence("Ctrl+H"), self)
         replace.activated.connect(lambda: self.find_bar.open_find(replace=True))
         self.capture_button.clicked.connect(self.capture_current)
-        self.add_button.clicked.connect(self.add_variable)
-        self.remove_button.clicked.connect(self.remove_selected)
         self.undo_button.clicked.connect(self.table.history.undo)
         self.redo_button.clicked.connect(self.table.history.redo)
+        bind_rows(self.table, self._row_menu)
         self.table.history.indexChanged.connect(self._update_actions)
         self.table.selectionModel().selectionChanged.connect(self._update_actions)
         self.table.itemDelegate().modified.connect(self._editing)
@@ -102,12 +104,21 @@ class EnvironmentEditor(CdwWidget):
             shortcut.activated.connect(button.click)
         self.load_environment(self._launch_values())
 
+    def _row_menu(self, row):
+        items = [self.add_button, self.capture_button, None, self.undo_button, self.redo_button]
+        if row < 0:
+            return items
+        find = Command(tr("sheet.find"), IconName.SEARCH, self.find_bar.open_find)
+        return [*selection_commands(self.table), find, None, *items, self.row_actions.up, self.row_actions.down,
+                None, self.remove_button]
+
     def _editing(self):
         self.undo_button.setEnabled(True)
         self.redo_button.setEnabled(False)
 
     def _update_actions(self):
-        self.remove_button.setEnabled(self.table.selectionModel().hasSelection())
+        rows = self.table.selected_rows()
+        self.row_actions.sync_batch(rows, self.table.rowCount())
         self.undo_button.setEnabled(self.table.history.canUndo())
         self.redo_button.setEnabled(self.table.history.canRedo())
 

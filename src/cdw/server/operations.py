@@ -86,6 +86,7 @@ class WorkflowRunner:
                 if task.plan:
                     outcome = self.tasks.run_plan(task, cancel, progress, request.id, run=run)
                 else:
+                    run.stage = "program"
                     outcome = self.tasks.run_definition(task, None, cancel)
             self.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED,
                                       stdout=outcome.stdout, stderr=outcome.stderr)

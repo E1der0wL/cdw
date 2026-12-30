@@ -3,9 +3,10 @@ from uuid import uuid4
 
 import duckdb
 
-from cdw.domain.calculations import Calculation, runtime_step
+from cdw.domain.calculations import Calculation, CalculationSchema, runtime_step
 from cdw.infrastructure.calculations import expression
 from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.domain.join_keys import JoinKeys
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import quote_identifier as col, quote_literal as literal
 
@@ -88,13 +89,31 @@ def join_sql(left, step, relation=col):
     mode = step["mode"]
     if mode not in ("LEFT", "INNER", "RIGHT", "FULL", "ANTI", "SEMI"):
         raise ValueError(tr("plan.invalid"))
-    on = " AND ".join(f"a.{col(x)} = b.{col(y)}" for x, y in step["pairs"])
-    if not on:
-        raise ValueError(tr("plan.invalid"))
-    extra = ""
+    keys = JoinKeys.read(step)
+    pairs = step["pairs"]
+    using = len(keys.combine) == len(pairs) and all(a == b for a, b in pairs)
+    if using:
+        condition = f"USING ({fields(a for a, _ in pairs)})"
+    else:
+        condition = "ON " + " AND ".join(f"a.{col(a)} = b.{col(b)}" for a, b in pairs)
+
+    def star(alias, excluded):
+        return alias + ".*" + (f" EXCLUDE ({fields(excluded)})" if excluded else "")
+
+    projection = star("a", keys.left_drop)
+    if keys.combine:
+        # A qualified star alone would lose unmatched right-side keys even with USING.
+        replacements = []
+        for a, b in keys.combine:
+            value = col(a) if using else f"COALESCE(a.{col(a)}, b.{col(b)})"
+            replacements.append(f"{value} AS {col(a)}")
+        projection += " REPLACE (" + ", ".join(replacements) + ")"
     if mode not in ("ANTI", "SEMI"):
-        extra = "".join(f", b.{col(key)}" for key in step["columns"]) or ", b.*"
-    return f"SELECT a.*{extra} FROM {left} a {mode} JOIN {relation(step['right'])} b ON {on}"
+        if selected := step["columns"]:
+            projection += "".join(f", b.{col(c)}" for c in keys.right_columns(selected, ()))
+        else:
+            projection += ", " + star("b", keys.right_drop)
+    return f"SELECT {projection} FROM {left} a {mode} JOIN {relation(step['right'])} b {condition}"
 
 
 def repeated_join_keys(db, step):
@@ -212,13 +231,25 @@ def standalone_step_sql(step, relation=col):
     return _ordered_merge_sql(step, relation) if requires_materialization(step) else step_sql(step, relation)
 
 
-def plan_sql(sources, steps, *, base=None):
+def plan_sql(sources, steps, *, base=None, schemas=None):
     """Render transformations as one executable, editable query."""
-    if not sources or any(runtime_step(step) or (step["kind"] == "calculate" and
-                                                 Calculation.read(step["calculation"]).hidden)
-                          for step in execution_steps(steps)):
+    if not sources:
         return ""
-    return _render_query(execution_steps(steps), base or sources[0].alias, col)
+    prepared = []
+    for step in execution_steps(steps):
+        if step["kind"] == "calculate":
+            spec = Calculation.read(step["calculation"])
+            if runtime_step(step) or spec.hidden:
+                return ""
+            if spec.position_key is not None and "column_prefix" not in step:
+                if not schemas or step["input"] not in schemas:
+                    return ""
+                schema = schemas[step["input"]]
+                if not isinstance(schema, CalculationSchema):
+                    schema = CalculationSchema(schema)
+                step = schema.bind_position(step)
+        prepared.append(step)
+    return _render_query(prepared, base or sources[0].alias, col)
 
 
 def workspace_sql(tables, steps):
@@ -312,5 +343,15 @@ def step_sql(step, relation=col):
         return f"SELECT * REPLACE (CASE WHEN {test} THEN {value} ELSE {key} END AS {key}) FROM {source}"
     if kind == "calculate":
         spec = Calculation.read(step["calculation"])
-        return f"SELECT *, {expression(spec)} AS {col(spec.name)} FROM {source}"
+        value = f"{expression(spec)} AS {col(spec.name)}"
+        if spec.position_key is not None:
+            if "column_prefix" not in step and spec.position_key != 1:
+                raise ValueError(tr("calc.invalid_position"))
+            prefix = step.get("column_prefix", ())
+            if prefix is not None:
+                if not prefix:
+                    return f"SELECT {value}, * FROM {source}"
+                names = fields(prefix)
+                return f"SELECT {names}, {value}, * EXCLUDE ({names}) FROM {source}"
+        return f"SELECT *, {value} FROM {source}"
     raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.invalid"))

@@ -3,7 +3,6 @@ from cdw.i18n import tr
 from qtpy.QtCore import Qt
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import LayoutRole
 from cdw.ui.widgets import CdwLabel
 
 
@@ -23,7 +22,7 @@ class ProfilePage(BasePage):
         self.build_content()
 
     def build_content(self):
-        text = CdwLabel(ProfilePage.TEXT['profile_values'].format(directory=self.config.data_directory), padding_role=LayoutRole.SECTION, theme=self.theme)
+        text = CdwLabel(ProfilePage.TEXT['profile_values'].format(directory=self.config.data_directory), theme=self.theme)
         text.setWordWrap(True)
         text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.content.addWidget(text)

@@ -29,10 +29,9 @@ from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_editor import PresetEditor
-from cdw.ui.row_editor import RowDeleteButton, RowEditor
+from cdw.ui.row_editor import RowEditor
 from cdw.ui.rules_dialog import RulesDialog
 from cdw.ui.task_editor import TaskEditor
-from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import (CdwButton, CdwCard, CdwColorDialog, CdwComboBox, CdwDivider, CdwIconButton,
                             CdwLabel, CdwLineEdit, CdwListTable, CdwSection, CdwTitleArea, CdwVBoxLayout)
 
@@ -103,7 +102,7 @@ def test_data_views_keep_their_background_when_disabled(application, window):
     try:
         for mode in ThemeMode:
             window.theme.set_preferences(AppearanceSettings(mode=mode))
-            for view in (tree, editor.step_table, editor.preview):
+            for view in (tree, editor.step_list, editor.preview):
                 view.setEnabled(True)
                 application.processEvents()
                 viewport = view.viewport()
@@ -194,6 +193,65 @@ def test_toolbar_titles_balance_visible_space_before_divider(application, window
         environment.close()
 
 
+def test_toolbar_height_matches_across_editors_and_scales(application, window):
+    window.show_page(PageId.SQL)
+    wait_idle(application, window)
+    page = window.page(PageId.SQL)
+    page.schema_action.trigger()
+    preset = PresetEditor(window.service, theme=window.theme)
+    preset.resize(1040, 760)
+    preset.show()
+    preset.tabs.setCurrentWidget(preset.parsing_page)
+    preset.preview_panel.begin(reinterpret=False)
+    rules = RulesDialog(window, None, None, False)
+    rules.show()
+    try:
+        bars = (page.results.toolbar, page.sql_panel.toolbar, page.properties.toolbar, preset.toolbar,
+                preset.preview_panel.toolbar, preset.parsing.calculations.toolbar, rules.toolbar)
+        for scale in (1., .8, 1.1, 1.25, 1.5):
+            window.theme.set_preferences(AppearanceSettings(ui_scale=scale))
+            QTest.qWait(70)
+            assert [b.height() for b in bars] == [round(44 * scale)] * len(bars)
+            for field, bar in ((page.properties.path_edit, page.properties.toolbar),
+                               (preset.preview_format, preset.preview_panel.toolbar)):
+                assert abs(field.geometry().center().y() - bar.rect().center().y()) <= 1
+    finally:
+        rules.close()
+        preset.close()
+
+
+def test_table_hover_leaves_cell_and_selection_unchanged(application, window):
+    from qtpy.QtCore import QPointF
+    from qtpy.QtGui import QHoverEvent
+    from cdw.ui.plan_sidebar import PanelList
+
+    panel = PanelList(steps=True, theme=window.theme)
+    panel.populate([dict(name="One"), dict(name="Two")])
+    panel.setCurrentRow(0)
+    dialog = StepDialog("sort", {"a": {"id": "INTEGER"}}, dict(input="a", name="out"), window)
+    panel.show()
+    dialog.show()
+    try:
+        QTest.qWait(60)
+        editor = dialog.fields["sort"]
+        editor.add_button.setFocus()
+        field = editor.table.cellWidget(0, 0)
+        for target, point in ((panel.viewport(), panel.visualRect(panel.model().index(1, 0)).center()),
+                              (field, QPoint(field.width() - 10, field.height() // 2))):
+            target.setAttribute(Qt.WA_UnderMouse, False)
+            before = target.grab().toImage()
+            target.setAttribute(Qt.WA_UnderMouse, True)
+            application.sendEvent(target, QHoverEvent(QEvent.HoverMove, QPointF(point),
+                                                      QPointF(point), QPointF(-1, -1)))
+            assert target.grab().toImage() == before
+        assert panel.currentRow() == 0
+        QTest.mouseClick(panel.viewport(), Qt.LeftButton, pos=panel.visualRect(panel.model().index(1, 0)).center())
+        assert panel.currentRow() == 1
+    finally:
+        panel.close()
+        dialog.close()
+
+
 def test_find_options_and_replace_alignment_on_first_open(application, window):
     for mode in (ThemeMode.LIGHT, ThemeMode.DARK):
         window.theme.set_preferences(AppearanceSettings(mode=mode))
@@ -201,11 +259,30 @@ def test_find_options_and_replace_alignment_on_first_open(application, window):
         try:
             editor.resize(800, 280)
             editor.show()
+            application.processEvents()
+            assert editor.toolbar.height() == 44
+            first_row = editor.capture_button.geometry()
+            button = editor.find_button
+            launcher = button.geometry()
+            assert editor.toolbar.width() - launcher.right() - 1 == window.theme.current.metric("padding_x")
+            button.setFocus(Qt.TabFocusReason)
+            application.processEvents()
+            assert button.hasFocus()
+            image = button.grab().toImage()
+            mid = image.height() // 2
+            fill = image.pixelColor(0, mid)
+            assert fill == image.pixelColor(3, mid) == QColor(window.theme.current.colors["tool_hover"])
+            background = QColor(window.theme.current.colors["subtle"])
+            assert (fill.lightness() > background.lightness()) == (mode == ThemeMode.DARK)
             editor.find_button.click()
             editor.table.setFocus()
             application.processEvents()
             bar = editor.find_bar
             query = bar.query
+            assert editor.toolbar.height() == window.theme.current.metric("toolbar_height")
+            assert query.mapTo(editor.toolbar, query.rect().center()).y() == editor.toolbar.rect().center().y()
+            assert editor.find_button.isHidden()
+            assert bar.geometry().right() == launcher.right()
             assert bar.toggle.geometry().center().y() == query.geometry().center().y()
             for button in (query.case, query.word, query.regex):
                 button.setAttribute(Qt.WA_UnderMouse, False)
@@ -229,10 +306,20 @@ def test_find_options_and_replace_alignment_on_first_open(application, window):
                 assert button.toolTip() == button.accessibleName() == label
                 assert button.size() == bar.next.size()
                 assert button.geometry().center().y() == bar.replacement.geometry().center().y()
+            assert editor.capture_button.geometry() == first_row
+            assert editor.find_button.isHidden()
+            assert bar.geometry().right() == launcher.right()
+            query_top = query.mapTo(editor.toolbar, QPoint()).y()
+            assert query_top < window.theme.current.metric("toolbar_height")
+            assert bar.replacement.mapTo(editor.toolbar, QPoint()).y() > query_top + query.height()
             inputs = query.geometry().united(bar.replacement.geometry())
             assert query.geometry().left() == bar.replacement.geometry().left()
             assert query.size() == bar.replacement.size()
             assert bar.toggle.geometry().center().y() == inputs.center().y()
+            assert editor.toolbar.heading.geometry().center().y() == editor.toolbar.minimumHeight() // 2 - 1
+            bar.dismiss.click()
+            application.processEvents()
+            assert editor.find_button.isVisible() and editor.find_button.geometry() == launcher
         finally:
             editor.close()
 
@@ -273,7 +360,7 @@ def test_focused_panel_icons_are_centered_at_each_scale(application, window):
                 button.set_icon(icon)
                 application.processEvents()
                 image = button.grab().toImage()
-                # Ignore the teal focus frame and transparent corners.
+                # Measure the bright icon against the dark focus background.
                 points = [(x, y) for x in range(image.width()) for y in range(image.height())
                           if image.pixelColor(x, y).red() * image.pixelColor(x, y).alpha() > 35000]
                 xs, ys = zip(*points)
@@ -387,7 +474,8 @@ def test_first_mapping_displays_choices_and_validates_typed_target(application, 
             dialog.add_mapping.click()
             application.processEvents()
             table = dialog.mapping_table
-            scope, column, source, action, target, remove = (table.cellWidget(0, i) for i in range(6))
+            scope, column, source, action, target = (table.cellWidget(0, i) for i in range(5))
+            remove = dialog.row_actions.remove
             for field in (scope, action):
                 assert field.width() >= field.sizeHint().width()
             assert scope.currentText() == tr("units.all_columns") and action.currentText() == "NULL"
@@ -429,12 +517,16 @@ def test_mapping_fields_follow_disabled_colors_and_restore_on_selection(applicat
                                        (target, action_index == 2)):
                     assert field.isEnabled() == enabled
                     expected = colors["surface" if enabled else "disabled_bg"]
-                    assert field.grab().toImage().pixelColor(5, 5).name() == expected
+                    # Enabled editors let the table paint the selected row behind them.
+                    viewport = dialog.mapping_table.viewport()
+                    point = field.mapTo(viewport, QPoint(5, 5))
+                    image = viewport.grab().toImage()
+                    assert image.pixelColor(point * image.devicePixelRatio()).name() == expected
     finally:
         dialog.reject()
 
 
-def test_mapping_delete_fills_cell_after_resize_scale_and_removal(application, window):
+def test_mapping_toolbar_preserves_selection_after_resize_scale_and_removal(application, window):
     rules = tuple(ValueMapping(str(i), None) for i in range(12))
     dialog = RulesDialog(window, None, None, False, mappings=rules)
     table = dialog.mapping_table
@@ -447,21 +539,23 @@ def test_mapping_delete_fills_cell_after_resize_scale_and_removal(application, w
             table.scrollToBottom()
             application.processEvents()
             last = table.rowCount() - 1
-            remove = table.cellWidget(last, 5)
-            assert remove.property("cdwCell") and remove.toolTip() == tr("common.delete")
-            assert remove.geometry() == table.visualRect(table.model().index(last, 5))
-            assert table.viewport().rect().contains(remove.geometry())
-            assert dialog.add_mapping.text() == tr("common.add") and not dialog.add_mapping.toolTip()
-            assert dialog.add_mapping.y() == table.geometry().bottom() + 1 + window.theme.current.metric("gap_small")
-        table.cellWidget(0, 5).click()
-        remove.click()
+            assert table.columnCount() == 5
+            assert dialog.toolbar.geometry().bottom() + 1 == table.y()
+            assert dialog.add_mapping.parentWidget() == dialog.toolbar
+            table.setCurrentCell(last, 2)
+            assert dialog.row_actions.up.isEnabled() and not dialog.row_actions.down.isEnabled()
+        dialog.row_actions.up.click()
+        assert table.rules()[-2:] == (rules[-1], rules[-2])
+        dialog.row_actions.remove.click()
+        table.setCurrentCell(0, 2)
+        dialog.row_actions.remove.click()
         assert table.rules() == rules[1:-1]
     finally:
         dialog.reject()
 
 
 @pytest.mark.parametrize("kind", ["join", "group", "filter", "sort", "pivot"])
-def test_repeated_form_actions_follow_the_last_row(window, kind):
+def test_repeated_form_actions_stay_with_title(window, kind):
     schemas = {"jobs": {"id": "INTEGER", "name": "VARCHAR", "cpu": "INTEGER"},
                "users": {"id": "INTEGER", "user": "VARCHAR"}}
     dialog = StepDialog(kind, schemas, {"name": "result", "input": "jobs"}, window)
@@ -472,22 +566,27 @@ def test_repeated_form_actions_follow_the_last_row(window, kind):
         assert editors
         for editor in editors:
             add = editor.add_button
-            assert add.text() == tr("common.add") and add.icon_name == IconName.ADD
-            assert not add.toolTip() and not add.autoDefault()
-            if isinstance(editor, UniqueColumns):
-                editor.rows[0].field.setText("id")
-            previous = add.y()
+            label = editor.toolbar.heading
+            assert not add.text() and add.icon_name == IconName.ADD
+            assert label.text() in add.toolTip() and not add.autoDefault()
+            assert add.isVisible() and add.parentWidget() is editor.toolbar
+            assert add.x() > label.geometry().right()
+            assert abs(add.geometry().center().y() - label.geometry().center().y()) <= 1
+            previous = add.mapTo(dialog.active, QPoint())
             add.click()
             QTest.qWait(40)
-            row = editor.entries.itemAt(1).widget()
-            remove = row.findChild(RowDeleteButton)
-            assert not remove.property("cdwCell")
-            assert abs(remove.geometry().center().y() - row.rect().center().y()) <= 1
-            assert add.x() == row.x() and add.y() > previous
-            assert add.y() == row.geometry().bottom() + 1 + editor.entries.spacing()
+            row = editor.table.cellWidget(1, 0)
+            remove = editor.actions.remove
+            assert remove.parentWidget() is editor.toolbar and remove.isEnabled()
+            assert editor.current == 1 and editor.actions.up.isEnabled()
+            editor.actions.up.click()
+            assert editor.table.cellWidget(0, 0) is row
+            editor.actions.down.click()
+            assert add.mapTo(dialog.active, QPoint()) == previous
+            assert add.mapTo(dialog.active, add.rect().bottomLeft()).y() < row.mapTo(dialog.active, QPoint()).y()
             remove.click()
             QTest.qWait(40)
-            assert len(editor.rows) == 1 and add.y() == previous
+            assert len(editor.rows) == 1 and add.mapTo(dialog.active, QPoint()) == previous
     finally:
         dialog.reject()
 
@@ -537,6 +636,14 @@ def test_header_divider_aligns_with_grid_on_both_row_colors(application):
     try:
         application.processEvents()
         colors = table.theme.current.colors
+        whole = table.grab().toImage()
+        ratio = whole.devicePixelRatio()
+        end = table.viewport().y() + sum(table.rowHeight(i) for i in range(2))
+        for y in (0, round(end * ratio) - 1):
+            assert whole.pixelColor(whole.width() // 3, y).name() == colors["table_header_line"]
+        for x in (0, whole.width() - 1):
+            assert whole.pixelColor(x, round((end - 5) * ratio)).name() not in (
+                colors["table_header_line"], colors["table_grid"], colors["border"])
         header = table.horizontalHeader().viewport().grab().toImage()
         body = table.viewport().grab().toImage()
         scale = body.devicePixelRatio()
@@ -577,6 +684,54 @@ def test_row_number_marker_follows_headers_and_keeps_select_all(application):
         assert not corner.isVisible()
     finally:
         table.close()
+
+
+def test_horizontal_wheel_over_cells_headers_and_editor(application, window):
+    from qtpy.QtGui import QWheelEvent
+    from cdw.ui.widgets import CdwPlainTextEdit, CdwTableWidget
+
+    table = CdwTableWidget(100, 25, theme=window.theme)
+    combo = CdwComboBox(theme=window.theme)
+    combo.addItems(["A", "B", "C"])
+    combo.setCurrentIndex(1)
+    table.setCellWidget(0, 0, combo)
+    editor = CdwPlainTextEdit(theme=window.theme)
+    editor.setLineWrapMode(CdwPlainTextEdit.LineWrapMode.NoWrap)
+    editor.setPlainText(("long " * 100 + "\n") * 50)
+
+    def wheel(target, x=0, y=0, *, pixels=0, keys=Qt.NoModifier):
+        p = target.rect().center()
+        event = QWheelEvent(p, target.mapToGlobal(p), QPoint(pixels, 0), QPoint(x, y),
+                            Qt.NoButton, keys, Qt.NoScrollPhase, False)
+        application.sendEvent(target, event)
+
+    try:
+        for view in (table, editor):
+            view.resize(480, 300)
+            view.show()
+            application.processEvents()
+            h, v = view.horizontalScrollBar(), view.verticalScrollBar()
+            assert h.isVisible() and v.isVisible()
+            wheel(view.viewport(), pixels=-23)
+            assert h.value() == 23 and v.value() == 0
+            wheel(view.viewport(), x=120)
+            assert h.value() < 23
+            h.setValue(0)
+            wheel(view.viewport(), y=-120, keys=Qt.ShiftModifier)
+            assert h.value() > 0 and v.value() == 0
+            h.setValue(0)
+            wheel(view.viewport(), y=-120)
+            assert h.value() == 0 and v.value() > 0
+            v.setValue(0)
+        wheel(combo, x=-120)
+        assert table.horizontalScrollBar().value() > 0 and combo.currentIndex() == 1
+        wheel(table.horizontalHeader().viewport(), x=120)
+        assert table.horizontalScrollBar().value() == 0
+        wheel(combo, x=120)
+        assert combo.currentIndex() == 1
+    finally:
+        table.close()
+        editor.close()
 
 
 def test_table_accommodates_scrollbars_and_long_values(application):
@@ -1083,3 +1238,153 @@ def test_page_code_uses_cdw_widget_and_layout_subclasses():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         calls = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
         assert not calls & forbidden, filename
+
+
+def test_beside_field_buttons_blend_into_the_row(application, window):
+    editor = PresetEditor(window.service, theme=window.theme)
+    editor.tabs.setCurrentWidget(editor.parsing_page)
+    dialog = RulesDialog(window, None, None, False)
+    try:
+        for view, field, button in (
+            (editor, editor.parsing.infer_types_combo, editor.parsing.edit_rules_button),
+            (dialog, dialog.source_combo, dialog.edit_button),
+        ):
+            view.show()
+            for mode in (ThemeMode.LIGHT, ThemeMode.DARK):
+                window.theme.set_preferences(AppearanceSettings(mode=mode))
+                field.setFocus()
+                application.processEvents()
+                QTest.mouseMove(view.windowHandle(), field.mapTo(view, field.rect().center()))
+                assert button.isVisible() and button.isEnabled()
+                row = button.parentWidget()
+
+                def fill(offset):
+                    image = row.grab().toImage()
+                    point = QPoint(button.x() + offset, button.geometry().center().y())
+                    return image.pixelColor(point * image.devicePixelRatio())
+
+                background = fill(-3)
+                assert fill(4) == background
+                QTest.mouseMove(view.windowHandle(), button.mapTo(view, button.rect().center()))
+                application.processEvents()
+                assert fill(4) == QColor(window.theme.current.colors["hover"])
+                QTest.mouseMove(view.windowHandle(), field.mapTo(view, field.rect().center()))
+                button.setFocus(Qt.TabFocusReason)
+                application.processEvents()
+                assert fill(4) == QColor(window.theme.current.colors["hover"])
+                button.setEnabled(False)
+                application.processEvents()
+                assert fill(4) == background
+                button.setEnabled(True)
+            view.hide()
+    finally:
+        dialog.close()
+        editor.close()
+
+
+def test_section_gap_field_buttons_and_type_width(application, window):
+    from qtpy.QtWidgets import QStyle, QStyleOptionComboBox
+    from cdw.ui.calculations import CalculationDialog
+
+    editor = PresetEditor(window.service, theme=window.theme)
+    editor.tabs.setCurrentWidget(editor.parsing_page)
+    editor.show()
+    calc = CalculationDialog(window, {})
+    calc.show()
+    try:
+        tab = editor.parsing
+        box = calc.fields.assume
+        box.setCurrentIndex(box.findData("datetime"))
+        for scale in (0.8, 1., 1.25, 1.5):
+            window.theme.set_preferences(AppearanceSettings(ui_scale=scale))
+            QTest.qWait(60)
+            assert tab.calculations.y() - tab.type_row.geometry().bottom() - 1 == window.theme.current.metric("section_gap")
+            assert tab.edit_rules_button.variant == ButtonVariant.TOOL
+            assert tab.edit_rules_button.property("cdwBesideField")
+            option = QStyleOptionComboBox()
+            box.initStyleOption(option)
+            rect = box.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, box)
+            assert rect.width() >= box.fontMetrics().horizontalAdvance(box.currentText())
+    finally:
+        calc.close()
+        editor.close()
+
+
+def test_toolbar_tooltip_has_frame_in_both_themes(application, window):
+    button = window.page(PageId.SQL).results.toolbar.new_button
+    for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+        window.theme.set_preferences(AppearanceSettings(mode=mode))
+        center = button.rect().center()
+        application.sendEvent(button, QHelpEvent(QEvent.ToolTip, center, button.mapToGlobal(center)))
+        application.processEvents()
+        tip = next(widget for widget in application.topLevelWidgets()
+                   if widget.isVisible() and widget.windowType() == Qt.ToolTip)
+        try:
+            assert QToolTip.text() == button.toolTip()
+            metrics = tip.fontMetrics()
+            assert tip.height() <= metrics.height() + 16
+            assert tip.width() <= metrics.horizontalAdvance(button.toolTip()) + 24
+            image = tip.grab().toImage()
+            colors = window.theme.current.colors
+            x, y = image.width() // 2, image.height() // 2
+            for point in ((0, y), (image.width() - 1, y), (x, 0), (x, image.height() - 1)):
+                assert image.pixelColor(*point).name() == colors["control_outline"]
+            assert image.pixelColor(3, 3).name() == colors["tooltip_bg"]
+        finally:
+            tip.hide()
+
+
+def test_toolbar_menu_has_frame_in_both_themes(application, window):
+    page = window.page(PageId.SQL)
+    menu = page.sql_panel.menu
+    for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+        window.theme.set_preferences(AppearanceSettings(mode=mode))
+        menu.popup(page.mapToGlobal(QPoint(10, 10)))
+        try:
+            application.processEvents()
+            pixels = menu.grab().toImage()
+            outline = window.theme.current.colors["control_outline"]
+            assert pixels.pixelColor(0, pixels.height() // 2).name() == outline
+            assert pixels.pixelColor(pixels.width() // 2, 0).name() == outline
+        finally:
+            menu.close()
+
+
+def test_environment_header_selection_and_row_moves(application, window):
+    editor = EnvironmentEditor(theme=window.theme)
+    editor.load_environment({"A": "A", "B": "A", "C": "c"})
+    editor.resize(800, 300)
+    editor.show()
+    try:
+        application.processEvents()
+        table, actions = editor.table, editor.row_actions
+        header = table.horizontalHeader()
+        for col in (1, 0, 1):
+            point = QPoint(header.sectionViewportPosition(col) + 10, header.height() // 2)
+            QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=point)
+            assert [(i.row(), i.column()) for i in table.selectedIndexes()] == [(r, col) for r in range(3)]
+            assert not any(b.isEnabled() for b in (actions.remove, actions.up, actions.down))
+        editor.find_button.click()
+        bar = editor.find_bar
+        bar.query.setText("A")
+        bar.selection.setChecked(True)
+        assert [(r, c) for r, c, _ in bar.hits] == [(0, 1), (1, 1)]
+        bar.close_find()
+        table.selectRow(1)
+        actions.up.click()
+        assert table.selected_rows() == (0,)
+        assert table.item(0, 0).text() == "B"
+        editor.undo_button.click()
+        assert table.selected_rows() == (1,) and table.item(0, 0).text() == "A"
+        editor.redo_button.click()
+        assert table.selected_rows() == (0,) and table.item(0, 0).text() == "B"
+        editor.load_environment(dict.fromkeys("ABCDE", "value"))
+        table._select_rows([0, 1, 3])
+        actions.down.click()
+        assert table.selected_rows() == (1, 2, 4)
+        assert [table.item(i, 0).text() for i in range(5)] == list("CABED")
+        editor.undo_button.click()
+        assert table.selected_rows() == (0, 1, 3)
+        assert [table.item(i, 0).text() for i in range(5)] == list("ABCDE")
+    finally:
+        editor.close()

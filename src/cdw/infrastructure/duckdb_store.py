@@ -1,6 +1,7 @@
 """Public DuckDB adapter. All collaborators share a single session."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import os
 from pathlib import Path
 import tempfile
@@ -9,7 +10,7 @@ from uuid import uuid4
 
 import duckdb
 
-from cdw.domain.contracts import CdwError, ErrorCode, Preset, QueryPolicy, QueryResult, StorageTarget, TableInfo
+from cdw.domain.contracts import CdwError, ErrorCode, Preset, QueryPolicy, QueryResult, StorageTarget, TableInfo, WriteMode
 from cdw.domain.parsing import ColumnUnit
 from cdw.domain.workspace import CopyFormat, DEFAULT_EXPORT_DELIMITER, ExportFormat, QuerySnapshot, WorkspaceSource, WorkspaceTable
 from cdw.i18n import tr
@@ -165,18 +166,33 @@ class DuckDBStore:
     def table_count(self, path, name):
         return self._files.table_count(path, name)
 
+    def table_stamp(self, path, name):
+        return self._files.table_stamp(path, name)
+
     def upload_sheet(self, snapshot, grid, indices, upload, protected):
         if upload.changes_only:
             if grid is None or snapshot.sheet:
                 raise CdwError(ErrorCode.INVALID_QUERY, tr("data.read_only"))
             return self._snapshots.save_grid(snapshot, grid, upload=upload)
+        state = self._snapshots.state(snapshot.id)
+        same = (snapshot.editable_file and snapshot.main_table == upload.target.table
+                and Path(snapshot.editable_file) == Path(upload.target.path).resolve())
+        if same:
+            if not state or not state.target or state.snapshot.result is not snapshot.result:
+                raise CdwError(ErrorCode.STORAGE_FAILED, tr("upload.stale"))
+            if upload.target.mode == WriteMode.REPLACE and upload.expected is None:
+                upload = replace(upload, expected=self._snapshots.replacement_baseline(state))
         temporary = None
         try:
             if grid is not None:
                 temporary = self.stage_grid(grid, indices)
             selection = self._snapshots.selection(temporary or snapshot.id, None if temporary else indices)
-            return self._files.collect(upload.target, selection.sql, selection.parameters, protected,
-                                       upload.revision, upload=upload)
+            refresh = (lambda db: self._snapshots.refresh_uploaded(db, state)) if same else None
+            result = self._files.collect(upload.target, selection.sql, selection.parameters, protected,
+                                         upload.revision, upload=upload, refresh=refresh)
+            if same:
+                self._snapshots.accept_upload(result)
+            return result
         finally:
             if temporary:
                 self.release_result(temporary)

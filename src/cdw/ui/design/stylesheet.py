@@ -1,5 +1,7 @@
 """QSS generation. All color and dimension choices come from StyleSpec."""
 
+from qtpy.QtWidgets import QApplication, QStyle
+
 from cdw.ui.design.spec import ButtonVariant, ResolvedStyle, TextRole, VisualState
 
 STATE_SELECTORS = {
@@ -9,11 +11,16 @@ STATE_SELECTORS = {
 BASE_QSS = """
 QWidget {{ color: {text}; }}
 QMainWindow, QDialog, QWidget[cdwSurface="window"] {{ background: {window}; }}
+QWidget[cdwSurface="filterSort"] {{ background: {subtle}; border-radius: {header_radius}px; }}
+QWidget[cdwSurface="filterSort"] QPushButton[cdwHeaderAction="true"]:checked {{ background: {selection}; color: {accent_text}; }}
 QDialog[cdwAlert="true"] {{ background: transparent; }}
 QWidget[cdwSurface="panel"] {{ background: {sidebar}; }}
 QWidget[cdwSurface="popup"] {{ background: {surface}; border: none; border-radius: {popup_radius}px; }}
 QFrame[cdwSurface="card"] {{ background: {secondary_surface}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
 QWidget[cdwSurface="workspaceEditor"] {{ background: {window}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
+QWidget[cdwSurface="columnPicker"] {{ background: {surface}; border: {border_width}px solid {border};
+    border-top: none; border-bottom-left-radius: {radius}px; border-bottom-right-radius: {radius}px; }}
+QListView[cdwColumns="true"] {{ background: {surface}; border: none; outline: none; }}
 QWidget[cdwSurface="section"] {{ background: transparent; border: none; }}
 QLabel {{ background: transparent; border: none; }}
 QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled_text}; }}
@@ -21,7 +28,7 @@ QCheckBox[cdwManaged="true"] {{ padding: 0; }}
 QCheckBox[cdwFieldCheck="true"] {{ padding: 0 {field_text_inset}px; }}
 QCheckBox[cdwManaged="true"]::indicator, QAbstractItemView[cdwChecks="true"]::indicator {{
     width: {check_size}px; height: {check_size}px; background: transparent; border: none; }}
-QPushButton {{ border: {border_width}px solid {border}; border-radius: {radius}px;
+QPushButton {{ outline: none; border: {border_width}px solid {border}; border-radius: {radius}px;
     padding: {padding_y}px {padding_x}px; }}
 QPushButton[cdwSplit="main"] {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
 QPushButton[cdwSplit="options"] {{ border-top-left-radius: 0; border-bottom-left-radius: 0; }}
@@ -35,8 +42,11 @@ QLineEdit, QTextEdit[cdwCommand="true"], QComboBox, QSpinBox, QDoubleSpinBox {{ 
     border: none; border-bottom: {border_width}px solid {border}; border-radius: {underline_radius}px;
     padding: {padding_y}px {padding_x}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QLineEdit:focus, QTextEdit[cdwCommand="true"]:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {accent}; }}
-QWidget[cdwSchemaBar="true"] {{
-    background: {subtle}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
+QWidget[cdwSurface="tableRule"] {{ background: {table_header_line}; border: none; }}
+QWidget[cdwSurface="schemaBar"] {{ background: {table_header}; border: none;
+    border-top: {border_width}px solid {table_header_line}; }}
+QWidget[cdwSurface="sidePanel"] {{ background: {window}; border: {border_width}px solid {border};
+    border-radius: {radius}px; }}
 QLineEdit[cdwEditorName="true"] {{ padding-left: 0; border-color: transparent; }}
 QLineEdit[cdwEditorName="true"]:focus {{ border-color: {accent}; }}
 /* Use a drop-down list for both editable and selection-only controls. */
@@ -78,7 +88,15 @@ QPlainTextEdit[cdwInlinePreview="true"] {{ background: transparent; border: none
 QDialogButtonBox[cdwOptions="true"] {{ button-layout: 1; }}
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {table_grid}; selection-background-color: {selection}; selection-color: {selection_text}; }}
-QTableView {{ padding: {radius}px; }}
+QTableView[cdwManaged="true"] {{ border: none; border-radius: 0; padding: 0; }}
+QTableView[cdwResult="true"]::item {{ padding: 0 {result_cell_inset}px; }}
+QTableView[cdwResult="true"] QLineEdit {{ padding: 0 {result_editor_inset}px; }}
+QTableView[cdwEmptyPreview="true"] {{ border: {border_width}px solid {border}; border-radius: {radius}px; padding: {radius}px; }}
+QTableView QComboBox:enabled:hover:!focus:!on {{ border-color: {border}; }}
+QTableView[cdwSchema="true"] QComboBox:enabled:hover:!focus:!on {{ border-color: transparent; }}
+QTableView QComboBox::drop-down:hover:!on {{ background: transparent; }}
+QTableView[cdwAttached="true"] {{
+    border: {border_width}px solid {border}; border-radius: {radius}px; padding: {radius}px; }}
 QPlainTextEdit[cdwAttached="true"], QTableView[cdwAttached="true"] {{
     border-top-left-radius: 0; border-top-right-radius: 0; border-top: none; }}
 QPlainTextEdit[cdwAttached="true"]:focus {{ border-color: {border}; }}
@@ -90,9 +108,12 @@ QTableView[cdwSchema="true"] QLineEdit, QTableView[cdwSchema="true"] QComboBox {
     background: transparent; border-color: transparent; }}
 QTableView[cdwSchema="true"] QLineEdit:focus, QTableView[cdwSchema="true"] QComboBox:focus {{
     background: transparent; border-color: {accent}; }}
-QTableView[cdwEmbedded="true"] {{ border: none; border-radius: 0; padding: 0; }}
+QTableView[cdwMapping="true"] QLineEdit:enabled, QTableView[cdwMapping="true"] QComboBox:enabled {{
+    background: transparent; }}
 QTreeWidget {{ background: transparent; border: none; padding: {section_padding}px; }}
-QTreeWidget[cdwInsetTree="true"] {{ padding: 0; }}
+QTreeWidget[cdwInsetTree="true"] {{ padding: 0; outline: none; }}
+QListView[cdwFilterValues="true"] {{ background: transparent; border: none; padding: 0; outline: none; }}
+QListView[cdwFilterValues="true"]::item, QTreeWidget[cdwFilterValues="true"]::item {{ min-height: {header_action}px; }}
 QTreeWidget[cdwSourceList="true"]::item {{ padding: {gap_small}px; border-radius: {radius}px; }}
 QTreeWidget[cdwSourceList="true"]::item:selected {{ background: {selection}; color: {selection_text}; }}
 QHeaderView::section, QTableCornerButton::section {{
@@ -100,10 +121,8 @@ QHeaderView::section, QTableCornerButton::section {{
     border-right: {border_width}px solid {table_header_line};
     border-bottom: {border_width}px solid {table_header_line}; }}
 QHeaderView::section {{ padding: {padding_y}px; }}
-QTableView[cdwPanelList="true"], QHeaderView[cdwPanelHeader="true"] {{ background: {window}; }}
-QHeaderView[cdwPanelHeader="true"]::section {{ background: {window}; color: {muted}; border: none;
-    padding: {header_padding_y}px {header_gap}px; }}
-QTableView[cdwPanelList="true"]::item:hover:!selected {{ background: {hover}; }}
+QListWidget[cdwPanelList="true"] {{ background: {window}; alternate-background-color: {subtle};
+    border: none; padding: 0; outline: none; }}
 QTreeWidget QHeaderView {{ background: {window}; }}
 QTreeWidget QHeaderView::section {{ background: {window}; color: {text}; border: none; padding: 0; min-height: {control_height}px; }}
 QTabWidget::pane {{ border: none; background: transparent; }}
@@ -114,6 +133,7 @@ QTabBar::tab {{ padding: {padding_y}px {padding_x}px; background: transparent; c
 QTabBar::tab:selected {{ color: {accent_text}; }}
 QTabBar[cdwUnderlined="true"]::tab {{ padding: {gap_small}px {padding_x}px; border: none; }}
 QTabBar[cdwUnderlined="true"]::tab:first {{ margin-left: {padding_x}px; }}
+QTabBar[cdwOptionTabs="true"]::tab:first {{ margin-left: 0; padding-left: {option_tab_inset}px; }}
 QTabBar[cdwUnderlined="true"]::tab:selected {{ color: {accent_text}; font-weight: bold; }}
 QTabBar::tab:hover {{ color: {text}; }}
 QTabBar::tab:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
@@ -144,10 +164,13 @@ QScrollBar:horizontal {{ background: {subtle}; height: {gap}px; margin: 0; }}
 QScrollBar::handle {{ background: {border}; border-radius: {radius}px; min-width: {gap}px; min-height: {gap}px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
-QToolTip, QToolTip[cdwSurface="popup"] {{ background: {tooltip_bg}; color: {tooltip_text}; border: none; border-radius: {popup_radius}px; padding: {padding_y}px; }}
-QMenu {{ background: {surface}; color: {text}; border: none; border-radius: {popup_radius}px; }}
-QMenu[cdwCommandMenu="true"] {{ border: {border_width}px solid {control_outline}; padding: {header_gap}px; }}
-QMenu[cdwCommandMenu="true"]::separator {{ height: {border_width}px; background: {border}; margin: {header_gap}px; }}
+/* Qt already adds the tooltip frame width to the label margin on all sides. */
+QToolTip, QToolTip[cdwSurface="popup"] {{ background: {tooltip_bg}; color: {tooltip_text};
+    border: {border_width}px solid {control_outline}; border-radius: {popup_radius}px;
+    padding: 0 {tooltip_padding_x}px; }}
+QMenu, QMenu[cdwSurface="popup"] {{ background: {surface}; color: {text}; border-radius: {popup_radius}px;
+    border: {border_width}px solid {control_outline}; padding: {header_gap}px; }}
+QMenu::separator {{ height: {border_width}px; background: {border}; margin: {header_gap}px; }}
 QMenu::item:selected {{ background: {selection}; color: {selection_text}; }}
 QMenu::item:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
 QTreeWidget::item:disabled {{ color: {disabled_text}; }}
@@ -162,23 +185,35 @@ def build_stylesheet(style: ResolvedStyle) -> str:
     tokens["border_width"] = style.metric("border")
     # QLineEdit adds a fixed two-pixel text margin inside its stylesheet padding.
     tokens["field_text_inset"] = style.metric("padding_x") + 2
+    # Match the header's text inset after Qt adds its own item text margin.
+    item_margin = QApplication.style().pixelMetric(QStyle.PM_FocusFrameHMargin) + 1
+    tokens["result_cell_inset"] = max(0, style.metric("padding_y") - item_margin)
+    # The delegate already places the line edit inside the cell's padding.
+    tokens["result_editor_inset"] = max(0, item_margin - 2)
+    tokens["option_tab_inset"] = style.metric("padding_x") - style.metric("tool_padding")
     sections = [BASE_QSS.format(**tokens)]
     for role in TextRole:
         color = style.colors[style.spec.fonts[role].color]
         sections.append(f'QLabel[cdwTextRole="{role.value}"]:enabled {{ color: {color}; }}')
     for variant in ButtonVariant:
+        button = f'QPushButton[cdwVariant="{variant.value}"]'
         for state, selector in STATE_SELECTORS.items():
             background, foreground, border = style.button_colors(variant, state)
-            sections.append(f'QPushButton[cdwVariant="{variant.value}"]{selector} '
+            target = f"{button}{selector}"
+            if state == VisualState.HOVER:
+                target += f", {button}:focus"
+            sections.append(f'{target} '
                             f'{{ background: {background}; color: {foreground}; border-color: {border}; }}')
     sections.append('QPushButton[cdwVariant="field_action"] { border: none; }')
     sections.append(f'QPushButton[cdwVariant="tool"] {{ border: none; padding: 0 {tokens["gap_small"]}px; }}')
     sections.append('QPushButton[cdwVariant="tool"][cdwCompact="true"] { padding: 0; }')
-    sections.append(f'QPushButton[cdwVariant="tool"]:focus:enabled {{ border: {tokens["border_width"]}px solid {tokens["accent"]}; }}')
     sections.append("""
 QWidget[cdwSurface="findBar"] {{
     background: {secondary_surface}; border: {border_width}px solid {border};
     border-radius: {header_radius}px; }}
+QPushButton[cdwVariant="tool"][cdwBesideField="true"] {{ background: transparent; }}
+QPushButton[cdwVariant="tool"][cdwBesideField="true"]:hover:enabled,
+QPushButton[cdwVariant="tool"][cdwBesideField="true"]:focus:enabled {{ border: none; background: {hover}; }}
 QLineEdit[cdwOutlined="true"], QComboBox[cdwOutlined="true"] {{
     background: {surface}; border: {border_width}px solid {control_outline};
     border-radius: {header_radius}px; padding: 0 {gap_small}px; }}
@@ -188,22 +223,29 @@ QComboBox[cdwOutlined="true"]:on {{ border-color: {accent}; }}
 QLineEdit[cdwOutlined="true"]:disabled, QComboBox[cdwOutlined="true"]:disabled {{
     background: {disabled_bg}; border-color: {disabled_border}; }}
 QLineEdit[cdwOutlined="true"] QPushButton[cdwVariant="field_action"] {{ border-radius: {header_radius}px; }}
-QLineEdit[cdwOutlined="true"] QPushButton[cdwVariant="field_action"]:!hover {{ background: transparent; }}
+QLineEdit[cdwOutlined="true"] QPushButton[cdwVariant="field_action"]:!hover:!focus {{ background: transparent; }}
 QWidget[cdwSurface="findBar"] QPushButton[cdwVariant="tool"] {{ border-radius: {header_radius}px; }}
 QWidget[cdwSurface="findBar"] QPushButton[cdwVariant="tool"]:!checked {{ background: transparent; }}
-QWidget[cdwSurface="findBar"] QPushButton[cdwVariant="tool"]:hover:enabled {{ background: {hover}; }}
-QWidget[cdwSurface="findBar"] QPushButton[cdwVariant="tool"]:checked:enabled {{
-    background: {selection}; border: {border_width}px solid {accent}; }}
-QWidget[cdwSurface="editorBar"] QPushButton[cdwVariant="tool"]:enabled:!hover:!pressed,
-QWidget[cdwSurface="editorBar"] QPushButton[cdwVariant="tool"]:disabled {{ background: transparent; }}
+QWidget[cdwSurface="findBar"] QPushButton[cdwVariant="tool"]:hover:enabled,
+QWidget[cdwSurface="findBar"] QPushButton[cdwVariant="tool"]:focus:enabled {{ background: {tool_hover}; }}
+QWidget[cdwSurface="findBar"] QPushButton[cdwVariant="tool"]:checked:enabled {{ background: {selection}; }}
+QWidget[cdwSurface="editorBar"] QPushButton[cdwVariant="tool"] {{ background: transparent; }}
+QWidget[cdwSurface="editorBar"] QPushButton[cdwVariant="tool"]:enabled:hover,
+QWidget[cdwSurface="editorBar"] QPushButton[cdwVariant="tool"]:enabled:focus {{ background: {hover}; }}
+QWidget[cdwSurface="editorBar"] QPushButton[cdwVariant="primary"] {{ padding: 0 {padding_x}px; }}
 QPushButton[cdwHeaderAction="true"] {{
     background: transparent; color: {text}; border: {border_width}px solid transparent;
     border-radius: {header_radius}px; padding: 0 {gap_small}px; }}
+QPushButton[cdwHeaderAction="true"][cdwFilterHeading="true"]:enabled {{
+    padding: 0; background: transparent; border-color: transparent; color: {text}; }}
+QPushButton[cdwFilterHeading="true"]:enabled:hover, QPushButton[cdwFilterHeading="true"]:enabled:focus {{
+    background: {hover}; }}
+QDialog[cdwSurface="popup"] QPushButton[cdwVariant="tool"]:enabled:!hover:!checked:!focus {{ background: transparent; }}
 QPushButton[cdwHeaderAction="true"][cdwCompact="true"] {{ padding: 0; }}
-QPushButton[cdwHeaderAction="true"]:enabled:hover {{ background: {hover}; color: {text}; }}
+QPushButton[cdwHeaderAction="true"]:enabled:focus,
+QPushButton[cdwHeaderAction="true"]:enabled:hover {{ background: {hover}; color: {text}; border-color: transparent; }}
 QPushButton[cdwHeaderAction="true"]:enabled:pressed {{ background: {selection}; }}
 QPushButton[cdwHeaderAction="true"][cdwVariant="primary"]:enabled {{ color: {accent_text}; }}
-QPushButton[cdwHeaderAction="true"]:enabled:focus {{ border-color: {accent}; }}
 QPushButton[cdwHeaderAction="true"]:disabled {{ background: transparent; color: {header_disabled}; border-color: transparent; }}
 """.format(**tokens))
     return "\n".join(sections)

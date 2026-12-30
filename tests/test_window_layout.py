@@ -1,12 +1,13 @@
 """Window sizing, shared SQL gutters and keyboard focus during UI updates."""
 
-from qtpy.QtCore import QRect, QSize, Qt
+from qtpy.QtCore import QMargins, QPoint, QRect, QSize, Qt
 from qtpy.QtTest import QTest
 
 from cdw.domain.appearance import AppearanceSettings
 from cdw.ui.design.icons import IconName
 from cdw.ui.main_window import MainWindow
-from cdw.ui.panels import Panel, PanelList, PaneIconButton
+from cdw.ui.panels import Panel, PaneIconButton
+from cdw.ui.plan_sidebar import PanelList
 from cdw.ui.pages.base import PageId
 from cdw.ui.parameters import ParameterEdit
 from cdw.ui.plan_step import StepDialog
@@ -62,10 +63,21 @@ def test_parameter_dialog_fits_content_caps_height_and_respects_resize(applicati
         assert initial.width() == min(560, round(available.width() * .85))
         dialog.kind.setCurrentIndex(dialog.kind.findData("mapping"))
         wait_for(lambda: dialog.height() > initial.height())
-        for _ in range(30):
-            dialog.options.add_button.click()
-        wait_for(lambda: dialog.height() == round(available.height() * .85))
-        assert dialog.form_scroll.verticalScrollBar().maximum() > 0
+        fields = dialog.options
+        assert fields.table.columnCount() == 2
+        assert fields.toolbar.height() == 44
+        assert [fields.table.horizontalHeaderItem(i).text() for i in range(2)] == ["표시 이름", "실제 옵션"]
+        for _ in range(3):
+            fields.add_button.click()
+        QTest.qWait(80)
+        four_rows = dialog.height()
+        assert four_rows <= round(available.height() * .85)
+        for _ in range(27):
+            fields.add_button.click()
+        wait_for(lambda: fields.table.verticalScrollBar().maximum() > 0)
+        assert dialog.height() == four_rows
+        assert fields.table.rowCount() == 31 and fields.table.currentRow() == 30
+        assert fields.table.rowAt(0) == 27
         assert dialog.submit_button.visibleRegion().boundingRect() == dialog.submit_button.rect()
         dialog.kind.setCurrentIndex(0)
         wait_for(lambda: dialog.size() == initial)
@@ -100,20 +112,42 @@ def test_dialog_widths_and_wrapping(application, window):
             dialog.reject()
 
 
+def test_pages_apply_outer_margin_once(application, window):
+    for key in PageId:
+        window.show_page(key)
+        page = window.page(key)
+        application.processEvents()
+        margin = window.theme.current.metric("page_margin")
+        assert page.content.contentsMargins() == QMargins(margin, margin, margin, margin)
+        for section in page.findChildren(CdwSection):
+            assert section.content.contentsMargins().isNull()
+        if key == PageId.PROFILE:
+            assert page.content.itemAt(0).widget().contentsMargins().isNull()
+
+
 def test_data_and_task_share_editor_gutter(application, window):
     page = window.page(PageId.SQL)
     def check(outer, split, sql, results):
-        padding = window.theme.current.metric("section_padding")
+        panel = outer.widget(0)
+        assert panel.contentsRect() == panel.rect()
+        frame = panel.grab().toImage()
+        for y in (0, frame.height() - 1):
+            assert frame.pixelColor(frame.width() // 2, y).name() == window.theme.current.colors["border"]
+        assert split.contentsRect() == split.rect()
         handle = outer.handle(1)
-        assert handle.width() == window.theme.current.metric("section_gap")
+        assert handle.width() == window.theme.current.metric("gap_small")
         assert handle.height() == outer.widget(0).height() == outer.widget(1).height()
         line = split.handle(1)
-        assert line.height() == window.theme.current.metric("section_gap")
-        assert line.width() - 2 * padding == sql.width() == results.width()
-        assert sql.mapTo(split, sql.rect().bottomLeft()).y() + 1 + padding == line.y()
-        assert results.mapTo(split, results.rect().topLeft()).y() == line.y() + line.height() + padding
+        assert line.height() == handle.width()
+        assert line.width() == sql.width() == results.width() == split.width()
+        assert sql.mapTo(split, sql.rect().bottomLeft()).y() + 1 == line.y()
+        assert results.mapTo(split, results.rect().topLeft()).y() == line.y() + line.height()
 
     check(page.workspace_split, page.query_split, page.sql_editor, page.results.toolbar)
+    margin = window.theme.current.metric("page_margin")
+    assert page.catalog.mapTo(page, QPoint()) == QPoint(margin, margin)
+    assert page.sql_panel.mapTo(page, QPoint()).y() == margin
+    assert page.results.mapTo(page, page.results.rect().bottomRight()) == page.rect().bottomRight() - QPoint(margin, margin)
     for key, kind in ((PageId.SQL, PresetEditor), (PageId.TASKS, TaskEditor)):
         window.show_page(key)
         page = window.page(key)
@@ -122,12 +156,28 @@ def test_data_and_task_share_editor_gutter(application, window):
         editor = page.editor
         assert isinstance(editor, kind)
         style = window.theme.current
+        for index in range(editor.tabs.count()):
+            scroll = editor.tabs.widget(index)
+            assert scroll.parentWidget().contentsMargins().isNull()
+            inset = style.metric("section_padding")
+            tab = scroll.widget()
+            assert tab.layout().contentsMargins() == QMargins(inset, inset, inset, inset)
+        border = style.metric("border")
+        bounds = editor.tabs.geometry()
+        assert bounds.left() == editor.width() - 1 - bounds.right() == editor.height() - 1 - bounds.bottom() == border
+        image = editor.grab().toImage()
+        for x, y in ((0, image.height() // 2), (image.width() - 1, image.height() // 2),
+                     (image.width() // 2, image.height() - 1)):
+            assert image.pixelColor(x, y).name() == style.colors["border"].lower()
         assert editor.name_edit.property("cdwEditorName")
         assert not editor.name_edit.property("cdwOutlined")
         assert editor.save_button.icon_name == IconName.CHECK
         assert not editor.save_button.icon().isNull()
         assert editor.save_button.minimumWidth() == 0
-        assert editor.save_button.y() >= style.metric("gap")
+        assert editor.toolbar.height() == style.metric("toolbar_height")
+        assert editor.save_button.height() == style.metric("editor_action_height") == 31
+        assert editor.toolbar.y() + editor.save_button.y() == style.metric("editor_bar_inset")
+        assert abs(editor.save_button.geometry().center().y() - editor.toolbar.rect().center().y()) <= 1
         assert editor.toolbar.width() - editor.save_button.geometry().right() - 1 == style.metric("editor_bar_inset")
         back = editor.back_button
         assert all(editor.toolbar.isAncestorOf(widget) for widget in (back, editor.name_edit, editor.save_button))
@@ -140,6 +190,14 @@ def test_data_and_task_share_editor_gutter(application, window):
         if isinstance(editor, TaskEditor):
             plan = editor.data_editor
             check(plan.workspace_split, plan.split, plan.sql, plan.preview)
+            tabs = editor.tabs
+            inset = style.metric("section_padding")
+            start = plan.sidebar.mapTo(tabs, QPoint())
+            end = plan.preview.mapTo(tabs, plan.preview.rect().bottomRight())
+            assert start == QPoint(inset, tabs.tabBar().geometry().bottom() + 1 + inset)
+            assert end == tabs.rect().bottomRight() - QPoint(inset, inset)
+            assert plan.sidebar.sources.heading.text() == "데이터"
+            assert plan.preview.isVisible() and plan.preview.frameWidth() > 0
             field = plan.step_name.geometry()
             assert plan.step_name.property("cdwOutlined")
             assert field.height() == max(style.metric("header_action"), plan.step_name.fontMetrics().height()) + 4 * style.metric("border")
@@ -290,37 +348,49 @@ def test_sidebar_collapse_reclaims_space_and_restores_sizes(application, window)
     sizes = sidebar.panes.sizes()
     a, b = sidebar.sources, sidebar.steps
     handle = sidebar.panes.handle(1)
-    assert handle.width() == sidebar.width()
-    padding = window.theme.current.metric("section_padding")
+    assert sidebar.property("cdwSurface") == "sidePanel"
+    assert handle.width() == sidebar.width() - 2 * window.theme.current.metric("border")
+    padding = window.theme.current.metric("gap_small")
+    assert sidebar.layout().contentsMargins().top() == sidebar.layout().contentsMargins().bottom() == padding
     for pane in (a, b):
-        assert pane.toggle.x() == 0
+        assert pane.toggle.x() == window.theme.current.metric("gap_small")
         style = window.theme.current
         assert pane.toggle.width() == pane.toggle.height() == style.metric("pane_action")
-        assert pane.heading.x() - pane.toggle.width() == style.metric("gap_small")
+        assert pane.heading.x() - pane.toggle.geometry().right() - 1 == style.metric("gap_small")
         actions = [pane.header.itemAt(i).widget() for i in range(pane.header.count())]
         assert all(button.size() == pane.toggle.size() for button in actions)
-        assert pane.actions.x() + actions[-1].geometry().right() == pane.rect().right()
+        assert pane.actions.x() + actions[-1].geometry().right() == pane.rect().right() - pane.toggle.x()
         for left, right in zip(actions, actions[1:]):
             assert right.x() - left.geometry().right() - 1 == style.metric("header_gap")
-    assert a.table.x() == b.table.x() == padding
-    assert a.table.width() == b.table.width() == sidebar.width() - 2 * padding
+    assert a.items.x() == b.items.x() == padding
+    assert a.items.width() == b.items.width() == handle.width() - 2 * padding
     image = handle.grab().toImage()
     y = round(handle.rect().center().y() * image.devicePixelRatio())
     line = image.pixelColor(image.width() // 2, y)
     assert line != image.pixelColor(image.width() // 2, 0)
     assert image.pixelColor(0, y) == line == image.pixelColor(image.width() - 1, y)
+    def check_title_insets():
+        divider = handle.mapTo(sidebar, handle.rect().center()).y()
+        for first, second in ((a.heading, b.heading), (a.toggle, b.toggle)):
+            top = first.mapTo(sidebar, first.rect().topLeft()).y() - sidebar.contentsRect().top()
+            after_line = second.mapTo(sidebar, second.rect().topLeft()).y() - divider
+            assert after_line == top
+
+    check_title_insets()
     header_height = a.title_row.geometry().height()
     QTest.mouseClick(a.heading, Qt.LeftButton)
     wait_for(lambda: a.height() < sizes[0] and b.height() > sizes[1])
-    assert not a.table.isVisible() and a.height() == a.title_row.sizeHint().height() == header_height
+    assert not a.items.isVisible() and a.height() == a.title_row.sizeHint().height() == header_height
     b.toggle.click()
     wait_for(lambda: b.height() == b.title_row.sizeHint().height())
     assert b.y() == a.height() + sidebar.panes.handleWidth()
+    check_title_insets()
     a.toggle.click()
     wait_for(lambda: a.height() > sizes[0])
     b.toggle.click()
     wait_for(lambda: sidebar.panes.sizes() == sizes)
-    assert a.table.isVisible() and b.table.isVisible()
+    assert a.items.isVisible() and b.items.isVisible()
+    check_title_insets()
     tasks.editor.back_button.click()
     assert tasks.editor is None
 
@@ -349,28 +419,29 @@ def test_close_cancels_editor_preview_before_disposing_service(application, wind
     assert cancelled.is_set() and page.editor is None
 
 
-def test_catalog_folding_returns_space_and_restores_custom_width(application, window):
+def test_single_catalog_stays_open_and_panel_handle_resizes(application, window):
     page = window.page(PageId.SQL)
     split = page.workspace_split
     split.setSizes([298, 680])
     application.processEvents()
-    sizes = split.sizes()
     panel = page.catalog
-    panel.toggle.click()
-    wait_for(lambda: split.sizes()[0] < sizes[0] and split.sizes()[1] > sizes[1])
-    assert not page.schema_tree.isVisible() and not page.collect_button.isVisible()
-    assert split.handle(1).x() == panel.width()
-    left = panel.mapTo(window, panel.toggle.geometry().topLeft()).x()
-    right = panel.mapTo(window, panel.heading.geometry().topRight()).x()
-    nav = window.shell_splitter.handle(1)
-    divider = split.handle(1)
-    start = nav.mapTo(window, nav.rect().center()).x()
-    end = divider.mapTo(window, divider.rect().center()).x()
-    # The folded chevron occupies the middle third of its square button.
-    assert abs(left + panel.toggle.width() // 3 - start - (end - right)) <= 3
-    panel.toggle.click()
-    wait_for(lambda: split.sizes() == sizes)
+    assert panel.property("cdwSurface") == "sidePanel"
+    outer = panel.layout().contentsMargins()
+    for layout in (panel.title_row, panel.content):
+        inner = layout.contentsMargins()
+        assert outer.top() == outer.bottom() == inner.left() == inner.right() == 8
+    assert not hasattr(panel, "toggle")
+    QTest.mouseClick(panel.heading, Qt.LeftButton)
     assert page.schema_tree.isVisible() and page.collect_button.isVisible()
+    handle = split.handle(1)
+    assert handle.x() == panel.width()
+    assert page.sql_editor.mapTo(split, page.sql_editor.rect().topLeft()).x() == panel.width() + handle.width()
+    before = panel.width()
+    center = handle.rect().center()
+    QTest.mousePress(handle, Qt.LeftButton, pos=center)
+    QTest.mouseMove(handle, center + QPoint(45, 0), delay=20)
+    QTest.mouseRelease(handle, Qt.LeftButton, pos=center)
+    assert panel.width() > before
 
 
 def test_compact_actions_and_foldable_sections_are_limited_to_sidebars(application, window):
@@ -397,6 +468,14 @@ def test_compact_actions_and_foldable_sections_are_limited_to_sidebars(applicati
     assert all(field.property("cdwOutlined") for field in fields)
     assert len({field.height() for field in fields}) == 1
     assert schema.name_edit.height() < schema.save_button.height()
-    assert schema.grid.property("cdwAttached")
-    assert schema.grid.showGrid() and schema.add_button.text()
+    assert type(schema.save_button) is type(data.query_button)
+    assert schema.save_button.variant == data.query_button.variant
+    margins = data.sql_panel.diagnostic.contentsMargins()
+    assert margins.left() == margins.right() == window.theme.current.metric("padding_x")
+    assert schema.import_button.geometry().right() < schema.save_button.x()
+    assert schema.import_button.x() > schema.actions.width() // 2
+    assert schema.grid.property("cdwEmbedded") and schema.grid.frameWidth() == 0
+    assert schema.grid.showGrid() and schema.add_button is schema.row_actions.add
+    assert schema.create_button.width() == schema.create_button.height() == schema.path_edit.height()
+    assert not schema.add_button.text() and not schema.add_button.icon().isNull()
     assert isinstance(window.page(PageId.SQL).catalog, Panel)

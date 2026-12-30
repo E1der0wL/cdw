@@ -55,6 +55,7 @@ class InteractiveTasks:
     def run_source_task(self, task_id, preset_id=None, path=None, table=None, *, cancel=None, progress=None,
                         parameters=None, extra_arguments=()):
         with self.tasks.history.record(task_id) as run:
+            run.stage = "source"
             return self._run_source(run, task_id, preset_id, path, table, cancel or threading.Event(),
                                     progress, parameters, extra_arguments)
 
@@ -71,6 +72,7 @@ class InteractiveTasks:
             data = self.service.read_database(path, *table, cancel)
             run.rows = len(data.rows)
             context = TaskInputContext(str(uuid4()), table[1], datetime.now(timezone.utc).isoformat())
+            run.stage = "program"
             return self.tasks.run_definition(task, data, cancel, context=context)
         if preset_id in dict(self.tasks.sql_choices()):
             source = PlanSource("source_data", preset_id=preset_id)
@@ -87,6 +89,7 @@ class InteractiveTasks:
         try:
             if progress:
                 progress(None)
+            run.stage = "program"
             run.rows = len(snapshot.result.rows)
             context = TaskInputContext(collection.run_id, preset.table_name, collection.finished_at)
             if task.input_format is TaskInputFormat.DUCKDB:
@@ -98,6 +101,7 @@ class InteractiveTasks:
 
     def run_result_task(self, task_id, snapshot_id, indices, cancel=None):
         with self.tasks.history.record(task_id) as run:
+            run.stage = "program"
             return self._run_result(run, task_id, snapshot_id, indices, cancel or threading.Event())
 
     def _run_result(self, run, task_id, snapshot_id, indices, cancel):

@@ -63,7 +63,7 @@ class FillHandle(CdwWidget):
                 bar.setValue(bar.value()+1)
             if pos.x() >= self.view.viewport().width():
                 bar = self.view.horizontalScrollBar()
-                bar.setValue(bar.value()+1)
+                bar.setValue(bar.value() + bar.singleStep())
             row = self.view.rowAt(min(pos.y(), self.view.viewport().height()-1))
             col = self.view.columnAt(min(pos.x(), self.view.viewport().width()-1))
             self.end_row, self.end_col = bottom, right

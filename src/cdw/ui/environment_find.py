@@ -30,9 +30,11 @@ class EnvironmentFindBar(FindBar):
         self.move_match(0)
 
     def _collect(self, pattern):
-        rows = self.table.selected_rows() if self.selection.isChecked() else range(self.table.rowCount())
-        for row in rows:
+        selected = self.table.selectionModel() if self.selection.isChecked() else None
+        for row in range(self.table.rowCount()):
             for column in range(self.table.columnCount()):
+                if selected and not selected.isSelected(self.table.model().index(row, column)):
+                    continue
                 matches = pattern.globalMatch(self.table.item(row, column).text())
                 while matches.hasNext():
                     hit = matches.next()

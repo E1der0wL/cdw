@@ -1,16 +1,20 @@
 """Table catalog and actions belonging to a query result tab."""
 
 from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from qtpy.QtCore import QSize, QMimeData, QSignalBlocker, Qt, Signal
-from qtpy.QtGui import QFontMetrics, QKeySequence, QShortcut
-from qtpy.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTreeWidgetItem
+from qtpy.QtCore import QMimeData, QPointF, QSize, QSignalBlocker, Qt, Signal
+from qtpy.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QShortcut
+from qtpy.QtWidgets import QAbstractItemView, QApplication, QDialog, QHeaderView, QTreeWidgetItem
 
 from cdw.domain.contracts import CdwError, StorageMode, TABLE_NAME_PATTERN
+from cdw.domain.plans import SheetUpload, UploadConflict
+from cdw.domain.sheets import Grid
 from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot, StagedChange
 from cdw.i18n import tr
+from cdw.ui.context_menu import Command, show_menu
 from cdw.ui.controller import Operation
 from cdw.ui.database_dialogs import SaveDatabaseDialog
 from cdw.ui.design.icons import IconName
@@ -20,8 +24,16 @@ from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
 from cdw.ui.sheet_actions import SheetActions
 from cdw.ui.sheet_find import SheetFindBar
-from cdw.ui.widgets import CdwCommandMenu, CdwMenu, CdwTreeWidget, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwMenu, CdwMessageBox, CdwTreeWidget, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import WorkspaceToolbar
+
+
+@dataclass(frozen=True)
+class UploadRetry:
+    snapshot: QuerySnapshot
+    grid: Grid | None
+    indices: tuple[int, ...] | None
+    upload: SheetUpload
 
 
 class CatalogTree(CdwTreeWidget):
@@ -33,6 +45,8 @@ class CatalogTree(CdwTreeWidget):
     refresh_requested = Signal()
     detach_requested = Signal()
     edit_sql_requested = Signal()
+    copy_preset_requested = Signal()
+    delete_table_requested = Signal()
     delete_preset_requested = Signal()
     FILE_ROLE = Qt.UserRole + 1
     PRESET_ROLE = Qt.UserRole + 2
@@ -77,6 +91,22 @@ class CatalogTree(CdwTreeWidget):
         self.setColumnWidth(0, max(style.metric("catalog_type_width"), type_width + padding))
         self.setColumnWidth(2, max(style.metric("catalog_time_width"), time_width + padding))
 
+    def drawBranches(self, painter, rect, index):
+        super().drawBranches(painter, rect, index)
+        item = self.itemFromIndex(index)
+        if not item.data(0, self.PRESET_ROLE) or item.data(0, Qt.UserRole):
+            return
+        # Use the same indentation slot as the disclosure arrow after collection.
+        slot = self.indentation()
+        center = QPointF(rect.x() + rect.width() - slot / 2, rect.y() + rect.height() / 2)
+        radius = slot / 6
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(self.theme.current.colors["muted"]))
+        painter.drawEllipse(center, radius, radius)
+        painter.restore()
+
     def selected_file(self):
         selected = self.selectedItems()
         if len(selected) != 1:
@@ -97,45 +127,41 @@ class CatalogTree(CdwTreeWidget):
         preset_id = item.data(0, self.PRESET_ROLE)
         saved = preset_id in self.sql_presets
         name = item.data(0, Qt.UserRole)
+        table = next((t for t in self.tables if t.name == name), None) if name else None
         path = item.data(0, self.FILE_ROLE)
         self.clearSelection()
         self.setCurrentItem(item)
         item.setSelected(True)
-        menu = CdwCommandMenu(self, theme=self.theme)
-        commands = {}
-
-        def add(label, icon, callback):
-            action = menu.add_command(label, icon)
-            commands[action] = callback
-            return action
-
+        commands = []
         if path:
-            create = add(tr("schema.new_table"), IconName.ADD, lambda: self.new_table_requested.emit(path))
-            create.setEnabled(not self.linked_files[path])
+            commands.append(Command(tr("schema.new_table"), IconName.ADD,
+                                    lambda: self.new_table_requested.emit(path), not self.linked_files[path]))
         if saved:
-            add(tr("sqlpreset.edit"), IconName.EDIT, self.edit_sql_requested.emit)
-        if name:
-            add(tr("data.open_table"), IconName.TABLE, lambda: self.open_requested.emit(item))
-            add(tr("data.open_sql"), IconName.TERMINAL, lambda: self.sql_requested.emit(item))
-            menu.addSeparator()
-            table = next(t for t in self.tables if t.name == name)
+            commands.append(Command(tr("sqlpreset.edit"), IconName.EDIT, self.edit_sql_requested.emit))
+        if table:
+            commands.extend([
+                Command(tr("data.open_table"), IconName.TABLE, lambda: self.open_requested.emit(item)),
+                Command(tr("data.open_sql"), IconName.TERMINAL, lambda: self.sql_requested.emit(item)),
+                None,
+            ])
             if self.can_edit_schema(table):
-                add(tr("schema.edit"), IconName.SETTINGS, lambda: self.schema_requested.emit(table))
+                commands.append(Command(tr("schema.edit"), IconName.SETTINGS, lambda: self.schema_requested.emit(table)))
             else:
-                add(tr("schema.new"), IconName.DATABASE_ADD, lambda: self.schema_requested.emit(table))
+                commands.append(Command(tr("schema.new"), IconName.DATABASE_ADD, lambda: self.schema_requested.emit(table)))
 
-        add(tr("common.refresh"), IconName.REFRESH, self.refresh_requested.emit)
+        if preset_id:
+            commands.append(Command(tr("preset.copy"), IconName.COPY, self.copy_preset_requested.emit))
+        commands.append(Command(tr("common.refresh"), IconName.REFRESH, self.refresh_requested.emit))
         if path:
-            menu.addSeparator()
-            add(tr("dbfile.detach"), IconName.CLOSE, self.detach_requested.emit)
-        elif preset_id:
-            menu.addSeparator()
-            add(tr("preset.delete"), IconName.DELETE, self.delete_preset_requested.emit)
-
-        choice = menu.exec(self.viewport().mapToGlobal(pos))
-        menu.deleteLater()
-        if choice in commands and choice.isEnabled():
-            commands[choice]()
+            commands.extend([None, Command(tr("dbfile.detach"), IconName.CLOSE, self.detach_requested.emit)])
+        elif table or preset_id:
+            commands.append(None)
+            if table:
+                writable = not self.linked_files.get(table.storage_key, False)
+                commands.append(Command(tr("data.drop"), IconName.DELETE, self.delete_table_requested.emit, writable))
+            if preset_id:
+                commands.append(Command(tr("preset.delete"), IconName.DELETE, self.delete_preset_requested.emit))
+        show_menu(self, self.viewport().mapToGlobal(pos), commands, valid=lambda: self.currentItem() is item)
 
     def _build_groups(self):
         self.groups.clear()
@@ -284,9 +310,7 @@ class QueryResultsSection(CdwWidget):
         self.controller = controller
         self.task_service = task_service
         self.directory = directory
-        outer = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=theme)
-        self.content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=theme)
-        outer.addLayout(self.content, 1)
+        self.content = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
         self.toolbar = WorkspaceToolbar(theme=theme)
         self.content.addWidget(self.toolbar)
         self.heading = self.toolbar.heading
@@ -301,7 +325,6 @@ class QueryResultsSection(CdwWidget):
         self.undo_button.clicked.connect(lambda: self._history(redo=False))
         self.redo_button.clicked.connect(lambda: self._history(redo=True))
         self.share_button.clicked.connect(self.share_result)
-        self.task_button.clicked.connect(self.run_result_task)
         for keys, button in (("Ctrl+Z", self.undo_button),
                              ("Ctrl+Y", self.redo_button), ("Ctrl+Shift+Z", self.redo_button)):
             shortcut = QShortcut(QKeySequence(keys), self)
@@ -309,7 +332,7 @@ class QueryResultsSection(CdwWidget):
             shortcut.activated.connect(button.click)
         self.result_tabs = QueryResultsTabs(theme=self.theme)
         self.find_bar = SheetFindBar(self.result_tabs, self.toolbar.find_button, theme=theme)
-        self.toolbar.stack.addWidget(self.find_bar)
+        self.toolbar.set_find_bar(self.find_bar, before=self.toolbar.database_button)
         for keys, replace in (("Ctrl+F", False), ("Ctrl+H", True)):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
@@ -320,6 +343,9 @@ class QueryResultsSection(CdwWidget):
         self.result_tabs.pendingChanged.connect(self._set_busy)
         self.result_tabs.currentChanged.connect(self._set_busy)
         self.result_tabs.closeRequested.connect(self.close_result_tab)
+        bar = self.result_tabs.tabBar()
+        bar.setContextMenuPolicy(Qt.CustomContextMenu)
+        bar.customContextMenuRequested.connect(self._tab_menu)
         self.content.addWidget(self.result_tabs, 1)
         self.controller.state_changed.connect(self._set_busy)
         self.controller.completed.connect(self._completed)
@@ -341,12 +367,12 @@ class QueryResultsSection(CdwWidget):
         self.toolbar.new_button.setEnabled(not self.controller.busy)
         self.share_button.setEnabled(available)
         self.database_button.setEnabled(available)
-        self.task_button.setEnabled(available)
         self.undo_button.setEnabled(available and (pane.editing or pane.source_model.can_undo))
         self.redo_button.setEnabled(available and not pane.editing and pane.source_model.can_redo)
         if prop:
             self.undo_button.setEnabled(not self.controller.busy and prop.can_undo)
             self.redo_button.setEnabled(not self.controller.busy and prop.can_redo)
+        self.toolbar.show_view(pane.proxy if pane else None)
         self.toolbar.clear_view_button.setEnabled(available and pane.proxy.has_filters_or_sort)
         self.toolbar.menu_button.setEnabled(available)
         self.toolbar.find_button.setEnabled(available)
@@ -403,6 +429,36 @@ class QueryResultsSection(CdwWidget):
         elif choice in actions:
             actions[choice]()
 
+    def _tab_menu(self, pos):
+        if self.controller.busy:
+            return
+        tabs = self.result_tabs
+        bar = tabs.tabBar()
+        index = bar.tabAt(pos)
+        if index < 0:
+            show_menu(self, bar.mapToGlobal(pos), [self.toolbar.new_button])
+            return
+        tabs.setCurrentIndex(index)
+        pane = tabs.currentWidget()
+        commands = [self.toolbar.new_button, None]
+        if tabs.current_pane():
+            commands.extend([
+                Command(tr("sheet.tab_name"), IconName.EDIT, lambda: tabs.rename_sheet(tabs.indexOf(pane))),
+                Command(tr("sheet.copy_sheet"), IconName.COPY, pane.sheet_actions.copy_sheet),
+            ])
+            snapshot = pane.snapshot
+            if snapshot.editable_file and snapshot.main_table:
+                commands.append(Command(tr("schema.properties"), IconName.SETTINGS,
+                                        lambda: self.properties_requested.emit(snapshot.editable_file, snapshot.main_table)))
+        elif tabs.current_properties():
+            commands.append(pane.save_button)
+            if not pane.refresh_button.isHidden():
+                commands.append(pane.refresh_button)
+        commands.extend([None, Command(tr("common.close"), IconName.CLOSE,
+                                       lambda: self.close_result_tab(tabs.indexOf(pane)))])
+        show_menu(self, bar.mapToGlobal(pos), commands,
+                  valid=lambda: not self.controller.busy and tabs.currentWidget() is pane)
+
     def close_result_tab(self, index):
         if self.controller.busy or index < 0:
             return
@@ -410,8 +466,10 @@ class QueryResultsSection(CdwWidget):
         if pane is not None and pane.confirm_discard():
             if pane in self.result_tabs.properties_tabs():
                 self.result_tabs.remove_properties(pane)
-            else:
+            elif pane in self.result_tabs.data_panes():
                 self.controller.release_result(pane.snapshot.id)
+            else:
+                self.result_tabs.remove_pending(pane)
 
     def share_result(self):
         if self.controller.busy or self.result_tabs.current_pane() is None:
@@ -460,17 +518,48 @@ class QueryResultsSection(CdwWidget):
         if dialog.exec():
             upload, snapshot, grid = dialog.upload, pane.snapshot, pane.output_grid()
             indices = None if upload.changes_only else pane.proxy.selection()
-            self.controller.submit(Operation.SAVE_DATABASE, lambda: self.controller.service.upload_sheet(
-                snapshot, grid, indices, upload))
-            self.log.emit(self.TEXT["working"])
+            self._upload(snapshot, grid, indices, upload)
         dialog.deleteLater()
+
+    def _upload(self, snapshot, grid, indices, upload):
+        service = self.controller.service
+
+        def save():
+            try:
+                return service.upload_sheet(snapshot, grid, indices, upload)
+            except UploadConflict as conflict:
+                return UploadRetry(snapshot, grid, indices, replace(upload, expected=conflict.current))
+
+        if self.controller.submit(Operation.SAVE_DATABASE, save):
+            self.log.emit(self.TEXT["working"])
+
+    def _resolve_upload(self, retry):
+        target = retry.upload.target
+        snapshot = retry.snapshot
+        box = CdwMessageBox(self, action=CdwMessageBox.Action.REPLACE_CHANGED)
+        box.setText(tr("upload.conflict_body").format(name=target.table) + "\n" + target.path)
+        inspect = None
+        if snapshot.editable_file == target.path and snapshot.main_table == target.table:
+            inspect = box.buttons.add_action(tr("upload.open_latest"), box.buttons.ButtonRole.ActionRole,
+                                             icon=IconName.REFRESH)
+            inspect.clicked.connect(lambda: box.done(2))
+        try:
+            choice = box.exec()
+            if choice == 2 and inspect:
+                self.controller.query(None, f"SELECT * FROM {snapshot.editable_table}")
+            elif choice == QDialog.Accepted:
+                self._upload(snapshot, retry.grid, retry.indices, retry.upload)
+            else:
+                self.log.emit(tr("upload.conflict"))
+        finally:
+            box.deleteLater()
 
     def run_result_task(self):
         pane = self.result_tabs.current_pane()
         if pane is None or self.controller.busy:
             return
         try:
-            tasks = self.task_service.result_task_choices()
+            tasks = [task for task in self.task_service.result_task_choices() if task[2]]
         except CdwError as error:
             self.error.emit(error)
             return
@@ -480,12 +569,9 @@ class QueryResultsSection(CdwWidget):
             return
         dialog = ChooseTaskDialog(tasks, self, theme=self.theme)
         if dialog.exec():
-            requires_input = next(required for key, _, required in tasks if key == dialog.task_id)
-            if requires_input:
-                grid = pane.output_grid()
-                started = self.controller.run_result_task(dialog.task_id, pane.snapshot.id, pane.proxy.selection(), grid=grid)
-            else:
-                started = self.controller.run_task(dialog.task_id)
+            grid = pane.output_grid()
+            started = self.controller.run_result_task(dialog.task_id, pane.snapshot.id, pane.proxy.selection(),
+                                                      grid=grid)
             if started:
                 self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
@@ -526,6 +612,9 @@ class QueryResultsSection(CdwWidget):
             QApplication.clipboard().setMimeData(mime)
             self.log.emit(self.TEXT["copied"])
         elif operation == Operation.SAVE_DATABASE:
+            if isinstance(value, UploadRetry):
+                self._resolve_upload(value)
+                return
             if isinstance(value, QuerySnapshot):
                 for pane in self.result_tabs.data_panes():
                     if pane.snapshot.id == value.id:

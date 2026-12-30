@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from cdw.i18n import tr
+from cdw.ui.context_menu import Command, bind_rows, selection_commands
 from cdw.ui.formatting import format_time, EMPTY_VALUE
 
 
@@ -77,6 +78,11 @@ class HomePage(BasePage):
         history.header.addWidget(open_button)
         self.history_table = CdwListTable(HomePage.HISTORY_COLUMNS, multiple=True, theme=self.theme)
         self.history_table.cellDoubleClicked.connect(self._show_run)
+        refresh = Command(tr("common.refresh"), IconName.REFRESH, self.refresh)
+        bind_rows(self.history_table, lambda row: [
+            Command(self.TEXT["details"], IconName.DOCUMENT, lambda: self._show_run(row, 0)),
+            *selection_commands(self.history_table), None, refresh, open_button,
+        ] if row >= 0 else [refresh, open_button])
         history.content.addWidget(self.history_table, 1)
         self.history_hint = CdwLabel(HomePage.TEXT["empty_history"], role=TextRole.MUTED)
         history.content.addWidget(self.history_hint)
@@ -97,6 +103,7 @@ class HomePage(BasePage):
                       f"{run['elapsed_seconds']:.2f}s" if run['elapsed_seconds'] is not None else EMPTY_VALUE, run['id'])
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                item.setData(Qt.UserRole, run['id'])
                 item.setData(Qt.AccessibleDescriptionRole, run['details'])
                 self.history_table.setItem(row, column, item)
         self.history_table.fit_columns()

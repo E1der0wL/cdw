@@ -54,7 +54,7 @@ def test_workspace_helpers_chain_until_explicit_run(application, window, monkeyp
         value.setText("2")
 
     def total_scores(dialog):
-        dialog.fields["groups"].rows[0].field.setText("team")
+        dialog.fields["groups"].toggle("team")
         column, function, label = dialog.fields["values"].rows[0]
         column.setCurrentText("score")
         function.setCurrentIndex(function.findData("sum"))
@@ -113,7 +113,8 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     assert page.sql_editor.toPlainText() == "SELECT 42"
     page.schema_tree.itemDoubleClicked.emit(page.schema_tree.preset_items[preset.id], 1)
     idle(application, window)
-    assert page.sql_editor.toPlainText() == "SELECT 42"
+    assert not page.sql_editor.toPlainText()
+    assert page.result_tabs.widget(0).sql_buffer.document.toPlainText() == "SELECT 42"
     assert window.focusWidget() is page.result_tabs.current_pane().view
     path = tmp_path / "names.duckdb"
     with duckdb.connect(str(path)) as db:
@@ -122,7 +123,7 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     idle(application, window)
     linked = next(iter(page.schema_tree.linked_items))
     assert linked.startswith("db_") and linked.endswith('.main."user names"')
-    assert page.sql_editor.toPlainText() == "SELECT 42"
+    assert not page.sql_editor.toPlainText()
     page.schema_tree.setCurrentItem(page.schema_tree.preset_items[preset.id])
     page.schema_tree.sql_requested.emit(page.schema_tree.currentItem())
     assert page.sql_editor.toPlainText() == expected
@@ -134,7 +135,7 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
         for key in ("INNER", "RIGHT", "FULL", "ANTI", "SEMI", "LEFT"):
             mode.setCurrentIndex(mode.findData(key))
             assert mode.currentText().endswith(f" {key} JOIN")
-        dialog.fields["columns"].rows[0].field.setText("username")
+        dialog.fields["columns"].toggle("username")
 
     sql = helper(application, window, monkeypatch, "join", join)
     assert 'JOIN' in sql and linked in sql and "memory.source.jobs" in sql

@@ -1,11 +1,12 @@
 """Undoable edits to environment rows, including incomplete and duplicate names."""
 from functools import partial
 
-from qtpy.QtCore import QItemSelection, QItemSelectionModel, QSignalBlocker, Qt
+from qtpy.QtCore import QItemSelectionModel, QSignalBlocker, Qt
 from qtpy.QtGui import QUndoCommand, QUndoStack
 from qtpy.QtWidgets import QAbstractItemView, QTableWidgetItem
 
 from cdw.i18n import tr
+from cdw.ui.batch_rows import BatchRows
 from cdw.ui.editable import MatchDelegate
 from cdw.ui.widgets import CdwListTable
 
@@ -30,6 +31,7 @@ class EnvironmentTable(CdwListTable):
     def __init__(self, *, theme):
         super().__init__((tr("collection.environment.name"), tr("collection.environment.value")),
                          multiple=True, theme=theme)
+        self.batch = BatchRows(self)
         self.setObjectName("environment_variables")
         self.setProperty("cdwAttached", True)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
@@ -39,6 +41,14 @@ class EnvironmentTable(CdwListTable):
         self.history.setUndoLimit(100)
         self.original_order = ()
         self.itemChanged.connect(self._changed)
+        self.horizontalHeader().setSectionsClickable(True)
+        self.horizontalHeader().sectionClicked.connect(self._select_column)
+
+    def _select_column(self, column):
+        if self.rowCount():
+            index = self.model().index(0, column)
+            self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect |
+                                                  QItemSelectionModel.Columns)
 
     def show_matches(self, matches, active=None):
         delegate = self.itemDelegate()
@@ -76,16 +86,10 @@ class EnvironmentTable(CdwListTable):
             self.setItem(row, column, item)
 
     def selected_rows(self):
-        return tuple(sorted(index.row() for index in self.selectionModel().selectedRows()))
+        return self.batch.selected()
 
     def _select_rows(self, rows):
-        if not rows:
-            return
-        selection = QItemSelection()
-        for row in rows:
-            selection.select(self.model().index(row, self.NAME_COLUMN), self.model().index(row, self.VALUE_COLUMN))
-        self.setCurrentCell(rows[0], self.NAME_COLUMN, QItemSelectionModel.NoUpdate)
-        self.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
+        self.batch.select(rows)
 
     def _replace(self, order, rows, selected=()):
         with QSignalBlocker(self):
@@ -132,14 +136,25 @@ class EnvironmentTable(CdwListTable):
         self._select_rows([row for row, _ in rows])
 
     def _remove(self, rows):
-        for row, _ in reversed(rows):
-            self.removeRow(row)
+        with QSignalBlocker(self):
+            self.clearSelection()
+            for row, _ in reversed(rows):
+                self.removeRow(row)
+        self.batch.refresh()
 
     def add_variable(self):
         row = self.rowCount()
         rows = ((row, ("", "")),)
         self.history.push(_Change(partial(self._insert, rows), partial(self._remove, rows)))
         self.editItem(self.item(row, self.NAME_COLUMN))
+
+    def move_selected(self, delta):
+        rows = self.selected_rows()
+        if not rows or rows[0] + delta < 0 or rows[-1] + delta >= self.rowCount():
+            return
+
+        self.history.push(_Change(partial(self.batch.shift, rows, delta),
+                                  partial(self.batch.shift, tuple(i + delta for i in rows), -delta)))
 
     def remove_selected(self):
         rows = [(row, self._row(row)) for row in self.selected_rows()]

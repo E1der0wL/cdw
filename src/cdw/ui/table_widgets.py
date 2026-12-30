@@ -3,7 +3,7 @@
 from qtpy.QtCore import QEvent, QRect, Qt
 from qtpy.QtGui import QFontMetrics, QPainter
 from qtpy.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QButtonGroup, QCheckBox, QRadioButton, QStyle, QStyledItemDelegate,
+    QAbstractButton, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QRadioButton, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTableView, QTableWidget, QTreeWidget,
 )
 
@@ -40,8 +40,7 @@ class IndicatorDelegate(QStyledItemDelegate):
             rect.moveCenter(opt.rect.center())
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
         paint_check(painter, rect, opt.checkState, opt.widget.theme.current,
-                    enabled=bool(opt.state & QStyle.State_Enabled),
-                    hover=bool(opt.state & QStyle.State_MouseOver))
+                    enabled=bool(opt.state & QStyle.State_Enabled))
 
     def editorEvent(self, event, model, option, index):
         if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
@@ -70,12 +69,61 @@ class _SelectAllMarker(CdwWidget):
         painter.end()
 
 
-class TableStyleMixin(StyledWidgetMixin):
+class _QuietRows:
+    """Keep pointer motion available to selection and drag handlers without highlighting rows."""
+
+    def viewportEvent(self, event):
+        if event.type() in (QEvent.HoverEnter, QEvent.HoverMove):
+            return True
+        return super().viewportEvent(event)
+
+
+class TableStyleMixin(_QuietRows, StyledWidgetMixin):
     _column_widths = ()
     _fill_column = None
     _radio_group = None
 
+    def mouseMoveEvent(self, event):
+        # Qt can focus a persistent editor on mouse move. Hit-test the same
+        # index as the view, including grid lines outside the editor widget.
+        if not event.buttons() and self.indexWidget(self.indexAt(event.position().toPoint())) is not None:
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def updateGeometries(self):
+        super().updateGeometries()
+        if not hasattr(self, "_bottom_rule"):
+            return
+        viewport = self.viewport()
+        bottom = viewport.y() + min(viewport.height(), self.verticalHeader().length())
+        if self.property("cdwEmptyPreview"):
+            bottom = 0
+        border = self.theme.current.metric("border")
+        # Keep the table rules inside the inset of a framed toolbar editor.
+        content = self.contentsRect()
+        width = viewport.geometry().right() + 1 - content.left()
+        for rule, y, visible in ((self._top_rule, content.top(), bottom > 0),
+                                 (self._bottom_rule, bottom - border, bottom > border)):
+            rule.setVisible(visible)
+            bounds = QRect(content.left(), y, width, border)
+            if visible and rule.geometry() != bounds:
+                rule.setGeometry(bounds)
+                rule.raise_()
+        # Qt draws a closing grid stroke on the final column. Clip just that
+        # pixel at the outer edge, preserving all internal column dividers.
+        for area in (viewport, self.horizontalHeader().viewport()):
+            if self.showGrid() and area.width() > border:
+                area.setMask(area.rect().adjusted(0, 0, -border, 0))
+            elif not area.mask().isEmpty():
+                area.clearMask()
+
     def _cell_widget(self, widget):
+        if isinstance(widget, QComboBox):
+            widget.setProperty("cdwTableField", True)
+        elif widget is not None:
+            for combo in widget.findChildren(QComboBox):
+                combo.setProperty("cdwTableField", True)
         if not isinstance(widget, (QCheckBox, QRadioButton)) or widget.text():
             return widget
         if isinstance(widget, QRadioButton) and widget.autoExclusive() and widget.group() is None:
@@ -154,10 +202,15 @@ class TableStyleMixin(StyledWidgetMixin):
 
     def _table_defaults(self, theme):
         self.setAlternatingRowColors(True)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.horizontalHeader().setDefaultAlignment(CONTENT_ALIGNMENT)
         self.verticalHeader().setDefaultAlignment(Qt.AlignCenter)
         self._bind_theme(theme)
+        self._top_rule = CdwWidget(self, theme=self.theme, surface="tableRule")
+        self._bottom_rule = CdwWidget(self, theme=self.theme, surface="tableRule")
+        for rule in (self._top_rule, self._bottom_rule):
+            rule.setAttribute(Qt.WA_TransparentForMouseEvents)
         # Qt shows the select-all corner only when both headers are visible.
         corner = self.findChild(QAbstractButton, options=Qt.FindDirectChildrenOnly)
         if corner is not None:
@@ -193,9 +246,10 @@ class CdwListTable(CdwTableWidget):
         self.fit_columns()
 
 
-class CdwTreeWidget(StyledWidgetMixin, QTreeWidget):
+class CdwTreeWidget(_QuietRows, StyledWidgetMixin, QTreeWidget):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.header().setDefaultAlignment(CONTENT_ALIGNMENT)
         self._bind_theme(theme)
 

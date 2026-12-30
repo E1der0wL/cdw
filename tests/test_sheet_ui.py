@@ -5,7 +5,7 @@ from qtpy.QtTest import QTest
 
 from cdw.domain.filtering import ColumnFilter, FilterOperator
 from cdw.ui.pages.base import PageId
-from cdw.ui.widgets import CdwLineEdit, CdwMenu
+from cdw.ui.widgets import CdwLineEdit, CdwCommandMenu
 from test_result_workflow_ui import application, idle, modal, query, window
 
 
@@ -27,6 +27,7 @@ def test_toolbar_find_replace_tracks_visible_order_selection_and_history(applica
     select(pane, 0, 1, 1, 1)
     QTest.keyClick(pane.view, Qt.Key_F, Qt.ControlModifier)
     assert bar.isVisible() and bar.query.hasFocus() and bar.replacement.isHidden()
+    assert page.results.toolbar.find_button.isHidden()
     bar.query.setText("host")
     assert bar.count.text() == "1/6"
     bar.query.case.click()
@@ -57,6 +58,54 @@ def test_toolbar_find_replace_tracks_visible_order_selection_and_history(applica
     assert bar.count.text() == "1/4"
     bar.dismiss.click()
     assert not pane.view.itemDelegate().matches and bar.isHidden()
+
+
+def test_find_stays_inline_across_splitter_widths(application, window):
+    page = window.page(PageId.SQL)
+    query(application, window, "SELECT 'host' AS label")
+    tool, bar = page.results.toolbar, page.results.find_bar
+    window.resize(1600, 880)
+    page.workspace_split.setSizes([280, 1000])
+    QTest.qWait(50)
+    height = tool.height()
+    launcher = tool.find_button.geometry()
+
+    def check_divider():
+        divider = tool.find_divider
+        first = tool.share_button if tool.share_button.isVisible() else tool.database_button
+        assert divider.isVisible() and divider.size() == tool.output_divider.size()
+        current = bar if bar.isVisible() else tool.find_button
+        assert current.geometry().right() + 1 == divider.x()
+        assert divider.geometry().right() + 1 == first.mapTo(tool, first.rect().topLeft()).x()
+        assert divider.geometry().center().y() == launcher.center().y()
+
+    check_divider()
+    tool.find_button.click()
+    bar.query.setText("host")
+    for left in (280, 950, 280):
+        page.workspace_split.setSizes([left, 1280 - left])
+        QTest.qWait(50)
+        assert bar.isVisible() and tool.height() == height
+        assert tool.rect().contains(bar.geometry())
+        assert bar.query.text() == "host" and bar.count.text() == "1/1"
+        assert tool.share_button.isVisible() == (left == 280)
+        assert tool.find_button.isHidden() and tool.database_button.isVisible()
+        check_divider()
+        assert tool.width() - tool.database_button.geometry().right() - 1 == tool.theme.current.metric("padding_x")
+        if left == 280:
+            assert tool.menu_button.mapTo(tool, tool.menu_button.rect().topRight()).x() < bar.x()
+            assert bar.geometry().right() == launcher.right()
+    anchor = tool.database_button.geometry()
+    bar.toggle.click()
+    application.processEvents()
+    assert tool.database_button.geometry() == anchor
+    assert tool.find_button.isHidden()
+    assert bar.geometry().right() == launcher.right()
+    check_divider()
+    bar.dismiss.click()
+    application.processEvents()
+    assert bar.isHidden() and tool.find_button.isVisible() and tool.share_button.isVisible()
+    assert tool.find_button.geometry() == launcher
 
 
 def test_toolbar_regex_replacement_and_tab_switch(application, window):
@@ -137,7 +186,7 @@ def test_new_sheet_paste_history_and_share(application, window, monkeypatch):
     assert model.rowCount() == model.columnCount() == 1
     page.redo_button.click()
     pane.view.selectRow(1)
-    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[2])
+    monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, pos: menu.actions()[2])
     pane.sheet_actions.rows(pane.view.visualRect(pane.proxy.index(1, 0)).center())
     assert model.grid[1] == model.grid[2] == ("2", "second")
     pane.sheet_actions.dedup()
@@ -324,6 +373,9 @@ def test_linked_table_is_unchanged_until_upload(application, window, tmp_path, m
     modal(application, page.database_button.click, SaveDatabaseDialog, choose)
     idle(application, window)
     assert service.read_database(path, "main", "items", cancel).rows == ((1, "after"), (3, "new"))
+    assert not pane.dirty and not page.undo_button.isEnabled()
+    assert tuple(pane.source_model.grid) == ((1, "after"), (3, "new"))
+    pane.source_model.setData(pane.source_model.index(0, 1), "local")
     page.undo_button.click()
-    assert pane.source_model.grid[0] == (1, "before")
+    assert pane.source_model.grid[0] == (1, "after")
     assert service.read_database(path, "main", "items", cancel).rows[0] == (1, "after")

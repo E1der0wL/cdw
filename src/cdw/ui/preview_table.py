@@ -6,12 +6,13 @@ from cdw.domain.contracts import QueryResult
 from cdw.domain.filtering import ColumnKind
 from cdw.domain.parsing import ListSpec
 from cdw.i18n import tr
+from cdw.ui.context_menu import bind_readonly
 from cdw.ui.models import ResultTableModel
 from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS, TAB_LITERAL
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.result_table import CdwColumnHeader, CdwResultTableView
 from cdw.ui.design.spec import DialogSize, LayoutRole
-from cdw.ui.widgets import CdwCheckBox, CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwMenu, CdwWidget
+from cdw.ui.widgets import CdwCheckBox, CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwCommandMenu, CdwWidget
 
 
 class ListOptionsDialog(ResultActionDialog):
@@ -137,6 +138,9 @@ class PreviewTable(CdwResultTableView):
         header.sectionClicked.connect(self._choose_column_type)
         header.menuRequested.connect(self._choose_column_type)
         self.menuRequested.connect(self._choose_column_type)
+        bind_readonly(self)
+        header.setContextMenuPolicy(Qt.CustomContextMenu)
+        header.customContextMenuRequested.connect(lambda pos: self._choose_column_type(header.logicalIndexAt(pos)))
 
     @property
     def columns(self):
@@ -166,7 +170,7 @@ class PreviewTable(CdwResultTableView):
         if not result.categories:
             return
         current = self._column_types.get(name, "auto")
-        menu = CdwMenu(self, theme=self.theme)
+        menu = CdwCommandMenu(self, theme=self.theme)
 
         def option(parent, key, label):
             action = parent.addAction(label)
@@ -178,7 +182,8 @@ class PreviewTable(CdwResultTableView):
         for key, label in COLUMN_TYPE_LABELS.items():
             option(menu, key, label)
         option(menu, "list", tr("list.title"))
-        categories = CdwMenu(tr("units.category"), menu, theme=self.theme)
+        categories = CdwCommandMenu(menu, theme=self.theme)
+        categories.setTitle(tr("units.category"))
         menu.addMenu(categories)
         for category, unit in result.categories:
             option(categories, "unit:" + category, tr("units.details").format(category=category, unit=unit))

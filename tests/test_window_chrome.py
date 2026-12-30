@@ -21,7 +21,7 @@ from cdw.ui.design.manager import ThemeManager
 from cdw.ui.design.spec import LayoutRole, VisualState
 from cdw.ui.widgets import (
     CdwButton, CdwColorDialog, CdwComboBox, CdwDialog, CdwFileDialog, CdwLineEdit,
-    CdwDialogButtonBox, CdwLogBar, CdwMainWindow, CdwMessageBox, CdwTabWidget, CdwVBoxLayout, CdwWidget,
+    CdwDialogButtonBox, CdwDivider, CdwLogBar, CdwMainWindow, CdwMessageBox, CdwTabWidget, CdwVBoxLayout, CdwWidget,
 )
 
 
@@ -185,6 +185,9 @@ def test_compact_alert_chrome_and_explicit_actions(application, chrome_hosts):
     assert box.window_chrome.titlebar is None
     assert box.heading.text() == box.windowTitle() == tr("alert.discard_title")
     assert box.icon_label.isVisible()
+    assert not box.findChildren(CdwDivider)
+    gap = box.buttons.y() - box.form_scroll.geometry().bottom() - 1
+    assert gap == theme.current.metric("section_gap") + 2 * box.layout().spacing()
     cancel = box.buttons.cancel_button
     assert cancel.text() == tr("alert.continue") and cancel.isDefault()
     assert box.submit_button.text() == tr("alert.discard")

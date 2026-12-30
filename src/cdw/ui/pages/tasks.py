@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from cdw.i18n import tr
+from cdw.ui.context_menu import bind_readonly, bind_rows
 from cdw.ui.pages.base import PageId, PageSpec
 
 from qtpy.QtCore import Qt, Signal
@@ -37,6 +38,7 @@ class HistoryDialog(CdwDialog):
                                    tr("common.result"), tr("task.history_count"),
                                    tr("ui.pages.home.history_columns_4")), theme=self.theme)
         layout.addWidget(self.table, 1)
+        bind_readonly(self.table)
         self.table.setRowCount(len(runs))
         for index, run in enumerate(runs):
             state = _state(run)
@@ -116,6 +118,10 @@ class TasksPage(EditablePage):
         self.run_button.clicked.connect(self.run_selected)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda *_: self.edit_task())
+        bind_rows(self.table, lambda row: [
+            self.run_button, self.edit_button, self.history_button, None,
+            self.new_button, self.refresh_button, None, self.delete_button,
+        ] if row >= 0 else [self.new_button, self.refresh_button])
         self.refresh()
 
     @property
@@ -139,7 +145,16 @@ class TasksPage(EditablePage):
         self.edit_button.setEnabled(enabled)
         self.delete_button.setEnabled(enabled)
         self.run_button.setEnabled(enabled and self.controller is not None)
-        self.history_button.setEnabled(enabled and task.id in self._latest)
+        last = self._latest.get(task.id) if task else None
+        self.history_button.setEnabled(enabled and last is not None)
+        failed = last and last["state"] == "failed"
+        self.run_button.setText(tr("task.retry") if failed and (task.plan or not task.requires_input)
+                                else self.TEXT["run"])
+        if failed:
+            self.status_label.setText(tr("task.last_failure").format(reason=last["error"]))
+        else:
+            self.status_label.setText(self.TEXT["count"].format(count=len(self._tasks))
+                                      if self._tasks else self.TEXT["empty"])
 
     def show_history(self):
         task = self.selected_task
@@ -185,7 +200,6 @@ class TasksPage(EditablePage):
             if task.id == selected_id:
                 self.table.selectRow(row)
         self.table.fit_columns()
-        self.status_label.setText(TasksPage.TEXT["count"].format(count=len(self._tasks)) if self._tasks else TasksPage.TEXT["empty"])
         self._selection_changed()
 
     def run_selected(self):

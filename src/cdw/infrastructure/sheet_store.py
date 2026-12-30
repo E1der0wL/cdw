@@ -78,6 +78,21 @@ def _calculated_values(grid, spec, title):
         yield from chunk.to_pylist()
 
 
+def _place_output(grid, spec):
+    if spec.hidden:
+        return grid.hide_last()
+    if spec.position_key is None:
+        return grid
+    fields = list(grid.fields)
+    added = replace(fields.pop(), position_key=spec.position_key)
+    try:
+        at = spec.insertion_index([f.name for f in fields], placements={f.name: f.position_key for f in fields})
+    except ValueError as exc:
+        invalid(str(exc))
+    fields.insert(at, added)
+    return grid.columns(fields)
+
+
 def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=None, title=""):
     if calculation and calculation.dtype == AUTO_TYPE:
         # Keep only the new column between batches. Resolve ambiguous units
@@ -91,7 +106,7 @@ def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=N
             output = grid.add(len(grid.fields), name, resolved, column_kind(resolved))
             rows = (v for start in range(0, len(values), BATCH) for v in values.slice(start, BATCH).to_pylist())
             output = output.write(range(len(grid)), [len(grid.fields)], [rows])
-            return output.hide_last() if calculation.hidden else output
+            return _place_output(output, calculation)
         except (ValueError, duckdb.Error) as exc:
             raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
     dtype = column_type(dtype)
@@ -107,7 +122,7 @@ def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=N
     try:
         spec = calculation or Calculation(name, dtype, "formula", expression)
         output = output.write(range(len(grid)), [len(grid.fields)], [_calculated_values(grid, spec, title)])
-        return output.hide_last() if spec.hidden else output
+        return _place_output(output, spec)
     except (ValueError, duckdb.Error) as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
 
@@ -144,7 +159,7 @@ def stage_edit_table(db, state, grid, work):
     _populate_edits(db, work, qi(state.index_column), grid, [qi(f.name) for f in grid.fields])
 
 
-def apply_rows(db, state, grid, sequences=None):
+def apply_rows(db, state, grid, sequences=None, *, update_snapshot=True):
     """Validate before writing. Only original rows with exactly one match may change."""
     target = state.target
     if not target or _target(db, target.parts) != target or grid.base is not state.snapshot.result:
@@ -191,8 +206,9 @@ def apply_rows(db, state, grid, sequences=None):
             db.execute(f"UPDATE {work} SET {qi(name)}=nextval({quote_literal(sequence)}) WHERE {ordinal} >= {size}")
         db.execute(f"INSERT INTO {target.sql} ({projection}) SELECT {projection} FROM {work} "
                    f"WHERE {ordinal} >= {size} ORDER BY {ordinal}")
-    db.execute(f"DELETE FROM {state.table}")
-    db.execute(f"INSERT INTO {state.table} SELECT p.pos, w.* EXCLUDE ({ordinal}) "
-               f"FROM {work} w JOIN {positions} p ON p.id=w.{ordinal}")
+    if update_snapshot:
+        db.execute(f"DELETE FROM {state.table}")
+        db.execute(f"INSERT INTO {state.table} SELECT p.pos, w.* EXCLUDE ({ordinal}) "
+                   f"FROM {work} w JOIN {positions} p ON p.id=w.{ordinal}")
     for table in (work, positions, affected):
         db.execute(f"DROP TABLE {table}")

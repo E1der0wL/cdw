@@ -11,7 +11,7 @@ from cdw.i18n import tr
 from cdw.ui.design.icons import IconName, IconVariant
 from cdw.ui.design.spec import LayoutRole
 from cdw.ui.option_form import OptionForm, OptionHeading, OptionLabel, OptionValue
-from cdw.ui.plan_step import FieldRows
+from cdw.ui.step_form import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (
@@ -34,7 +34,9 @@ class _OptionRows(FieldRows):
     def __init__(self, theme, parameter, defaults):
         self.defaults = defaults
         defaults.addItem(tr("args.no_default"))
-        super().__init__(theme, [tr("args.label"), tr("args.actual_option")], parameter.options)
+        super().__init__(theme, [tr("args.label"), tr("args.actual_option")], parameter.options,
+                         title=tr("args.options"), headers=(tr("args.label"), tr("args.actual_option")), batch=True)
+        self.table.clearSelection()
         for index, (_, value) in enumerate(parameter.options, 1):
             if value == parameter.default:
                 defaults.setCurrentIndex(index)
@@ -43,16 +45,18 @@ class _OptionRows(FieldRows):
         super().add(values)
         row = self.rows[-1]
         label = row[0]
-        self.defaults.addItem(label.text() or tr("args.label"))
+        self.defaults.addItem(label.text() or tr("args.label"), label)
         label.textChanged.connect(lambda text: self.defaults.setItemText(
             self.rows.index(row) + 1, text or tr("args.label")))
 
-    def remove(self, row, widgets):
-        index = self.rows.index(widgets) + 1
-        if self.defaults.currentIndex() == index:
-            self.defaults.setCurrentIndex(0)
-        self.defaults.removeItem(index)
-        super().remove(row, widgets)
+    def rows_changed(self):
+        default = self.defaults.currentData()
+        self.defaults.clear()
+        self.defaults.addItem(tr("args.no_default"))
+        for label, _ in self.rows:
+            self.defaults.addItem(label.text() or tr("args.label"), label)
+            if label is default:
+                self.defaults.setCurrentIndex(self.defaults.count() - 1)
 
     def default_value(self):
         index = self.defaults.currentIndex()
@@ -86,10 +90,11 @@ class ParameterEdit(ResultActionDialog):
         self.checked = CdwLineEdit(parameter.checked, theme=self.theme)
         self.unchecked = CdwLineEdit(parameter.unchecked, theme=self.theme)
         for key, widget in ((tr("args.label"), self.label), (tr("args.kind"), self.kind),
-                            (tr("args.options"), self.options),
                             (tr("args.checked"), self.checked), (tr("args.unchecked"), self.unchecked),
                             (tr("args.default"), self.default), (tr("args.default"), self.mapping_default)):
             self.form.addRow(key, widget)
+            if widget is self.kind:
+                self.options.add_to(self.form)
         for title, box in ((tr("args.default"), self.initial), (tr("args.required"), self.required)):
             box.setAccessibleName(title)
             self.form.addRow(title, box)

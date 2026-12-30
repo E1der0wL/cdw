@@ -59,6 +59,65 @@ class ExpressionEditor(AssistedQueryEditor):
         pass
 
 
+class PositionField(CdwWidget):
+    """Only the selected placement mode needs a second input."""
+
+    def __init__(self, columns, theme, spec):
+        super().__init__(theme=theme)
+        row = CdwHBoxLayout(self, role=LayoutRole.ROW, theme=theme)
+        self.mode = CdwComboBox(theme=theme)
+        self.mode.setAccessibleName(tr("calc.position"))
+        for key, label in (("last", tr("calc.last")), ("first", tr("calc.first")),
+                           ("after", tr("calc.after")), ("ordinal", tr("calc.ordinal"))):
+            self.mode.addItem(label, key)
+        self.after = CdwComboBox(theme=theme)
+        self.after.setAccessibleName(tr("calc.anchor"))
+        self.after.setInsertPolicy(CdwComboBox.NoInsert)
+        self.after.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.ordinal = CdwDoubleSpinBox(theme=theme)
+        self.ordinal.setAccessibleName(tr("calc.number"))
+        self.ordinal.setDecimals(0)
+        self.ordinal.setRange(1, 2**31 - 1)
+        row.addWidget(self.mode, 1)
+        row.addWidget(self.after, 1)
+        row.addWidget(self.ordinal, 1)
+        self.set_columns(columns, spec.after if spec else "")
+        if spec:
+            self.mode.setCurrentIndex(self.mode.findData(spec.position))
+            self.ordinal.setValue(spec.ordinal)
+        self.mode.currentIndexChanged.connect(self._sync)
+        self._sync()
+
+    def set_columns(self, columns, selected=None):
+        if selected is None:
+            selected = self.after.currentText()
+        hidden = getattr(columns, "hidden", ())
+        self.after.clear()
+        self.after.addItems([key for key in columns if key not in hidden])
+        known = bool(columns) and (not hasattr(columns, "values") or all(columns.values()))
+        self.after.setEditable(not known)
+        self.after.setPlaceholderText(tr("calc.anchor"))
+        if not known:
+            self.after.lineEdit().setPlaceholderText(tr("calc.anchor"))
+        if selected:
+            self.after.setCurrentIndex(self.after.findText(selected))
+            if not known:
+                self.after.setEditText(selected)
+
+    def _sync(self):
+        mode = self.mode.currentData()
+        self.after.setVisible(mode == "after")
+        self.ordinal.setVisible(mode == "ordinal")
+
+    def options(self):
+        mode = self.mode.currentData()
+        if mode == "after":
+            return dict(position=mode, after=self.after.currentText())
+        if mode == "ordinal":
+            return dict(position=mode, ordinal=int(self.ordinal.value()))
+        return dict(position=mode)
+
+
 class CalculationFields:
     def __init__(self, form, columns, theme, initial=None, *, runtime=True, sample=None):
         self.form = form
@@ -132,7 +191,11 @@ class CalculationFields:
         self.source.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         source_row.addWidget(self.source, 1)
         source_row.addWidget(self.assume)
-        self.assume.setFixedWidth(3 * height)
+        self.assume.setMinimumContentsLength(0)
+        self.assume.setSizeAdjustPolicy(CdwComboBox.AdjustToContents)
+        self.assume.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        theme.changed.connect(self._fit_source_type)
+        self._fit_source_type(theme.current)
         row.addWidget(self.sign)
         row.addWidget(self.amount, 1)
         row.addWidget(self.unit)
@@ -148,10 +211,13 @@ class CalculationFields:
         self.controls = {"regex": self.regex, "sql": self.sql, "formula": self.formula, "python": self.python,
                          "fixed": self.fixed, "info": self.info, "date": self.date_row, "env": self.env,
                          "concat": self.concat}
-        labels = {"date": tr("calc.period"), "regex": tr("calc.pattern"), "concat": tr("calc.parts"),
+        labels = {"date": tr("calc.period"), "regex": tr("calc.pattern"),
                   "info": tr("calc.value"), "fixed": tr("calc.value"), "env": tr("calc.environment")}
         for key, widget in self.controls.items():
-            form.addRow(labels.get(key, tr("sheet.expression")), widget)
+            if widget is self.concat:
+                self.concat.add_to(form)
+            else:
+                form.addRow(labels.get(key, tr("sheet.expression")), widget)
         form.addRow(tr("calc.value"), self.operand)
         self.preview = OptionValue("", theme=theme)
         self.preview.setTextFormat(Qt.RichText)
@@ -159,8 +225,12 @@ class CalculationFields:
         form.add_section(tr("calc.output"))
         form.addRow(tr("sheet.dtype"), self.dtype)
         form.addRow(tr("calc.policy"), self.policy)
+        self.position = PositionField(columns, theme, spec)
+        form.addRow(tr("calc.position"), self.position)
         if runtime:
             form.addRow(tr("calc.hide"), self.hidden)
+            self.hidden.toggled.connect(self._position_visibility)
+            self._position_visibility()
         else:
             self.hidden.hide()
         self._default_type = None
@@ -210,6 +280,15 @@ class CalculationFields:
                 self.submode.setCurrentIndex(self.submode.findData(spec.mode))
             self.dtype.setCurrentText(type_label(spec.dtype))
 
+    def _position_visibility(self):
+        self.form.setRowVisible(self.position, not self.hidden.isChecked())
+
+    def _fit_source_type(self, style):
+        box = self.assume
+        text = max(box.fontMetrics().horizontalAdvance(label) for label in SOURCE_KINDS.values())
+        box.setMinimumWidth(text + style.metric("padding_x") + 2 * style.metric("field_button_width")
+                            + style.metric("gap_small"))
+
     def selected_type(self):
         text = self.dtype.currentText().strip()
         if self.runtime and text in (type_label(AUTO_TYPE), AUTO_TYPE):
@@ -217,6 +296,7 @@ class CalculationFields:
         return text
 
     def set_columns(self, columns):
+        self.position.set_columns(columns)
         self.columns = tuple(columns)
         self.types = dict(columns) if hasattr(columns, "items") else dict.fromkeys(columns, "")
         pickers = [self.condition.column, self.condition.operand.column, self.condition.yes.column,
@@ -341,7 +421,11 @@ class CalculationFields:
     def value(self):
         mode = self.active_mode()
         widget = self.controls.get(mode)
-        options = {"hidden": self.runtime and self.hidden.isChecked()}
+        options = self.position.options()
+        hidden = self.runtime and self.hidden.isChecked()
+        if hidden and options["position"] == "after" and not options["after"].strip():
+            options = {}
+        options["hidden"] = hidden
         if mode == "operation" and not self.operator.currentData():
             raise ValueError(tr("calc.unsupported").format(name=self.source.currentText()))
         if mode == "operation":

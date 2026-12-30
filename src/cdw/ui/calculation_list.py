@@ -4,11 +4,14 @@ from dataclasses import replace
 from qtpy.QtCore import QSignalBlocker, Qt, Signal
 from qtpy.QtWidgets import QSizePolicy, QTableWidgetItem
 
+from cdw.domain.calculations import CalculationSchema
 from cdw.i18n import tr
+from cdw.ui.context_menu import bind_rows
 from cdw.ui.calculations import CalculationDialog, MODES, OP_LABELS
-from cdw.ui.design.icons import IconName
+from cdw.ui.row_editor import RowActions
+from cdw.ui.workspace_toolbar import AttachedToolbar
 from cdw.ui.design.spec import LayoutRole
-from cdw.ui.widgets import CdwIconButton, CdwListTable, CdwSectionHeader, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwListTable, CdwVBoxLayout, CdwWidget
 
 
 class _CalculationTable(CdwListTable):
@@ -21,7 +24,8 @@ class _CalculationTable(CdwListTable):
     def fit_height(self):
         rows = min(self.rowCount(), self.VISIBLE_ROWS)
         height = self.horizontalHeader().sizeHint().height() + rows * self.verticalHeader().defaultSectionSize()
-        self.setFixedHeight(height + 2 * self.frameWidth())
+        margins = self.contentsMargins()
+        self.setFixedHeight(height + margins.top() + margins.bottom())
 
 
 class CalculationList(CdwWidget):
@@ -35,42 +39,36 @@ class CalculationList(CdwWidget):
         self.types = {}
         self.sample = {}
         self.has_preview = False
-        layout = CdwVBoxLayout(self, role=LayoutRole.ROW, theme=theme)
-        header = CdwSectionHeader(tr("plan.calculate"), theme=theme)
-        layout.addLayout(header)
+        layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
+        self.toolbar = AttachedToolbar(tr("plan.calculate"), theme=theme)
+        layout.addWidget(self.toolbar)
         labels = (tr("calc.hidden"), tr("calc.order"), tr("sheet.name"), tr("calc.mode"))
         self.table = _CalculationTable(labels, theme=theme)
+        self.table.setProperty("cdwAttached", True)
         self.table.setAccessibleName(tr("plan.calculate"))
         for column in (0, 1):
             self.table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         layout.addWidget(self.table)
 
-        def button(label, icon, action, rotation=0):
-            widget = CdwIconButton(label, icon=icon, icon_rotation=rotation, theme=theme)
-            widget.set_header_action()
-            widget.clicked.connect(lambda: action())
-            header.addWidget(widget)
-            return widget
-
-        self.add_button = button(tr("common.add"), IconName.ADD, lambda: self.open_column(-1))
-        self.edit_button = button(tr("common.edit"), IconName.EDIT, lambda: self.open_column(self.table.currentRow()))
-        self.delete_button = button(tr("common.delete"), IconName.DELETE, self.remove)
-        self.up = button(tr("plan.up"), IconName.CHEVRON_DOWN, lambda: self.move_column(-1), 180)
-        self.down = button(tr("plan.down"), IconName.CHEVRON_DOWN, lambda: self.move_column(1))
+        tools = self.row_actions = RowActions(self.toolbar.row, theme=theme, add=lambda: self.open_column(-1),
+                                              edit=lambda: self.open_column(self.table.currentRow()),
+                                              remove=self.remove, move=self.move_column)
+        self.toolbar.row.addStretch()
+        self.add_button, self.edit_button, self.delete_button = tools.add, tools.edit, tools.remove
+        self.up, self.down = tools.up, tools.down
         self.table.currentCellChanged.connect(self._sync)
+        bind_rows(self.table, lambda row: [
+            self.edit_button, self.add_button, None, self.up, self.down, None, self.delete_button,
+        ] if row >= 0 else [self.add_button])
         self.table.itemChanged.connect(self._toggle_hidden)
         self.table.cellDoubleClicked.connect(lambda row, col: self.open_column(row) if col else None)
         self.theme.changed.connect(self.table.fit_height)
         self._refresh(0)
 
     def _sync(self):
-        index = self.table.currentRow()
+        self.row_actions.sync(self.table.currentRow(), len(self.specs))
         for button in (self.edit_button, self.delete_button, self.up, self.down):
             button.setVisible(bool(self.specs))
-        self.edit_button.setEnabled(index >= 0)
-        self.delete_button.setEnabled(index >= 0)
-        self.up.setEnabled(index > 0)
-        self.down.setEnabled(0 <= index < len(self.specs) - 1)
 
     def _refresh(self, index):
         table = self.table
@@ -86,6 +84,8 @@ class CalculationList(CdwWidget):
                 table.setItem(row, 1, number)
                 table.setItem(row, 2, QTableWidgetItem(spec.name))
                 table.setItem(row, 3, QTableWidgetItem(label))
+            self.toolbar.attached = bool(self.specs)
+            self.toolbar.update()
             table.setVisible(bool(self.specs))
             table.fit_height()
             table.fit_columns(fill_column=2)
@@ -116,7 +116,8 @@ class CalculationList(CdwWidget):
         names.update((spec.name, self.types.get(spec.name, spec.dtype)) for spec in items[:stop])
         if not self.has_preview:
             names = dict.fromkeys(names, "")
-        dialog = CalculationDialog(self, names, items[index] if index >= 0 else None, sample=self.sample)
+        columns = CalculationSchema(names, hidden=(spec.name for spec in items[:stop] if spec.hidden))
+        dialog = CalculationDialog(self, columns, items[index] if index >= 0 else None, sample=self.sample)
         try:
             if dialog.exec():
                 items[stop:stop + 1] = [dialog.spec]

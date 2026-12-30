@@ -3,10 +3,11 @@
 from dataclasses import replace
 from uuid import uuid4
 
-from qtpy.QtCore import QRect, Qt, Signal
-from qtpy.QtGui import QColor
-from qtpy.QtWidgets import QAbstractItemView, QTabBar
+from qtpy.QtCore import QPoint, QRect, Qt, Signal
+from qtpy.QtGui import QColor, QPainter
+from qtpy.QtWidgets import QAbstractItemView, QStyle, QStyleOptionTab, QTabBar
 
+from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.sheets import blank
 from cdw.domain.workspace import EditorSheet, QuerySnapshot
 from cdw.i18n import tr
@@ -15,7 +16,14 @@ from cdw.ui.design.spec import ButtonVariant
 from cdw.ui.editable import CellEditor, EditableResultModel
 from cdw.ui.result_table import ResultTablePane
 from cdw.ui.result_actions import ResultActionDialog
-from cdw.ui.widgets import CdwButton, CdwLineEdit, CdwMessageBox, CdwTabWidget, TABLE_MINIMUM_ROWS
+from cdw.ui.widgets import CdwButton, CdwWidget, CdwLineEdit, CdwMessageBox, CdwTabWidget, TABLE_MINIMUM_ROWS
+
+
+class PendingTab(CdwWidget):
+    """A saved query without cached rows. Never expose it as a real table."""
+
+    def confirm_discard(self):
+        return True
 
 
 class ResultTab(ResultTablePane):
@@ -23,6 +31,7 @@ class ResultTab(ResultTablePane):
 
     def __init__(self, snapshot, parent=None, *, theme=None):
         self.snapshot = snapshot
+        self.sheet_key = snapshot.id
         super().__init__(snapshot.result, parent, theme=theme)
         self.view.set_embedded(True)
         self.editing = False
@@ -72,8 +81,40 @@ class ResultCloseButton(CdwButton):
         self.setFixedSize(size, size)
 
 
+class _ResultTabBar(QTabBar):
+    """Keep native tab sizing and hit targets, aligning the visible label with the icon."""
+
+    def paintEvent(self, event):
+        style = self.parentWidget().theme.current
+        with QPainter(self) as painter:
+            for index in range(self.count()):
+                if not self.tabRect(index).intersects(event.rect()):
+                    continue
+                option = QStyleOptionTab()
+                self.initStyleOption(option, index)
+                rect = option.rect
+                area = self.style().subElementRect(QStyle.SE_TabBarTabText, option, self)
+                size = option.iconSize
+                x = rect.left() + style.metric("padding_x") + style.metric("border")
+                icon = QRect(QPoint(x, rect.y() + (rect.height() - size.height()) // 2), size)
+                option.icon.paint(painter, icon)
+                text = option.text.replace("&&", "&")
+                metrics = option.fontMetrics
+                ink = metrics.tightBoundingRect(text)
+                baseline = rect.y() + (rect.height() - ink.height()) // 2 - ink.top()
+                color = "accent_text" if index == self.currentIndex() else "muted"
+                if option.state & QStyle.State_MouseOver:
+                    color = "text"
+                if not self.isTabEnabled(index):
+                    color = "disabled_text"
+                painter.setPen(QColor(style.colors[color]))
+                painter.drawText(QPoint(area.x() + (area.width() - metrics.horizontalAdvance(text)) // 2,
+                                        baseline), text)
+
+
 class QueryResultsTabs(CdwTabWidget):
 
+    TAB_BAR = _ResultTabBar
     ATTACHED_TOP = True
     UNTITLED_RESULT = tr('ui.pages.sql.text.result_section')
     DUPLICATE_TITLE = "{title} ({number})"
@@ -104,8 +145,8 @@ class QueryResultsTabs(CdwTabWidget):
             self.setTabIcon(index, self._tab_icon(self.widget(index), style))
 
     def _tab_icon(self, pane, style):
-        name = IconName.TABLE if isinstance(pane, ResultTab) else IconName.SETTINGS
-        return self.theme.icons.icon(name, style.colors["muted"])
+        name = IconName.TABLE if isinstance(pane, (ResultTab, PendingTab)) else IconName.SETTINGS
+        return self.theme.icons.icon(name, style.colors["muted"], centered=True)
 
     def _paint_tab_header(self, painter, style, rect, radius, geometry):
         line, active = geometry
@@ -128,7 +169,8 @@ class QueryResultsTabs(CdwTabWidget):
 
         def apply():
             name = edit.text().strip()
-            used = {s.name.casefold() for s in self.editor_sheets() if s.snapshot.id != pane.snapshot.id}
+            used = {self.tabBar().tabData(i).casefold() for i in range(self.count())
+                    if i != self.indexOf(pane) and self.tabBar().tabData(i)}
             if not name or name.casefold() in used or "\0" in name:
                 dialog.feedback.setText(tr("sheet.tab_used"))
                 return
@@ -161,15 +203,35 @@ class QueryResultsTabs(CdwTabWidget):
     def data_panes(self):
         return [self.widget(i) for i in range(self.count()) if isinstance(self.widget(i), ResultTab)]
 
-    def editor_sheets(self):
-        return tuple(EditorSheet(self.tabBar().tabData(self.indexOf(p)), p.snapshot, p.source_model.grid)
-                     for p in self.data_panes() if self.tabBar().tabData(self.indexOf(p)))
+    def editor_sheets(self, bindings=None):
+        sheets = tuple(EditorSheet(self.tabBar().tabData(self.indexOf(p)), p.snapshot, p.source_model.grid,
+                                   p.sheet_key)
+                       for p in self.data_panes() if self.tabBar().tabData(self.indexOf(p)))
+        if bindings is None:
+            return sheets
+        # Never substitute an unrelated tab that has reused a closed sheet's name.
+        available = {(s.name.casefold(), s.key): s for s in sheets}
+        try:
+            return tuple(available[name, key] for name, key in bindings)
+        except KeyError as exc:
+            raise CdwError(ErrorCode.INVALID_QUERY, tr("session.inputs")) from exc
 
     def properties_tabs(self):
-        return [self.widget(i) for i in range(self.count()) if not isinstance(self.widget(i), ResultTab)]
+        return [self.widget(i) for i in range(self.count()) if not isinstance(self.widget(i), (ResultTab, PendingTab))]
 
     def current_properties(self):
-        return None if self.current_pane() else self.currentWidget()
+        pane = self.currentWidget()
+        return None if isinstance(pane, (ResultTab, PendingTab)) else pane
+
+    def add_pending(self, pane, title):
+        label = self._available_label(title)
+        index = self.addTab(pane, self._tab_icon(pane, self.theme.current), label.replace("&", "&&"))
+        self.tabBar().setTabData(index, label)
+        self._add_close(index, pane)
+
+    def remove_pending(self, pane):
+        self.removeTab(self.indexOf(pane))
+        pane.deleteLater()
 
     def last_data(self):
         return self._last_data or next(iter(self.data_panes()), None)
@@ -238,7 +300,11 @@ class QueryResultsTabs(CdwTabWidget):
         for pane in self.file_panes(path):
             if pane.snapshot.main_table != previous:
                 continue
-            pane.snapshot = pane.snapshot.renamed(name)
+            original = pane.snapshot
+            pane.snapshot = original.renamed(name)
+            if (pane.snapshot.editor_sql and hasattr(pane, "sql_buffer")
+                    and pane.sql_buffer.document.toPlainText() == original.editor_sql):
+                pane.sql_buffer.reset_query(pane.snapshot.editor_sql)
             index = self.indexOf(pane)
             if self.tabBar().tabData(index) != previous:
                 continue
@@ -250,7 +316,7 @@ class QueryResultsTabs(CdwTabWidget):
 
     def detach_database(self, path):
         for pane in self.file_panes(path):
-            pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="")
+            pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="", executed_sql="")
 
     def confirm_discard(self):
         return all(self.widget(i).confirm_discard() for i in range(self.count()))
