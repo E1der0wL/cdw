@@ -51,11 +51,11 @@ class HomePage(BasePage):
         self.refresh()
 
     def _completed(self, operation, value):
-        if operation in (Operation.BOOT, Operation.COLLECT):
+        if operation in (Operation.BOOT, Operation.COLLECT, Operation.BATCH):
             self.refresh()
 
     def _failed(self, operation, error):
-        if operation == Operation.COLLECT:
+        if operation in (Operation.COLLECT, Operation.BATCH):
             self.refresh()
 
     def build_content(self):

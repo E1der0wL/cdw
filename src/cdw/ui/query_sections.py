@@ -6,7 +6,7 @@ from pathlib import Path
 
 from qtpy.QtCore import QSize, QMimeData, QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QFontMetrics, QKeySequence, QShortcut
-from qtpy.QtWidgets import QApplication, QHeaderView, QTreeWidgetItem
+from qtpy.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTreeWidgetItem
 
 from cdw.domain.contracts import CdwError, StorageMode, TABLE_NAME_PATTERN
 from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot
@@ -31,6 +31,8 @@ class CatalogTree(CdwTreeWidget):
     new_table_requested = Signal(str)
     refresh_requested = Signal()
     detach_requested = Signal()
+    edit_sql_requested = Signal()
+    delete_sql_requested = Signal()
     FILE_ROLE = Qt.UserRole + 1
     PRESET_ROLE = Qt.UserRole + 2
     CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
@@ -44,6 +46,8 @@ class CatalogTree(CdwTreeWidget):
         self.preset_items = {}
         self.collected = {}
         self.presets = ()
+        self.sql_presets = {}
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tables = ()
         self.setHeaderLabels(self.CATALOG_COLUMNS)
         self.setRootIsDecorated(True)
@@ -74,7 +78,7 @@ class CatalogTree(CdwTreeWidget):
 
     def selected_file(self):
         selected = self.selectedItems()
-        if not selected:
+        if len(selected) != 1:
             return None
         item = selected[0]
         while item.parent() is not None:
@@ -87,28 +91,37 @@ class CatalogTree(CdwTreeWidget):
 
     def _file_menu(self, pos):
         item = self.itemAt(pos)
-        if item is not None and item.data(0, Qt.UserRole):
-            self.setCurrentItem(item)
-            menu = CdwMenu(self, theme=self.theme)
-            show = menu.addAction(tr("data.open_table"))
-            sql = menu.addAction(tr("data.open_sql"))
-            table = next(t for t in self.tables if t.name == item.data(0, Qt.UserRole))
-            menu.addSeparator()
-            schema = menu.addAction(tr("schema.edit") if self.can_edit_schema(table) else tr("schema.new"))
-            action = menu.exec(self.viewport().mapToGlobal(pos))
-            if action is show:
-                self.open_requested.emit(item)
-            elif action is sql:
-                self.sql_requested.emit(item)
-            elif action is schema:
-                self.schema_requested.emit(table)
-            menu.deleteLater()
+        if item is None:
             return
-        if item is None or not item.data(0, self.FILE_ROLE):
-            return
-        self.setCurrentItem(item)
-        menu = CdwMenu(self, theme=self.theme)
+        saved = item.data(0, self.PRESET_ROLE) in self.sql_presets
+        name = item.data(0, Qt.UserRole)
         path = item.data(0, self.FILE_ROLE)
+        if not (saved or name or path):
+            return
+        self.clearSelection()
+        self.setCurrentItem(item)
+        item.setSelected(True)
+        if saved or name:
+            menu = CdwMenu(self, theme=self.theme)
+            actions = {}
+            if saved:
+                actions[menu.addAction(tr("sqlpreset.edit"))] = self.edit_sql_requested.emit
+            if name:
+                actions[menu.addAction(tr("data.open_table"))] = lambda: self.open_requested.emit(item)
+                actions[menu.addAction(tr("data.open_sql"))] = lambda: self.sql_requested.emit(item)
+                table = next(t for t in self.tables if t.name == name)
+                menu.addSeparator()
+                label = tr("schema.edit") if self.can_edit_schema(table) else tr("schema.new")
+                actions[menu.addAction(label)] = lambda: self.schema_requested.emit(table)
+            if saved:
+                menu.addSeparator()
+                actions[menu.addAction(tr("sqlpreset.delete"))] = self.delete_sql_requested.emit
+            callback = actions.get(menu.exec(self.viewport().mapToGlobal(pos)))
+            menu.deleteLater()
+            if callback:
+                callback()
+            return
+        menu = CdwMenu(self, theme=self.theme)
         create = menu.addAction(tr("schema.new_table"))
         create.setEnabled(not self.linked_files[path])
         refresh = menu.addAction(tr("common.refresh"))
@@ -163,6 +176,8 @@ class CatalogTree(CdwTreeWidget):
         if table.storage_key in self.linked_files:
             self.linked_items[table.name] = item
         elif table.preset_id:
+            if table.preset_id in self.sql_presets:
+                item.setText(0, "SQL")
             item.setData(0, self.PRESET_ROLE, table.preset_id)
             self.collected[table.name] = item
             self.preset_items.setdefault(table.preset_id, item)
@@ -170,12 +185,16 @@ class CatalogTree(CdwTreeWidget):
 
     def _include_presets(self):
         for identifier, label, mode, default_table in self.presets:
-            item = self.collected.get(default_table) or self.preset_items.get(identifier)
+            item = self.collected.get(default_table)
+            if item is None and identifier not in self.sql_presets:
+                item = self.preset_items.get(identifier)
             if item is None:
                 item = QTreeWidgetItem([self.CATALOG_TYPE_LABELS[mode], label, tr("data.uncollected")])
                 item.setData(0, self.PRESET_ROLE, identifier)
                 self.groups[None].addChild(item)
             self.preset_items[identifier] = item
+            if identifier in self.sql_presets:
+                item.setText(0, "SQL")
         labels = {key: label for key, label, *_ in self.presets}
         for item in self.collected.values():
             label = labels.get(item.data(0, self.PRESET_ROLE))

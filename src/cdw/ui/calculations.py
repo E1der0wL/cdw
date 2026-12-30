@@ -1,20 +1,24 @@
 """One small form used in presets, worksheet actions and task steps."""
-from qtpy.QtCore import QSignalBlocker, QStringListModel, Signal
+from datetime import date, datetime
+
+from dateutil.relativedelta import relativedelta
+from qtpy.QtCore import QSignalBlocker, QStringListModel, Qt
 from qtpy.QtWidgets import QSizePolicy
 
 from cdw.application.calculations import prepare_calculation
 from cdw.domain.calculations import (
-    ARITHMETIC, AUTO_TYPE, OPERATIONS, RUNTIME_MODES, Calculation, Operation, operation_kind,
+    ARITHMETIC, AUTO_TYPE, OPERATIONS, REGEX_OPERATORS, RUNTIME_MODES, Calculation, Operation, operation_kind,
 )
 from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
-from cdw.ui.column_values import CombinationFields, ConditionFields, ValueField
+from cdw.ui.column_values import CombinationFields, ConditionFields, RegexFields, ValueField
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
+from cdw.ui.option_form import OptionValue
 from cdw.ui.query_assist import AssistedQueryEditor
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (
-    CdwCheckBox, CdwComboBox, CdwDoubleSpinBox, CdwHBoxLayout, CdwIconButton, CdwLineEdit, CdwPlainTextEdit, CdwWidget,
+    CdwCheckBox, CdwComboBox, CdwDoubleSpinBox, CdwHBoxLayout, CdwLineEdit, CdwPlainTextEdit, CdwWidget,
 )
 
 
@@ -37,6 +41,7 @@ SOURCE_KINDS = {"number": tr("ui.result_table.kind_labels"), "text": tr("args.te
                 "datetime": tr("units.datetime"), "time": tr("units.time"),
                 "boolean": tr("ui.result_table.kind_labels_6"), "list": tr("list.title")}
 OP_LABELS = {"+": "+", "-": "−", "*": "×", "/": "÷", "%": "%",
+             "extract": tr("calc.extract"), "replace": tr("calc.replace"),
              "trim": tr("calc.trim"), "lower": tr("calc.lower"), "upper": tr("calc.upper"),
              "abs": tr("calc.abs"), "round": tr("calc.round"), "length": tr("calc.length"),
              "not": tr("calc.not"), "is_null": tr("calc.is_null"), "date": tr("calc.date"),
@@ -55,8 +60,9 @@ class ExpressionEditor(AssistedQueryEditor):
 
 
 class CalculationFields:
-    def __init__(self, form, columns, theme, initial=None, *, runtime=True):
+    def __init__(self, form, columns, theme, initial=None, *, runtime=True, sample=None):
         self.form = form
+        self.sample = sample
         self.columns = tuple(columns)
         self.types = dict(columns) if hasattr(columns, "items") else dict.fromkeys(columns, "")
         spec = Calculation.read(initial) if initial else None
@@ -82,7 +88,8 @@ class CalculationFields:
         self.dtype.setInsertPolicy(CdwComboBox.NoInsert)
         form.addRow(tr("sheet.name"), self.name)
         form.addRow(tr("calc.mode"), self.mode)
-        form.addRow("", self.submode)
+        form.add_section(tr("calc.process"))
+        form.addRow(tr("args.kind"), self.submode)
 
         self.sql = ExpressionEditor(theme=theme)
         self.sql.set_catalog({("input",): self.columns})
@@ -126,25 +133,30 @@ class CalculationFields:
         source_row.addWidget(self.source, 1)
         source_row.addWidget(self.assume)
         self.assume.setFixedWidth(3 * height)
-        self.operator.setFixedWidth(5 * height)
-        source_row.addWidget(self.operator)
         row.addWidget(self.sign)
         row.addWidget(self.amount, 1)
         row.addWidget(self.unit)
         self.policy = combo({False: tr("calc.stop"), True: tr("calc.null")})
         self.column_model = QStringListModel(list(self.columns), self.name)
-        self.concat = CombinationFields(self.column_model, theme=theme, regex=spec.regex if spec else None,
+        self.regex = RegexFields(spec.regex if spec else None, theme=theme)
+        self.concat = CombinationFields(self.column_model, theme=theme,
                                         initial=spec.expression if spec and spec.mode == "concat" else None)
         self.condition = ConditionFields(form, self.column_model, theme=theme,
                                          initial=spec.expression if spec and spec.mode == "condition" else None)
         form.addRow(tr("calc.field"), self.source_row)
-        self.controls = {"sql": self.sql, "formula": self.formula, "python": self.python,
+        form.addRow(tr("calc.operator"), self.operator)
+        self.controls = {"regex": self.regex, "sql": self.sql, "formula": self.formula, "python": self.python,
                          "fixed": self.fixed, "info": self.info, "date": self.date_row, "env": self.env,
                          "concat": self.concat}
+        labels = {"date": tr("calc.period"), "regex": tr("calc.pattern"), "concat": tr("calc.parts"),
+                  "info": tr("calc.value"), "fixed": tr("calc.value"), "env": tr("calc.environment")}
         for key, widget in self.controls.items():
-            label = tr("calc.value") if key in ("info", "fixed", "env") else tr("sheet.expression")
-            form.addRow(tr("calc.parts") if key == "concat" else label, widget)
-        form.addRow(tr("sheet.expression"), self.operand)
+            form.addRow(labels.get(key, tr("sheet.expression")), widget)
+        form.addRow(tr("calc.value"), self.operand)
+        self.preview = OptionValue("", theme=theme)
+        self.preview.setTextFormat(Qt.RichText)
+        form.addRow(tr("collection.preset.preview_title"), self.preview)
+        form.add_section(tr("calc.output"))
         form.addRow(tr("sheet.dtype"), self.dtype)
         form.addRow(tr("calc.policy"), self.policy)
         if runtime:
@@ -155,11 +167,12 @@ class CalculationFields:
         self._subgroup = None
         if spec:
             group = next((k for k, values in SUBMODES.items() if spec.mode in values), spec.mode)
-            self.mode.setCurrentIndex(self.mode.findData("operation" if group == "date" else group))
+            self.mode.setCurrentIndex(self.mode.findData("operation" if group in ("date", "regex") else group))
             if operation:
                 self.source.setCurrentText(operation.column)
-            if spec.mode == "date":
+            elif spec.mode in ("date", "regex"):
                 self.source.setCurrentText(spec.expression)
+            if spec.mode == "date":
                 self.sign.setCurrentIndex(int(spec.offset < 0))
                 self.amount.setValue(abs(spec.offset))
                 self.unit.setCurrentIndex(self.unit.findData(spec.unit))
@@ -170,23 +183,27 @@ class CalculationFields:
             elif spec.mode in ("fixed", "env", "formula"):
                 self.controls[spec.mode].setText(spec.expression)
             self.policy.setCurrentIndex(int(spec.null_on_error))
-        if spec and spec.mode in ("date", "operation"):
-            op = operation.operator if operation else "date"
+        op = None
+        if spec and spec.mode in ("date", "operation", "regex"):
+            op = operation.operator if operation else (spec.regex.mode if spec.regex else "date")
             key = next((key for key in SOURCE_KINDS if op in OPERATIONS[key]), "number")
             self.assume.setCurrentIndex(self.assume.findData(key))
         self._operators()
-        if operation:
-            self.operator.setCurrentIndex(self.operator.findData(operation.operator))
-            if operation.operand and operation.operand.kind == "column":
+        if op:
+            self.operator.setCurrentIndex(self.operator.findData(op))
+            if operation and operation.operand and operation.operand.kind == "column":
                 self.operand.column.setCurrentText(operation.operand.value)
-        elif spec and spec.mode == "date":
-            self.operator.setCurrentIndex(self.operator.findData("date"))
         self.assume.currentIndexChanged.connect(self._source_changed)
         self.source.currentTextChanged.connect(self._source_changed)
         self.operator.currentIndexChanged.connect(self._sync)
         self.mode.currentIndexChanged.connect(self._sync)
         self.submode.currentIndexChanged.connect(self._sync)
         self.info.currentIndexChanged.connect(self._sync)
+        self.sign.currentIndexChanged.connect(self._preview_date)
+        self.amount.valueChanged.connect(self._preview_date)
+        self.unit.currentIndexChanged.connect(self._preview_date)
+        self.dtype.currentTextChanged.connect(self._preview_date)
+        self.preview.theme.changed.connect(self._preview_date)
         self._sync()
         if spec:
             if self.mode.currentData() in SUBMODES:
@@ -252,8 +269,12 @@ class CalculationFields:
         group = self.mode.currentData()
         if group in SUBMODES:
             return self.submode.currentData()
-        if group == "operation" and self.operator.currentData() == "date":
-            return "date"
+        if group == "operation":
+            op = self.operator.currentData()
+            if op in REGEX_OPERATORS:
+                return "regex"
+            if op == "date":
+                return "date"
         return group
 
     def _sync(self):
@@ -268,8 +289,10 @@ class CalculationFields:
             self.form.setRowVisible(self.submode, self.submode.count() > 1)
         mode = self.active_mode()
         op = self.operator.currentData()
+        self.regex.set_operation(op)
         self.form.setRowVisible(self.operand, mode == "operation" and op in ARITHMETIC)
         self.form.setRowVisible(self.source_row, group == "operation")
+        self.form.setRowVisible(self.operator, group == "operation")
         self.condition.set_visible(mode == "condition")
         for key, widget in self.controls.items():
             self.form.setRowVisible(widget, key == mode)
@@ -291,6 +314,29 @@ class CalculationFields:
         if self._default_type is None or self.dtype.currentText() == self._default_type:
             self.dtype.setCurrentText(dtype)
         self._default_type = dtype
+        self._preview_date()
+
+    def _offset(self):
+        return self.sign.currentData() * int(self.amount.value())
+
+    def _preview_date(self, *_):
+        # Use only a real, already-loaded value. Never run a preset or a user expression on edit.
+        text = ""
+        if self.sample and self.active_mode() == "date" and self.selected_type() in ("DATE", "TIMESTAMP"):
+            source = self.sample.get(self.source.currentText())
+            if isinstance(source, date) and not getattr(source, "tzinfo", None):
+                if not isinstance(source, datetime):
+                    source = datetime.combine(source, datetime.min.time())
+                try:
+                    result = source + relativedelta(**{self.unit.currentData(): self._offset()})
+                    if self.selected_type() == "DATE":
+                        result = result.date()
+                    color = self.preview.theme.current.colors["accent_text"]
+                    text = f'{source} &nbsp;→&nbsp; <span style="color:{color}">{result}</span>'
+                except (OverflowError, ValueError):
+                    pass
+        self.preview.setText(text)
+        self.form.setRowVisible(self.preview, bool(text))
 
     def value(self):
         mode = self.active_mode()
@@ -305,10 +351,12 @@ class CalculationFields:
             text = self.condition.value()
         elif mode == "concat":
             text = self.concat.value()
-            options["regex"] = self.concat.regex.value()
+        elif mode == "regex":
+            text = self.source.currentText()
+            options["regex"] = self.regex.value(self.operator.currentData())
         elif mode == "date":
             text = self.source.currentText().strip()
-            options.update(offset=self.sign.currentData() * int(self.amount.value()), unit=self.unit.currentData())
+            options.update(offset=self._offset(), unit=self.unit.currentData())
         elif mode == "info":
             text = self.info.currentData()
         elif mode in ("python", "sql"):
@@ -320,94 +368,18 @@ class CalculationFields:
 
 
 class CalculationDialog(ResultActionDialog):
-    def __init__(self, parent, columns, initial=None):
-        super().__init__(tr("plan.calculate"), parent, theme=parent.theme)
-        self.fields = CalculationFields(self.form, columns, parent.theme, initial)
+    def __init__(self, parent, columns, initial=None, *, sample=None):
+        super().__init__(tr("plan.calculate"), parent, theme=parent.theme, first_section=tr("calc.settings"))
+        self.fields = CalculationFields(self.form, columns, parent.theme, initial, sample=sample)
         self.spec = None
-        self.finish(tr("plan.apply") if initial else tr("common.add"), self._submit)
+        self.finish(tr("plan.apply") if initial else tr("common.add"), self._submit,
+                    icon=IconName.CHECK if initial else IconName.ADD)
 
     def _submit(self):
         try:
             self.spec = self.fields.value()
         except (CdwError, ValueError) as exc:
             self.feedback.setText(getattr(exc, "details", "") or str(exc))
+            self.feedback.show()
             return
         self.accept()
-
-
-class CalculationList(CdwWidget):
-    changed = Signal()
-
-    def __init__(self, specs, *, theme):
-        super().__init__(theme=theme)
-        self.specs = tuple(specs)
-        self.columns = ()
-        self.types = {}
-        self.has_preview = False
-        row = CdwHBoxLayout(self, role=LayoutRole.ROW, theme=theme)
-        self.combo = CdwComboBox(theme=theme)
-        row.addWidget(self.combo, 1)
-
-        def button(label, icon, action, rotation=0):
-            widget = CdwIconButton(label, icon=icon, icon_rotation=rotation, theme=theme)
-            widget.clicked.connect(lambda: action())
-            row.addWidget(widget)
-            return widget
-
-        self.add_button = button(tr("common.add"), IconName.ADD, lambda: self.open_column(-1))
-        self.edit_button = button(tr("common.edit"), IconName.EDIT, lambda: self.open_column(self.combo.currentIndex()))
-        self.delete_button = button(tr("common.delete"), IconName.DELETE, self.remove)
-        self.up = button(tr("plan.up"), IconName.CHEVRON_DOWN, lambda: self.move_column(-1), 180)
-        self.down = button(tr("plan.down"), IconName.CHEVRON_DOWN, lambda: self.move_column(1))
-        self.combo.currentIndexChanged.connect(self._sync)
-        self._refresh(0)
-
-    def _sync(self):
-        index = self.combo.currentIndex()
-        self.combo.setEnabled(bool(self.specs))
-        self.edit_button.setVisible(index >= 0)
-        self.delete_button.setVisible(index >= 0)
-        self.up.setVisible(len(self.specs) > 1)
-        self.down.setVisible(len(self.specs) > 1)
-        self.up.setEnabled(index > 0)
-        self.down.setEnabled(0 <= index < len(self.specs) - 1)
-
-    def _refresh(self, index):
-        self.combo.clear()
-        for spec in self.specs:
-            suffix = "  ·  " + tr("calc.hidden") if spec.hidden else ""
-            self.combo.addItem(f"{spec.name}  ·  {type_label(spec.dtype)}  ·  {MODES[spec.mode]}{suffix}")
-        self.combo.setCurrentIndex(min(index, len(self.specs) - 1))
-        self._sync()
-
-    def _update(self, items, index):
-        self.specs = tuple(items)
-        self._refresh(index)
-        self.changed.emit()
-
-    def open_column(self, index):
-        items = list(self.specs)
-        stop = len(items) if index < 0 else index
-        names = {name: self.types.get(name, "") for name in self.columns}
-        names.update((spec.name, self.types.get(spec.name, spec.dtype)) for spec in items[:stop])
-        if not self.has_preview:
-            names = dict.fromkeys(names, "")
-        dialog = CalculationDialog(self, names, items[index] if index >= 0 else None)
-        try:
-            if dialog.exec():
-                items[stop:stop + 1] = [dialog.spec]
-                self._update(items, stop)
-        finally:
-            dialog.deleteLater()
-
-    def move_column(self, delta):
-        index = self.combo.currentIndex()
-        items = list(self.specs)
-        items[index], items[index+delta] = items[index+delta], items[index]
-        self._update(items, index + delta)
-
-    def remove(self):
-        index = self.combo.currentIndex()
-        items = list(self.specs)
-        del items[index]
-        self._update(items, index)

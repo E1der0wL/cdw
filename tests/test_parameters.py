@@ -405,6 +405,7 @@ def test_argument_labels_and_command_fit_when_resized(application, window, task)
             assert len({w.mapToGlobal(w.rect().topLeft()).x() for w in
                         (name, user, inputs.fields["queue"], inputs.fields["flag"], inputs.extra_edit)}) == 1
             assert view.visibleRegion().boundingRect() == view.rect()
+            assert not view.horizontalScrollBar().isVisible()
             assert view.verticalScrollBar().maximum() > 0
             for pos in (0, view.verticalScrollBar().maximum()):
                 view.verticalScrollBar().setValue(pos)

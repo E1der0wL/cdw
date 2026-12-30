@@ -153,8 +153,6 @@ def _validate_regex(rule):
 
 
 def _regex(text, rule):
-    if not rule:
-        return text
     _validate_regex(rule)
     pattern = quote_literal(rule.pattern)
     if rule.mode == "extract":
@@ -215,8 +213,10 @@ def expression(spec: Calculation, context=None):
     elif spec.mode == "fixed":
         body = quote_literal(value)
     elif spec.mode == "concat":
-        parts = (_regex(f"CAST({_value(part)} AS VARCHAR)", part.regex) for part in value)
-        body = _regex("concat(" + ", ".join(parts) + ")", spec.regex)
+        parts = (f"CAST({_value(part)} AS VARCHAR)" for part in value)
+        body = "concat(" + ", ".join(parts) + ")"
+    elif spec.mode == "regex":
+        body = _regex(qi(value), spec.regex)
     elif spec.mode == "condition":
         body = _predicate(value)
     elif spec.mode == "date":
@@ -238,6 +238,8 @@ def inputs(spec):
         return {key.casefold() for key in RowFunction(spec.expression).columns}
     if spec.mode in ("env", "info", "fixed"):
         return set()
+    if spec.mode == "regex":
+        return {spec.expression.casefold()}
     if spec.mode == "operation":
         op = spec.expression
         refs = {op.column.casefold()}
@@ -263,7 +265,7 @@ def calculate_table(db, table, spec, context, offset=0):
     alias = "input_" + uuid4().hex
     try:
         spec.check_name(table.column_names)
-        if spec.mode in ("operation", "date"):
+        if spec.mode in ("operation", "date", "regex"):
             spec.check_types({f.name: str(f.type) for f in table.schema})
         raw = replace(spec, dtype="VARCHAR") if spec.interpret else spec
         if spec.mode == "python":

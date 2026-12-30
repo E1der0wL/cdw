@@ -1,0 +1,257 @@
+from dataclasses import replace
+from threading import Barrier, Event
+from uuid import uuid4
+
+import duckdb
+import pytest
+
+from cdw.config import build_config
+from cdw.desktop import DesktopService
+from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.domain.sql_presets import SqlPreset, SqlSource
+from cdw.infrastructure.sql_presets import resolve_query
+from cdw.ui.pages.base import PageId
+from cdw.ui.sql_presets import BatchDialog, SqlPresetDialog
+from cdw.ui.widgets import CdwMenu
+from helpers import make_preset
+from test_parameters import template
+from test_result_workflow_ui import application, idle, modal, window
+
+
+def command(service, name):
+    return service.save_preset(replace(make_preset(service.config), name=name, table_name=name))
+
+
+def save(service, sql, name="combined"):
+    sources = service.sql_presets.discover(sql, service.workspace_tables())
+    return service.sql_presets.save(SqlPreset(str(uuid4()), name, name, sql, sources))
+
+
+def run(service, preset, **kwargs):
+    presets = service.sql_presets
+    return presets.run(presets.plan((SqlSource(preset.table_name, preset.id),)), **kwargs)
+
+
+def test_restart_join_nested_sources_and_file(tmp_path):
+    cfg = build_config(tmp_path)
+    path = tmp_path / "test.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute('create table "host info" as select 1 as n')
+    service = DesktopService(cfg)
+    try:
+        a = command(service, "nodes")
+        b = command(service, "metrics")
+        service.attach_database(path)
+        table, = service.linked_tables(str(path))
+        sql = f"""-- FROM missing
+        WITH x AS (SELECT * FROM {a.qualified_table}), y AS (FROM x)
+        SELECT hostname, n, 'FROM unused' AS txt FROM y
+        JOIN source.metrics USING(hostname) CROSS JOIN {table.name}
+        WHERE hostname IN (SELECT hostname FROM nodes);"""
+        saved = save(service, sql)
+        assert [s.table for s in saved.sources] == ["nodes", "metrics", "host info"]
+        assert saved.sources[1].preset_id == b.id
+        nested = save(service, "SELECT * FROM combined JOIN nodes USING(hostname)", "nested")
+        assert not service.list_runs()
+    finally:
+        service.close()
+    service = DesktopService(cfg)
+    try:
+        assert service.workspace_tables() == []
+        assert service.sql_presets.definitions()[saved.id] == saved
+        result = run(service, nested)
+        assert str(path) in result.files
+        assert len(service.list_runs()) == 2
+        assert {t.display_name for t in result.tables} == {"nodes", "metrics", "host info", "combined", "nested"}
+        data = service.query_workspace(nested.id, "SELECT n, txt FROM source.nested").result.rows
+        assert data and all(row == (1, "FROM unused") for row in data)
+        with pytest.raises(CdwError):
+            service.sql_presets.remove(saved.id)
+        service.sql_presets.remove(nested.id)
+        service.sql_presets.remove(saved.id)
+        assert service.query_workspace(None, "from source.combined").result.rows
+    finally:
+        service.close()
+
+
+def test_missing_file_table_releases_new_connection_before_commands(tmp_path):
+    path = tmp_path / "original.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("create table info as select 1 as n")
+    service = DesktopService(build_config(tmp_path))
+    try:
+        command(service, "nodes")
+        service.attach_database(path)
+        saved = save(service, "from nodes cross join info")
+        service.detach_database(path)
+        with duckdb.connect(str(path)) as db:
+            db.execute("drop table info")
+        with pytest.raises(CdwError) as exc:
+            run(service, saved)
+        assert exc.value.code == ErrorCode.NOT_FOUND
+        assert not service._store.linked_paths()
+        assert not service.list_runs()
+    finally:
+        service.close()
+
+
+def test_bounded_parallel_and_reuse(tmp_path, monkeypatch):
+    service = DesktopService(build_config(tmp_path))
+    try:
+        a, b = command(service, "alpha"), command(service, "beta")
+        saved = save(service, "from alpha union all from beta")
+        barrier = Barrier(2, timeout=10)
+        original = service._runner.run
+
+        def synchronized(*args, **kwargs):
+            barrier.wait()
+            return original(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service._runner, "run", synchronized)
+            run(service, saved)
+        assert len(service.list_runs()) == 2
+        run(service, saved, reuse={a.qualified_table, b.qualified_table})
+        assert len(service.list_runs()) == 2
+        cancelled = Event()
+        cancelled.set()
+        with pytest.raises(CdwError) as exc:
+            run(service, saved, cancel=cancelled)
+        assert exc.value.code == ErrorCode.CANCELLED
+        with pytest.raises(CdwError):
+            service.sql_presets.save(
+                replace(saved, sql="select * from combined", sources=(SqlSource("combined", saved.id),)))
+        with pytest.raises(CdwError):
+            service.sql_presets.save(replace(saved, table_name="alpha"))
+        original_rows = service.query_workspace(None, "from source.combined").result.rows
+        service.sql_presets.save(replace(saved, sql="select missing from alpha", sources=(saved.sources[0],)))
+        with pytest.raises(CdwError):
+            run(service, saved, reuse={a.qualified_table})
+        assert service.query_workspace(None, "from source.combined").result.rows == original_rows
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("sql", ["delete from source.jobs", "select 1; select 2", "select * from unknown", "from jobs"])
+def test_reject_invalid_or_ambiguous_sources(sql):
+    with pytest.raises(CdwError):
+        resolve_query(sql, [SqlSource("jobs", "p"), SqlSource("jobs", path="jobs.db", schema="main")])
+
+
+def test_collect_sql_only_and_context_edit(application, window, monkeypatch):
+    page = window.page(PageId.SQL)
+    first = save(window.service, "SELECT 1 AS n", "query_result")
+    second = save(window.service, "SELECT 2 AS n", "second")
+    page.refresh_presets(first.id)
+    idle(application, window)
+    tree = page.schema_tree
+    tree.preset_items[second.id].setSelected(True)
+
+    def collect(d):
+        assert not d.pages and len(d.plan.queries) == 2
+        assert d.form_scroll.isVisible()
+
+    modal(application, page.collect_button.click, BatchDialog, collect)
+    idle(application, window)
+    assert set(tree.collected) == {first.qualified_table, second.qualified_table}
+    item = tree.preset_items[first.id]
+    item.setSelected(True)
+    tree.preset_items[second.id].setSelected(True)
+    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
+    tree._file_menu(tree.visualItemRect(item).center())
+    assert tree.selectedItems() == [item]
+    assert page.sql_editor.toPlainText() == first.sql
+    page.sql_editor.setPlainText("SELECT 3 AS n")
+    dialog = SqlPresetDialog(page, page.sql_editor.toPlainText(), ())
+    assert dialog.table.placeholderText() == "query_result_2"
+    dialog.deleteLater()
+
+
+def test_sql_preset_ui_and_manual_multi_selection(application, window):
+    page = window.page(PageId.SQL)
+    service = window.service
+    first, second = command(service, "first_table"), command(service, "second_table")
+    page.refresh_presets(first.id)
+    idle(application, window)
+    page.sql_editor.setPlainText("delete from source.first_table")
+    assert not page.save_sql_button.isEnabled()
+    query = "SELECT * FROM memory.source.first_table UNION ALL SELECT * FROM source.second_table"
+    page.sql_editor.setPlainText(query)
+    assert page.save_sql_button.isEnabled()
+
+    def register(d):
+        assert len(d.sources) == 2
+        d.name.setText("all hosts")
+        d.table.setText("all_hosts")
+
+    modal(application, page.save_sql_button.click, SqlPresetDialog, register)
+    idle(application, window)
+    preset, = service.sql_presets.definitions().values()
+    assert page.selected_preset_id == preset.id
+    assert all(not s.parameters and not s.extra_arguments for s in preset.sources)
+    page.sql_editor.clear()
+    page.edit_button.click()
+    assert page.sql_editor.toPlainText() == query
+
+    def collect(d):
+        assert d.list.topLevelItemCount() == 2
+        assert d.table.text() == "all_hosts"
+        d.list.setCurrentItem(d.list.topLevelItem(1))
+        assert d.stack.currentIndex() == 1
+
+    modal(application, page.collect_button.click, BatchDialog, collect)
+    idle(application, window)
+    assert len(service.list_runs()) == 2
+    assert page.result_tabs.current_pane().snapshot.title == "all_hosts"
+    tree = page.schema_tree
+    tree.setCurrentItem(tree.preset_items[first.id])
+    tree.preset_items[second.id].setSelected(True)
+    assert not page.drop_button.isEnabled() and not page.edit_button.isEnabled()
+    assert page.collect_button.isEnabled()
+
+    def manual(d):
+        assert d.table is None and len(d.pages) == 2
+        d.pages[0].method.setCurrentIndex(1)
+        d.pages[1].table.setText("another_table")
+        assert d.list.topLevelItem(1).text(0).startswith("another_table")
+
+    modal(application, page.collect_button.click, BatchDialog, manual)
+    idle(application, window)
+    assert len(service.list_runs()) == 3
+    assert "memory.source.another_table" in tree.collected
+
+
+def test_aliases_independent_arguments_and_opt_in(application, window):
+    service = window.service
+    p = service.save_preset(template(service))
+    for table, who in (("active", "alpha"), ("pending", "beta")):
+        service.collect(p.id, parameters={"user": who}, table_name=table, extra_arguments=("-r",))
+    page = window.page(PageId.SQL)
+    page.refresh_presets(p.id)
+    idle(application, window)
+    page.sql_editor.setPlainText("from source.active union all from source.pending")
+
+    def register(d):
+        assert len(d.remember) == 2
+        for check in d.remember.values():
+            assert not check.isChecked()
+            check.setChecked(True)
+        d.name.setText("summary")
+        d.table.setText("summary")
+
+    modal(application, page.save_sql_button.click, SqlPresetDialog, register)
+    idle(application, window)
+    preset, = service.sql_presets.definitions().values()
+    assert [dict(s.parameters)[p.parameters[0].id] for s in preset.sources] == ["alpha", "beta"]
+    run(service, preset)
+    assert service.query_workspace(None, "select who from source.summary order by who").result.rows == (("alpha",), ("beta",))
+
+    def defaults(d):
+        assert all(check.isChecked() for check in d.remember.values())
+        d.remember[preset.sources[0]].setChecked(False)
+
+    modal(application, page.save_sql_button.click, SqlPresetDialog, defaults)
+    idle(application, window)
+    updated = service.sql_presets.definitions()[preset.id]
+    assert not updated.sources[0].parameters and not updated.sources[0].extra_arguments
+    assert updated.sources[1] == preset.sources[1]

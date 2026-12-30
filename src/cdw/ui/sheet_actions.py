@@ -6,6 +6,7 @@ from qtpy.QtCore import QEvent, QObject, Qt
 from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import QApplication
 
+from cdw.domain.calculations import operation_kind
 from cdw.domain.contracts import CdwError
 from cdw.domain.schema import SCALAR_TYPES
 from cdw.domain.sheets import Grid, column_label, copy_cells, invalid, parse_clipboard
@@ -319,8 +320,15 @@ class SheetActions(QObject):
 
     def ask(self, title, fields):
         if title == "calc":
-            fields = self.model.grid.calculation_fields
-            dialog = CalculationDialog(self.pane, {f.name: f.dtype for f in fields})
+            grid = self.model.grid
+            fields = grid.calculation_fields
+            sample = {}
+            if self.proxy.rowCount():
+                row = self.proxy.source_row(max(0, self.view.currentIndex().row()))
+                source = replace(grid, fields=fields)
+                sample = {field.name: source.cell(row, col) for col, field in enumerate(fields)
+                          if operation_kind(field.dtype) in ("date", "datetime")}
+            dialog = CalculationDialog(self.pane, {f.name: f.dtype for f in fields}, sample=sample)
             try:
                 if dialog.exec():
                     spec = dialog.spec

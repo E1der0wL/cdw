@@ -41,6 +41,9 @@ class InteractiveTasks:
 
     def collect(self, preset_id, cancel=None, progress=None, *, parameters=None, table_name=None, extra_arguments=()):
         preset = self.service.get_preset(preset_id).bind(parameters, table_name, extra_arguments=extra_arguments)
+        return self.collect_bound(preset, cancel, progress)
+
+    def collect_bound(self, preset, cancel=None, progress=None):
         key = self.reservations.table(preset)
         if not self.reservations.acquire(key):
             raise CdwError(ErrorCode.INTERNAL, tr("server.table_busy"))

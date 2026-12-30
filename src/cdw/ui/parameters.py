@@ -8,14 +8,14 @@ from qtpy.QtWidgets import QLayout, QStyledItemDelegate
 from cdw.domain.contracts import CdwError
 from cdw.domain.parameters import Parameter, render_arguments, validate_option
 from cdw.i18n import tr
-from cdw.ui.design.icons import IconName
 from cdw.ui.design.icons import IconName, IconVariant
 from cdw.ui.design.spec import LayoutRole
+from cdw.ui.option_form import OptionForm, OptionHeading, OptionLabel, OptionValue
 from cdw.ui.plan_step import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (
-    CdwCheckBox, CdwComboBox, CdwFormLayout, CdwLabel, CdwSectionHeading, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
+    CdwCheckBox, CdwComboBox, CdwFormLayout, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
     CdwDialogScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
@@ -134,15 +134,15 @@ class ParameterEdit(ResultActionDialog):
         self.accept()
 
 
-class _ParameterLabel(CdwLabel):
+class _ParameterLabel(OptionLabel):
     """Reserve the same name column across separate forms, including the required marker."""
-    CONTROL = True
     MAX_CHARS = 10
 
-    def __init__(self, title, required, *, theme):
+    def __init__(self, title, required, *, theme, reserve):
         self.title = title
         self.required = required
-        super().__init__(theme=theme)
+        self.reserve = min(self.MAX_CHARS, reserve)
+        super().__init__("", theme=theme)
         self.setAccessibleName(title)
         if required:
             self.setAccessibleDescription(tr("args.required"))
@@ -150,10 +150,10 @@ class _ParameterLabel(CdwLabel):
     def apply_style(self, style):
         super().apply_style(style)
         metrics = self.fontMetrics()
-        width = metrics.horizontalAdvance("\N{IDEOGRAPHIC SPACE}" * self.MAX_CHARS)
+        width = metrics.horizontalAdvance("\N{IDEOGRAPHIC SPACE}" * self.reserve)
         self.marker_size = style.metric("required_icon")
         self.marker_gap = style.metric("gap_small") // 2
-        self.setFixedWidth(width + self.marker_gap + self.marker_size)
+        self.setFixedWidth(max(style.metric("option_label_width"), width + self.marker_gap + self.marker_size))
         title = self.title
         if len(title) > self.MAX_CHARS:
             title = title[:self.MAX_CHARS - 1] + "…"
@@ -171,19 +171,24 @@ class _ParameterLabel(CdwLabel):
 
 
 
-def add_parameter_row(form, title, widget, *, required=False):
+def add_parameter_row(form, title, widget, *, required=False, reserve=_ParameterLabel.MAX_CHARS):
     form.setRowWrapPolicy(CdwFormLayout.DontWrapRows)
     if required:
         widget.setAccessibleDescription(tr("args.required"))
-    form.addRow(_ParameterLabel(title, required, theme=form.theme), widget)
+    form.addRow(_ParameterLabel(title, required, theme=form.theme, reserve=reserve), widget)
 
 
 class _CommandPreview(CdwPlainTextEdit):
+    MAX_LINES = 4
+
     def __init__(self, *, theme):
         super().__init__(theme=theme, code=True, compact=True)
+        self.setProperty("cdwInlinePreview", True)
+        self.document().setDocumentMargin(0)
         self.setAccessibleName(tr("args.command"))
         self.setReadOnly(True)
         self.setTabChangesFocus(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._fit = QTimer(self, singleShot=True)
         self._fit.timeout.connect(self._fit_lines)
@@ -196,15 +201,30 @@ class _CommandPreview(CdwPlainTextEdit):
 
     def apply_style(self, style):
         super().apply_style(style)
-        self.setMinimumHeight(2 * self.fontMetrics().lineSpacing() + 2 * style.metric("padding_y")
-                              + 2 * style.metric("border"))
+        self.setFixedHeight(style.metric("control_height"))
+        if hasattr(self, "_fit"):
+            self._fit.start()
 
     def _fit_lines(self):
+        style = self.theme.current
+        # Measure the actual wrapped lines, including font fallback at fractional scales.
+        block = self.document().firstBlock()
+        heights = []
+        while block.isValid() and len(heights) < self.MAX_LINES:
+            self.document().documentLayout().blockBoundingRect(block)
+            layout = block.layout()
+            count = min(self.MAX_LINES - len(heights), layout.lineCount())
+            heights.extend(layout.lineAt(i).height() for i in range(count))
+            block = block.next()
+        height = max(style.metric("control_height"), round(sum(heights)) + 2 * style.metric("padding_y"))
+        if self.height() != height:
+            self.setFixedHeight(height)
         # The last wrapped line can be taller than the code font when Qt uses a fallback font.
         margin = self.viewportMargins().bottom()
         height = self.viewport().height() + margin
         line = self.cursorRect(self.cursorForPosition(QPoint(0, height - 1)))
-        trim = height - line.top() if 0 < line.top() < height <= line.bottom() else 0
+        clipped = self.document().lineCount() > self.MAX_LINES and 0 < line.top() < height <= line.bottom()
+        trim = height - line.top() if clipped else 0
         if margin != trim:
             self.setViewportMargins(0, 0, 0, trim)
 
@@ -256,29 +276,27 @@ class _MappingInput(CdwComboBox):
 
 
 class ParameterFields(CdwWidget):
-    def __init__(self, preset, values, *, extra_arguments=(), theme):
+    def __init__(self, preset, values, *, extra_arguments=(), theme, reserve=_ParameterLabel.MAX_CHARS):
         super().__init__(theme=theme)
         self.preset = preset
+        self.reserve = reserve
         self.fields = {}
-        layout = CdwVBoxLayout(self, role=LayoutRole.SUBSECTION, theme=theme)
+        layout = CdwVBoxLayout(self, role=LayoutRole.FORM, theme=theme)
         layout.setSizeConstraint(QLayout.SetMinimumSize)
+        layout.addWidget(OptionHeading(tr("args.fields"), preceding_gap="gap_small", theme=theme))
         self.scroll = None
         if preset.parameters:
-            layout.addWidget(CdwSectionHeading(tr("args.fields"), theme=theme))
             self.scroll = CdwDialogScrollArea(theme=theme, wrap=False)
             self.scroll.setAccessibleName(tr("args.fields"))
             self.scroll.setWidget(self._parameter_rows(values))
             layout.addWidget(self.scroll, 1)
-        extra = CdwFormLayout(role=LayoutRole.SUBSECTION if self.scroll else LayoutRole.FORM, theme=theme)
+        extra = OptionForm(theme=theme)
         self.extra_edit = CdwLineEdit(format_command_line(extra_arguments), theme=theme)
         self.extra_edit.setAccessibleName(tr("args.extra"))
-        add_parameter_row(extra, tr("args.extra"), self.extra_edit)
-        layout.addLayout(extra)
-        command = CdwVBoxLayout(role=LayoutRole.SUBSECTION, theme=theme)
-        command.addWidget(CdwSectionHeading(tr("args.command"), theme=theme))
+        add_parameter_row(extra, tr("args.extra"), self.extra_edit, reserve=reserve)
         self.preview = _CommandPreview(theme=theme)
-        command.addWidget(self.preview)
-        layout.addLayout(command)
+        add_parameter_row(extra, tr("args.command"), self.preview, reserve=reserve)
+        layout.addLayout(extra)
         self.extra_edit.textChanged.connect(self._show_command)
         for w in self.fields.values():
             signal = w.toggled if isinstance(w, CdwCheckBox) else (
@@ -290,7 +308,7 @@ class ParameterFields(CdwWidget):
         theme = self.theme
         preset = self.preset
         body = CdwWidget(theme=theme)
-        form = CdwFormLayout(body, role=LayoutRole.FORM, theme=theme)
+        form = OptionForm(body, theme=theme)
         for p in preset.parameters:
             value = values.get(p.id, p.default)
             if p.kind == "mapping":
@@ -304,7 +322,7 @@ class ParameterFields(CdwWidget):
                 widget = CdwLineEdit(value, theme=theme)
                 widget.setPlaceholderText(HINTS.get(p.kind, LABELS[p.kind] if p.kind != "text" else ""))
             widget.setAccessibleName(p.title)
-            add_parameter_row(form, p.title, widget, required=p.required)
+            add_parameter_row(form, p.title, widget, required=p.required, reserve=self.reserve)
             self.fields[p.name] = widget
         return body
 
@@ -346,16 +364,20 @@ class ParameterFields(CdwWidget):
 
 class ParameterDialog(ResultActionDialog):
     def __init__(self, preset, parent, *, table=None, values=None, extra_arguments=()):
-        super().__init__(preset.name, parent, theme=parent.theme, compact_form=True)
+        super().__init__(tr("args.options_title"), parent, theme=parent.theme, compact_form=True,
+                         first_section=tr("args.configure"))
         self.table = None
-        self.form_scroll.setVisible(table is not None)
+        titles = [tr("args.command"), tr("ui.preset_dialog.labels.table"), *(p.title for p in preset.parameters)]
+        reserve = max(map(len, titles))
+        add_parameter_row(self.form, tr("common.preset"), OptionValue(preset.name, theme=self.theme), reserve=reserve)
         if table is not None:
             self.table = CdwLineEdit(table or preset.table_name, theme=self.theme)
-            add_parameter_row(self.form, tr("ui.preset_dialog.labels.table"), self.table)
-        self.inputs = ParameterFields(preset, values or {}, extra_arguments=extra_arguments, theme=self.theme)
+            add_parameter_row(self.form, tr("ui.preset_dialog.labels.table"), self.table, reserve=reserve)
+        self.inputs = ParameterFields(preset, values or {}, extra_arguments=extra_arguments,
+                                      theme=self.theme, reserve=reserve)
         self.content.addWidget(self.inputs, 1)
-        self.feedback.hide()
-        self.finish(tr("ui.pages.sql.text.collect") if self.table else tr("collection.preset.preview"), self._submit)
+        self.finish(tr("ui.pages.sql.text.collect") if self.table else tr("collection.preset.preview"),
+                    self._submit, icon=IconName.PLAY)
 
     def _submit(self):
         try:

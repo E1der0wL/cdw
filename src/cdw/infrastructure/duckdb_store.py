@@ -18,6 +18,7 @@ from cdw.infrastructure.duckdb_mutations import execute_change
 from cdw.infrastructure.duckdb_queries import QueryExecutor, ResultSelection, SnapshotStore
 from cdw.infrastructure.duckdb_session import DuckDBSession, MAIN_SCHEMA, qualified, quote_literal, quote_identifier
 from cdw.infrastructure.duckdb_writer import CollectionWriter
+from cdw.infrastructure.sql_presets import materialize
 from cdw.infrastructure.table_schema import workspace_definition
 from cdw.infrastructure.result_exports import EXPORT_ENCODING, TEXT_DELIMITER, csv_text, html_text, json_text, validate_delimiter
 
@@ -121,6 +122,9 @@ class DuckDBStore:
     def workspace_columns(self, target, sql, sources, cancel=None):
         return self._queries.workspace_columns(target, sql, sources, cancel)
 
+    def materialize_sql(self, name, sql, *, cancel):
+        return materialize(self._session, name, sql, cancel)
+
     def database_tables(self, path):
         return self._files.tables(path)
 
@@ -177,6 +181,9 @@ class DuckDBStore:
 
     def linked_tables(self, path):
         return self._session.linked_tables(path)
+
+    def linked_paths(self):
+        return tuple(p for p in self._session.file_paths() if self._session.linked_catalog(p))
 
     def detach_database(self, path):
         path = self._session.detach_database(path)

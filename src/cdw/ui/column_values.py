@@ -4,26 +4,18 @@ from qtpy.QtWidgets import QSizePolicy
 from cdw.domain.calculations import CONDITION_OPERATORS, ColumnValue, Condition, RegexRule
 from cdw.domain.filtering import OPERAND_FREE_OPERATORS
 from cdw.i18n import tr
-from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
 from cdw.ui.result_table import ColumnFilterPopup
 from cdw.ui.row_editor import RowDeleteButton, RowEditor
-from cdw.ui.widgets import (
-    CdwButton, CdwComboBox, CdwHBoxLayout, CdwIconButton, CdwLineEdit, CdwVBoxLayout, CdwWidget,
-)
+from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwWidget
 
 
 class RegexFields(CdwWidget):
-    """Optional single-line transformation shared by a source and the combined text."""
+    """Only the input specific to the selected text operation is shown."""
 
-    def __init__(self, toggle, initial, *, theme):
+    def __init__(self, initial, *, theme):
         super().__init__(theme=theme)
-        self.toggle = toggle
-        toggle.setCheckable(True)
         row = CdwHBoxLayout(self, role=LayoutRole.ROW, theme=theme)
-        self.mode = CdwComboBox(theme=theme)
-        self.mode.addItem(tr("calc.extract"), "extract")
-        self.mode.addItem(tr("calc.replace"), "replace")
         self.pattern = CdwLineEdit(theme=theme)
         self.pattern.setPlaceholderText(tr("calc.pattern"))
         self.group = CdwComboBox(theme=theme)
@@ -32,34 +24,22 @@ class RegexFields(CdwWidget):
             self.group.addItem(tr("calc.group").format(number=i), i)
         self.replacement = CdwLineEdit(theme=theme)
         self.replacement.setPlaceholderText(tr("calc.replacement"))
-        for box in (self.mode, self.group):
-            box.setMinimumContentsLength(4)
-            box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        row.addWidget(self.mode)
+        self.group.setMinimumContentsLength(4)
+        self.group.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         row.addWidget(self.pattern, 2)
         row.addWidget(self.group)
         row.addWidget(self.replacement, 1)
         if initial:
             self.pattern.setText(initial.pattern)
-            self.mode.setCurrentIndex(self.mode.findData(initial.mode))
             self.group.setCurrentIndex(initial.group)
             self.replacement.setText(initial.replacement)
-        self.mode.currentIndexChanged.connect(self._sync)
-        self._sync()
-        toggle.setChecked(initial is not None)
-        if not toggle.isChecked():
-            self.hide()
-        toggle.toggled.connect(self.setVisible)
 
-    def _sync(self):
-        extract = self.mode.currentData() == "extract"
-        self.group.setVisible(extract)
-        self.replacement.setVisible(not extract)
+    def set_operation(self, operation):
+        self.group.setVisible(operation == "extract")
+        self.replacement.setVisible(operation == "replace")
 
-    def value(self):
-        if not self.toggle.isChecked():
-            return None
-        if self.mode.currentData() == "extract":
+    def value(self, operation):
+        if operation == "extract":
             return RegexRule(self.pattern.text(), group=self.group.currentData())
         return RegexRule(self.pattern.text(), "replace", replacement=self.replacement.text())
 
@@ -79,9 +59,7 @@ class ValueField(CdwWidget):
 
     def __init__(self, columns, *, theme, part=False, nullable=False, initial=None):
         super().__init__(theme=theme)
-        layout = CdwVBoxLayout(self, role=LayoutRole.ROW, theme=theme)
-        self.row = CdwHBoxLayout(role=LayoutRole.ROW, theme=theme)
-        layout.addLayout(self.row)
+        self.row = CdwHBoxLayout(self, role=LayoutRole.ROW, theme=theme)
         self.kind = CdwComboBox(theme=theme)
         self.kind.setMinimumContentsLength(4)
         self.kind.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -96,12 +74,6 @@ class ValueField(CdwWidget):
         self.row.addWidget(self.column, 1)
         self.row.addWidget(self.literal, 1)
         self.row.addStretch()
-        self.regex = None
-        if part:
-            toggle = CdwIconButton(tr("calc.regex_part"), icon=IconName.MATCH_REGEX, theme=theme)
-            self.row.addWidget(toggle)
-            self.regex = RegexFields(toggle, initial.regex if initial else None, theme=theme)
-            layout.addWidget(self.regex)
         if initial:
             self.kind.setCurrentIndex(self.kind.findData(initial.kind))
             if initial.kind == "column":
@@ -115,9 +87,6 @@ class ValueField(CdwWidget):
         kind = self.kind.currentData()
         self.column.setVisible(kind == "column")
         self.literal.setVisible(kind == "text")
-        if self.regex:
-            self.regex.toggle.setVisible(kind == "column")
-            self.regex.setVisible(kind == "column" and self.regex.toggle.isChecked())
 
     def value(self):
         kind = self.kind.currentData()
@@ -125,25 +94,15 @@ class ValueField(CdwWidget):
             name = self.column.currentText()
             if not name.strip():
                 raise ValueError(tr("plan.blank"))
-            return ColumnValue(kind, name, self.regex.value() if self.regex else None)
+            return ColumnValue(kind, name)
         return ColumnValue(kind, self.literal.text() if kind == "text" else "")
 
 
 class CombinationFields(RowEditor):
-    def __init__(self, columns, *, theme, initial=None, regex=None):
+    def __init__(self, columns, *, theme, initial=None):
         super().__init__(theme=theme)
         self.columns = columns
         self.parts = []
-        self.layout().removeWidget(self.add_button)
-        footer = CdwHBoxLayout(role=LayoutRole.ROW, theme=theme)
-        footer.addWidget(self.add_button)
-        footer.addStretch()
-        toggle = CdwButton(tr("calc.regex_result"), icon=IconName.MATCH_REGEX, theme=theme)
-        toggle.setAutoDefault(False)
-        footer.addWidget(toggle)
-        self.layout().addLayout(footer)
-        self.regex = RegexFields(toggle, regex, theme=theme)
-        self.layout().addWidget(self.regex)
         self.add_button.clicked.connect(self._append)
         for item in initial or (None,):
             self._add(item)

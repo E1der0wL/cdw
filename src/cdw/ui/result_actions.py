@@ -11,8 +11,9 @@ from cdw.domain.contracts import TABLE_NAME_PATTERN
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, ExportFormat, validate_delimiter
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
+from cdw.ui.option_form import OptionButtons, OptionForm
 from cdw.ui.widgets import (
-    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwPathEdit,
+    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwDivider, CdwPathEdit,
     CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwDialogScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
@@ -39,11 +40,15 @@ def suggested_name(title):
 
 
 class ResultActionDialog(CdwDialog):
-    def __init__(self, title, parent=None, *, theme=None, compact_form=False, dialog_size=None):
+    def __init__(self, title, parent=None, *, theme=None, compact_form=False, dialog_size=None, first_section=None):
         super().__init__(parent, theme=theme, dialog_size=dialog_size)
         self.setWindowTitle(title)
         self.content = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
-        self.form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
+        if first_section:
+            self.form = OptionForm(theme=self.theme)
+            self.form.add_section(first_section)
+        else:
+            self.form = CdwFormLayout(role=LayoutRole.FORM, theme=self.theme)
         body = CdwWidget(theme=self.theme)
         body.setLayout(self.form)
         self.form_scroll = CdwDialogScrollArea(theme=self.theme)
@@ -61,12 +66,18 @@ class ResultActionDialog(CdwDialog):
         label.setWordWrap(True)
         self.content.addWidget(label)
 
-    def finish(self, action, callback):
+    def finish(self, action, callback, *, icon=IconName.CHECK):
         self.content.addWidget(self.feedback)
         self.content.addStretch()
-        buttons = CdwDialogButtonBox(theme=self.theme)
-        self.submit_button = buttons.add_action(action, CdwDialogButtonBox.AcceptRole, icon=IconName.CHECK, primary=True)
-        buttons.add_action(TEXT["cancel"], CdwDialogButtonBox.RejectRole, icon=IconName.CLOSE)
+        if isinstance(self.form, OptionForm):
+            self.feedback.hide()
+            self.content.addWidget(CdwDivider(theme=self.theme, inset=False))
+            buttons = OptionButtons(self, TEXT["cancel"], theme=self.theme)
+        else:
+            buttons = CdwDialogButtonBox(theme=self.theme)
+        self.submit_button = buttons.add_action(action, CdwDialogButtonBox.AcceptRole, icon=icon, primary=True)
+        if not isinstance(buttons, OptionButtons):
+            buttons.add_action(TEXT["cancel"], CdwDialogButtonBox.RejectRole, icon=IconName.CLOSE)
         buttons.accepted.connect(callback)
         buttons.rejected.connect(self.reject)
         self.content.addWidget(buttons)

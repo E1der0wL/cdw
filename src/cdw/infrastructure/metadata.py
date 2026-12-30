@@ -5,12 +5,14 @@ from cdw.i18n import tr
 import json
 import sqlite3
 from contextlib import contextmanager, suppress
+from dataclasses import asdict
 from hashlib import sha256
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.profile_lock import ProfileLock
 
 from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY, Preset, RunRecord, RunState, StorageMode, StorageTarget
 from cdw.domain.sql_names import source_table_name
+from cdw.domain.sql_presets import SqlPreset
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.appearance import AppearanceSettings
 from cdw.domain.workspace import WorkspaceSource
@@ -48,11 +50,42 @@ class MetadataRepository:
 
     def save_preset(self, preset: Preset) -> None:
         with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT 1 FROM sql_presets WHERE id=? OR name=? OR table_name=?",
+                                  (preset.id, preset.name, preset.table_name)).fetchone():
+                raise CdwError(ErrorCode.PRESET_CONFLICT)
             try:
                 connection.execute(MetadataRepository.UPSERT_PRESET_SQL, (
                     preset.id, preset.name, preset.storage.key, preset.table_name,
                     json.dumps(preset_to_dict(preset), ensure_ascii=False),
                 ))
+            except sqlite3.IntegrityError as exc:
+                raise CdwError(ErrorCode.PRESET_CONFLICT) from exc
+
+    def sql_presets(self):
+        with self.database.connect() as connection:
+            return [SqlPreset.read(json.loads(r[0])) for r in connection.execute(
+                "SELECT definition FROM sql_presets ORDER BY name")]
+
+    def delete_sql_preset(self, identifier):
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for name, data in connection.execute("SELECT name,definition FROM sql_presets"):
+                if any(src["preset_id"] == identifier for src in json.loads(data)["sources"]):
+                    raise CdwError(ErrorCode.PRESET_CONFLICT, tr("sqlpreset.required").format(name=name))
+            connection.execute("DELETE FROM sql_presets WHERE id=?", (identifier,))
+
+    def save_sql_preset(self, preset):
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT 1 FROM presets WHERE id=? OR name=? COLLATE NOCASE OR table_name=?",
+                                  (preset.id, preset.name, preset.table_name)).fetchone():
+                raise CdwError(ErrorCode.PRESET_CONFLICT)
+            try:
+                connection.execute("""INSERT INTO sql_presets VALUES (?,?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET name=excluded.name, table_name=excluded.table_name,
+                    definition=excluded.definition""", (preset.id, preset.name, preset.table_name,
+                                                         json.dumps(asdict(preset), ensure_ascii=False)))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.PRESET_CONFLICT) from exc
 
@@ -82,7 +115,7 @@ class MetadataRepository:
 
     def home_summary(self, limit):
         with self.database.connect() as connection:
-            count = connection.execute("SELECT count(*) FROM presets").fetchone()[0]
+            count = connection.execute("SELECT (SELECT count(*) FROM presets) + (SELECT count(*) FROM sql_presets)").fetchone()[0]
             rows = connection.execute("""SELECT id,preset_name,state,started_at,row_count,elapsed_seconds,
                 substr(details,1,512) AS details FROM runs ORDER BY started_at DESC LIMIT ?""", (limit,))
             return count, [dict(row) for row in rows]
@@ -100,7 +133,8 @@ class MetadataRepository:
         targets = {MEMORY_STORAGE_KEY: StorageTarget(StorageMode.MEMORY, None)}
         sources = []
         with self.database.connect() as connection:
-            for preset_id, key, table_name, updated_at in connection.execute(sql, parameters):
+            locations = f"SELECT * FROM ({sql}) UNION ALL SELECT id, ?, table_name, NULL FROM sql_presets"
+            for preset_id, key, table_name, updated_at in connection.execute(locations, (*parameters, MEMORY_STORAGE_KEY)):
                 if key not in targets:
                     targets[key] = StorageTarget(StorageMode.FILE, key)
                 sources.append(WorkspaceSource(preset_id, targets[key], table_name, updated_at))

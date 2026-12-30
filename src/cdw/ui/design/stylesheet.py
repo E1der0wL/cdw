@@ -71,6 +71,9 @@ QComboBox QAbstractItemView::item {{ padding: {padding_y}px {padding_x}px; borde
 QComboBox QAbstractItemView::item:selected {{ background: {selection}; color: {selection_text}; }}
 QPlainTextEdit {{ background: {secondary_surface}; color: {text}; border: {border_width}px solid {border};
     border-radius: {radius}px; padding: {padding_y}px; selection-background-color: {selection}; selection-color: {selection_text}; }}
+QPlainTextEdit[cdwInlinePreview="true"] {{ background: transparent; border: none;
+    padding: {padding_y}px {field_text_inset}px; }}
+QDialogButtonBox[cdwOptions="true"] {{ button-layout: 1; }}
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {table_grid}; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView {{ padding: {radius}px; }}
@@ -88,6 +91,8 @@ QTableView[cdwSchema="true"] QLineEdit:focus, QTableView[cdwSchema="true"] QComb
 QTableView[cdwEmbedded="true"] {{ border: none; border-radius: 0; padding: 0; }}
 QTreeWidget {{ background: transparent; border: none; padding: {section_padding}px; }}
 QTreeWidget[cdwInsetTree="true"] {{ padding: 0; }}
+QTreeWidget[cdwSourceList="true"]::item {{ padding: {gap_small}px; border-radius: {radius}px; }}
+QTreeWidget[cdwSourceList="true"]::item:selected {{ background: {selection}; color: {selection_text}; }}
 QHeaderView::section, QTableCornerButton::section {{
     background: {table_header}; color: {table_header_text}; border: none;
     border-right: {border_width}px solid {table_header_line};

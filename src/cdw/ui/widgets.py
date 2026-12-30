@@ -946,8 +946,9 @@ class CdwLogBar(CdwStatusBar):
 class CdwDivider(CdwWidget):
     """A static separator using the same gutter and line as section splitters."""
 
-    def __init__(self, orientation=Qt.Horizontal, parent=None, *, theme=None):
+    def __init__(self, orientation=Qt.Horizontal, parent=None, *, theme=None, inset=True):
         self.orientation = orientation
+        self._padding_metric = "section_padding" if inset else "zero"
         super().__init__(parent, theme=theme)
 
     def apply_style(self, style):
@@ -960,7 +961,7 @@ class CdwDivider(CdwWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        _paint_divider(painter, self.rect(), self.orientation, self.theme.current)
+        _paint_divider(painter, self.rect(), self.orientation, self.theme.current, padding_metric=self._padding_metric)
         painter.end()
 
 

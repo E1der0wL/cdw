@@ -9,6 +9,10 @@ from cdw.domain.contracts import CdwError, ErrorCode
 
 
 class MetadataDatabase:
+    SQL_PRESETS = """CREATE TABLE IF NOT EXISTS sql_presets (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        table_name TEXT NOT NULL UNIQUE, definition TEXT NOT NULL
+    )"""
 
     SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS presets (
@@ -62,13 +66,14 @@ class MetadataDatabase:
             connection.execute("BEGIN IMMEDIATE")
             version = connection.execute(self.VERSION_SQL).fetchone()[0]
             if version == self.SCHEMA_VERSION:
+                connection.execute(self.SQL_PRESETS)
                 return
             if version != 0 or connection.execute(self.HAS_SCHEMA_SQL).fetchone()[0]:
                 details = tr("metadata.format_details").format(
                     path=path, found=version, required=self.SCHEMA_VERSION)
                 raise CdwError(ErrorCode.METADATA_FORMAT, details)
             # executescript would implicitly release the initialization lock.
-            for script in (self.SCHEMA_SQL, self.CREATE_TABLE_SQL, self.SCHEDULE_SCHEMA_SQL):
+            for script in (self.SCHEMA_SQL, self.CREATE_TABLE_SQL, self.SCHEDULE_SCHEMA_SQL, self.SQL_PRESETS):
                 for statement in script.split(";"):
                     if statement.strip():
                         connection.execute(statement)

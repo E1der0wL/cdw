@@ -126,6 +126,7 @@ class StepDialog(ResultActionDialog):
     def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False, labels=None, register=False):
         wide = kind in ("join", "merge", "group", "pivot", "calculate")
         super().__init__(KINDS[kind], parent, theme=parent.theme,
+                         first_section=tr("calc.settings") if kind == "calculate" else None,
                          dialog_size=DialogSize.LARGE if wide else DialogSize.MEDIUM)
         self.kind, self.schemas, self.initial = kind, schemas, initial
         self.fields = {}
@@ -363,5 +364,6 @@ class StepDialog(ResultActionDialog):
             self.step = step
         except (CdwError, ValueError, KeyError) as error:
             self.feedback.setText(getattr(error, "details", "") or str(error))
+            self.feedback.show()
             return
         self.accept()

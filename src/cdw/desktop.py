@@ -3,6 +3,9 @@
 from cdw.application.interactive import InteractiveTasks, Reservations
 from cdw.application.scheduling import SchedulingService
 from cdw.application.service import ApplicationService
+from cdw.application.sql_presets import SqlPresets
+from cdw.domain.parameters import parameter_values
+from cdw.domain.sql_presets import SqlSource
 from cdw.application.tasks import TaskService
 from cdw.infrastructure.database_worker import DatabaseWorker
 from cdw.infrastructure.metadata_database import MetadataDatabase
@@ -43,10 +46,22 @@ class DesktopService(ApplicationService):
         self.tasks = TaskService(config, database=database, metadata=self.metadata, file_store=self._store)
         self.schedules = DesktopSchedules(self, self.tasks)
         self._interactive = InteractiveTasks(self, self.tasks, Reservations())
+        self.sql_presets = SqlPresets(self)
 
     def collect(self, preset_id, cancel=None, on_progress=None, *, parameters=None, table_name=None, extra_arguments=()):
-        return self._interactive.collect(preset_id, cancel, on_progress, parameters=parameters,
-                                         table_name=table_name, extra_arguments=extra_arguments)
+        preset = self.get_preset(preset_id)
+        bound = preset.bind(parameters, table_name, extra_arguments=extra_arguments)
+        values = parameter_values(preset.parameters, parameters)
+        source = SqlSource(bound.table_name, preset_id,
+                           parameters=tuple(values.items()), extra_arguments=tuple(extra_arguments))
+        result = self._interactive.collect_bound(bound, cancel, on_progress)
+        self.sql_presets.recent[source.parts] = source
+        return result
+
+    def workspace_tables(self):
+        tables = super().workspace_tables()
+        self.sql_presets.discard_absent(tables)
+        return tables
 
     def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None,
                         parameters=None, extra_arguments=()):

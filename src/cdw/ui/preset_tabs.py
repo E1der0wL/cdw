@@ -6,7 +6,7 @@ from cdw.config import DEFAULT_CSV_DELIMITER, DEFAULT_ENCODING
 from cdw.domain.contracts import OutputFormat
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
-from cdw.ui.calculations import CalculationList
+from cdw.ui.calculation_list import CalculationList
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
@@ -105,7 +105,7 @@ class ParsingTab(PresetTab):
         self.column_names_edit.setAccessibleDescription(tr("collection.preset.fixed_help"))
         self.form.labelForField(self.column_mode_combo).setAccessibleDescription(tr("collection.preset.parsing_help"))
         self.calculations = CalculationList(preset.parsing.calculations if preset else (), theme=self.theme)
-        self.form.addRow(tr("plan.calculate"), self.calculations)
+        self.content.addWidget(self.calculations)
         self.calculations.changed.connect(self._notify_conversion)
         self.preview = PreviewPanel(theme=self.theme)
         self.content.addWidget(self.preview, 1)

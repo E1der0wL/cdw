@@ -164,6 +164,7 @@ class PresetEditor(WorkspaceEditor):
             self.preview_status.setText(tr("collection.preset.preview_failure"))
             return
         fields = self.parsing.calculations
+        fields.sample = dict(zip(result.columns, result.rows[0])) if result.rows and not result.parse_error else {}
         self.preview_table.calculated = tuple(spec.name for spec in fields.specs)
         if not result.parse_error:
             fields.columns = tuple(name for name in result.columns if name not in self.preview_table.calculated)

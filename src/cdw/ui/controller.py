@@ -19,6 +19,7 @@ from cdw.domain.workspace import CopyFormat
 class Operation(StrEnum):
     BOOT = "boot"
     COLLECT = "collect"
+    BATCH = "batch"
     CONTEXT = "context"
     ATTACH_DATABASE = "attach_database"
     REFRESH_DATABASE = "refresh_database"
@@ -39,7 +40,7 @@ class Operation(StrEnum):
 
 @dataclass(frozen=True)
 class ExecutionState:
-    CANCELLABLE_OPERATIONS = frozenset((Operation.COLLECT, Operation.QUERY, Operation.QUERY_COLUMNS, Operation.TASK))
+    CANCELLABLE_OPERATIONS = frozenset((Operation.COLLECT, Operation.BATCH, Operation.QUERY, Operation.QUERY_COLUMNS, Operation.TASK))
 
     operation: Operation | None = None
     stage: RunState | None = None
@@ -149,6 +150,10 @@ class Controller(QObject):
     def context(self):
         return self.submit(Operation.CONTEXT, self.service.workspace_tables)
 
+    def collect_many(self, plan, reuse):
+        return self.submit(Operation.BATCH, lambda: self.service.sql_presets.run(
+            plan, reuse, cancel=self._cancel, progress=self._progress_received.emit))
+
     def attach_database(self, path):
         return self.submit(Operation.ATTACH_DATABASE, lambda: self.service.attach_database(path))
 
@@ -224,7 +229,7 @@ class Controller(QObject):
             return False
         self._cancel.set()
         self._set_state(replace(self.state, cancellation_requested=True))
-        if self.state.operation in (Operation.QUERY, Operation.QUERY_COLUMNS):
+        if self.state.operation in (Operation.QUERY, Operation.QUERY_COLUMNS, Operation.BATCH):
             self.service.interrupt_query(self._cancel)
         return True
 

@@ -50,14 +50,12 @@ class ColumnValue:
     """Column references and literal text stay distinct even when their contents match."""
     kind: str
     value: str = ""
-    regex: RegexRule | None = None
 
     def __post_init__(self):
         if (self.kind not in ("column", "text", "null") or not _text(self.value)
                 or (self.kind == "column" and not self.value.strip())
-                or (self.kind == "null" and self.value) or (self.regex is not None and self.kind != "column")):
+                or (self.kind == "null" and self.value)):
             raise ValueError(tr("calc.invalid"))
-        object.__setattr__(self, "regex", RegexRule.read(self.regex))
 
     @classmethod
     def read(cls, item):
@@ -81,7 +79,7 @@ class Operation:
             raise ValueError(tr("calc.invalid"))
         if self.operator in ARITHMETIC:
             value = ColumnValue.read(self.operand)
-            if (value.kind == "null" or value.regex or (value.kind == "text" and not re.fullmatch(
+            if (value.kind == "null" or (value.kind == "text" and not re.fullmatch(
                     r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value.value.strip()))):
                 raise ValueError(tr("calc.numeric_operand"))
             object.__setattr__(self, "operand", value)
@@ -90,16 +88,17 @@ class Operation:
 
 
 ARITHMETIC = ("+", "-", "*", "/", "%")
+REGEX_OPERATORS = ("extract", "replace")
 OPERATIONS = {
     "number": (*ARITHMETIC, "abs", "round"),
-    "text": ("trim", "upper", "lower", "length"),
+    "text": ("trim", "upper", "lower", "length", *REGEX_OPERATORS),
     "boolean": ("not",),
     "list": ("length",),
     "date": ("date", "year", "month", "day"),
     "datetime": ("date", "year", "month", "day", "hour", "minute", "second"),
     "time": ("hour", "minute", "second"),
 }
-OPERATOR_TYPES = {op for options in OPERATIONS.values() for op in options if op != "date"} | {"is_null"}
+OPERATOR_TYPES = {"is_null"}.union(*OPERATIONS.values()).difference({"date", *REGEX_OPERATORS})
 
 
 def operation_kind(dtype):
@@ -145,8 +144,6 @@ class Condition:
             object.__setattr__(self, "operand", operand)
         for key in ("when_true", "when_false"):
             object.__setattr__(self, key, ColumnValue.read(getattr(self, key)))
-        if any(v and v.regex for v in (self.operand, self.when_true, self.when_false)):
-            raise ValueError(tr("calc.invalid"))
 
 
 @dataclass(frozen=True)
@@ -164,14 +161,15 @@ class Calculation:
     def __post_init__(self):
         if (not _text(self.name) or not _text(self.dtype) or not self.name.strip() or not self.dtype.strip()
                 or type(self.hidden) is not bool
-                or self.mode not in ("operation", "sql", "formula", "date", "fixed", "concat", "condition", *RUNTIME_MODES)
+                or self.mode not in ("operation", "regex", "sql", "formula", "date", "fixed", "concat",
+                                     "condition", *RUNTIME_MODES)
                 or type(self.null_on_error) is not bool
                 or self.unit not in DATE_UNITS or type(self.offset) is not int or abs(self.offset) > 10**8):
             raise ValueError(tr("calc.invalid"))
-        if self.regex is not None and self.mode != "concat":
-            raise ValueError(tr("calc.invalid"))
+        if (self.regex is not None) != (self.mode == "regex"):
+            raise ValueError(tr("calc.regex_invalid"))
+        object.__setattr__(self, "regex", RegexRule.read(self.regex))
         if self.mode == "concat":
-            object.__setattr__(self, "regex", RegexRule.read(self.regex))
             if not isinstance(self.expression, (list, tuple)) or not self.expression:
                 raise ValueError(tr("calc.no_parts"))
             parts = tuple(ColumnValue.read(p) for p in self.expression)
@@ -199,11 +197,13 @@ class Calculation:
         return data
 
     def check_types(self, columns):
-        if self.mode not in ("operation", "date"):
+        if self.mode not in ("operation", "date", "regex"):
             return
         kinds = {name.casefold(): operation_kind(t) for name, t in columns.items()}
-        key = self.expression if self.mode == "date" else self.expression.column
-        op = "date" if self.mode == "date" else self.expression.operator
+        if self.mode == "operation":
+            key, op = self.expression.column, self.expression.operator
+        else:
+            key, op = self.expression, self.regex.mode if self.regex else "date"
         kind = kinds.get(key.casefold())
         if kind and op != "is_null" and op not in OPERATIONS.get(kind, ()):
             raise ValueError(tr("calc.unsupported").format(name=key))

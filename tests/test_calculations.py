@@ -21,6 +21,8 @@ from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.plan_engine import PlanEngine
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.calculations import CalculationDialog
+from cdw.ui.option_form import OptionButtons, OptionForm, OptionHeading
+from cdw.ui.parameters import ParameterDialog
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.task_editor import TaskEditor
@@ -244,6 +246,59 @@ def fill_date(fields):
     fields.unit.setCurrentIndex(fields.unit.findData("weeks"))
 
 
+def test_option_forms_share_sections_and_actions(application, window):
+    schema = {"SUBMIT_TIME": "TIMESTAMP"}
+    collect = ParameterDialog(calculated(), window, table="jobs")
+    column = CalculationDialog(window, schema)
+    step = StepDialog("calculate", {"jobs": schema}, {"input": "jobs", "name": "step"}, window)
+    try:
+        for dialog in (collect, column, step):
+            dialog.show()
+            QTest.qWait(50)
+            assert isinstance(dialog.form, OptionForm)
+            headings = sorted(dialog.findChildren(OptionHeading), key=lambda h: h.mapTo(dialog, h.rect().topLeft()).y())
+            expected = ["수집 설정", "인자"] if dialog is collect else ["열 설정", "계산 과정", "출력 처리"]
+            assert [h.text() for h in headings] == expected
+            if dialog is collect:
+                previous = collect.table
+            else:
+                previous = (column.fields if dialog is column else step.calculation).mode
+            top = headings[1].mapTo(dialog, headings[1].contentsRect().topLeft()).y()
+            bottom = previous.mapTo(dialog, previous.rect().bottomLeft()).y()
+            assert top - bottom - 1 == dialog.theme.current.metric("option_section_gap")
+            buttons = dialog.findChild(OptionButtons)
+            cancel, = [b for b in buttons.buttons() if buttons.buttonRole(b) == buttons.ButtonRole.RejectRole]
+            assert cancel.x() < dialog.submit_button.x()
+            assert dialog.submit_button.isDefault()
+        assert not column.fields.preview.isVisible()
+        assert column.fields.operator.y() > column.fields.source_row.y()
+        assert column.fields.name.x() == column.fields.operator.x() == column.fields.dtype.x()
+        assert collect.inputs.extra_edit.mapTo(collect, collect.inputs.extra_edit.rect().topLeft()).x() == (
+            collect.table.mapTo(collect, collect.table.rect().topLeft()).x())
+        column.submit_button.click()
+        assert column.feedback.isVisible() and column.feedback.text()
+    finally:
+        for dialog in (collect, column, step):
+            dialog.reject()
+
+
+def test_date_example_tracks_real_input_and_mode(application, window):
+    schema = {"SUBMIT_TIME": "TIMESTAMP", "job": "VARCHAR"}
+    dialog = CalculationDialog(window, schema, EXPIRY, sample={"SUBMIT_TIME": datetime(2026, 12, 23, 18, 59)})
+    try:
+        dialog.show()
+        fields = dialog.fields
+        assert fields.preview.isVisible() and "2026-12-30" in fields.preview.text()
+        fields.sign.setCurrentIndex(1)
+        assert "2026-12-16" in fields.preview.text()
+        fields.amount.setValue(2)
+        assert "2026-12-09" in fields.preview.text()
+        fields.source.setCurrentText("job")
+        assert fields.preview.isHidden() and not fields.preview.text()
+    finally:
+        dialog.reject()
+
+
 def test_visual_column_forms_edit_and_reopen(application, window):
     columns = ("HOST", "JOBID", "CPU")
     dialog = CalculationDialog(window, columns)
@@ -383,15 +438,17 @@ def test_sheet_and_task_editor_use_shared_fields(application, window, sources):
 def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch):
     raw = "JOBID,STAMP\n1,start=Dec 23 18:59:04 2026 L\n2,start=Dec 25 13:04:27 2026 L\n"
     base = service.save_preset(collection_preset(raw, parsing=ParseSpec(default_rules=True)))
-    parsed = Calculation("submitted", "AUTO", "concat", (
-        ColumnValue("column", "STAMP", RegexRule(r"start=(.+)", group=1)), ColumnValue("text", "!")),
-        regex=RegexRule("!$", "replace"), hidden=True)
+    part = Calculation("stamp_part", "VARCHAR", "regex", "STAMP", regex=RegexRule(r"start=(.+)", group=1),
+                       hidden=True)
+    joined = Calculation("joined", "VARCHAR", "concat", (
+        ColumnValue("column", "stamp_part"), ColumnValue("text", "!")), hidden=True)
+    parsed = Calculation("submitted", "AUTO", "regex", "joined", regex=RegexRule("!$", "replace"), hidden=True)
     expiry = replace(EXPIRY, expression="submitted")
     twice = Calculation("twice", "BIGINT", "operation",
                         Operation("JOBID", "*", ColumnValue("text", "2")), hidden=True)
     total = Calculation("total", "BIGINT", "operation",
                         Operation("twice", "+", ColumnValue("column", "JOBID")))
-    specs = (parsed, expiry, twice, total)
+    specs = (part, joined, parsed, expiry, twice, total)
     preset = replace(base, parsing=replace(base.parsing, calculations=specs))
     assert preset_from_dict(preset_to_dict(preset)) == preset
     wire = WireCodec()
@@ -400,7 +457,7 @@ def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch)
     expected = ("JOBID", "STAMP", "EXPIRY_TIME", "total")
     assert preview.columns == expected, preview.parse_error
     assert preview.rows[0][-2:] == (datetime(2026, 12, 30, 18, 59, 4), 3)
-    assert set(dict(preview.hidden_types)) == {"submitted", "twice"}
+    assert set(dict(preview.hidden_types)) == {"stamp_part", "joined", "submitted", "twice"}
     assert all(r.column in expected for r in preview.units)
     service.collect(base.id)
     grid = Grid.start(service.query(base.id, "FROM " + base.qualified_table))
@@ -409,7 +466,7 @@ def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch)
         grid = service.transform_sheet(grid, name=spec.name, dtype=spec.dtype, calculation=spec)
     assert grid.result().columns == expected
     assert tuple(grid) == preview.rows
-    assert [f.name for f in grid.helpers] == ["submitted", "twice"]
+    assert [f.name for f in grid.helpers] == ["stamp_part", "joined", "submitted", "twice"]
     assert grid.reveal("twice")[0][-1] == 2
     assert grid.insert(1, duplicate=(0,)).reveal("twice")[1][-1] == 2
     path = service.create_database(tmp_path / "helpers.duckdb")
@@ -421,11 +478,11 @@ def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch)
     saved = service.tasks.save_task(save_task(plan))
     result, schemas, _, _ = service.tasks.preview_plan(plan)
     assert result.columns == expected and tuple(result.rows) == preview.rows
-    assert "twice" in schemas["s3"]
+    assert "twice" in schemas["s5"]
     service.tasks.run_task(saved.id)
     with duckdb.connect(path, read_only=True) as db:
         assert db.execute("FROM jobs_out ORDER BY JOBID").fetchall() == list(preview.rows)
-    follow = dict(kind="sql", input="s4", name="checked", sql="SELECT *, twice + 1 AS extra FROM s4")
+    follow = dict(kind="sql", input="s6", name="checked", sql="SELECT *, twice + 1 AS extra FROM s6")
     result = service.tasks.preview_plan(replace(plan, steps=(*steps, follow)))[0]
     assert result.columns == (*expected, "extra") and result.rows[0][-1] == 3
     engine = PlanEngine(service.get_preset, service.config)
@@ -475,11 +532,13 @@ def test_type_and_pattern_validation():
     with pytest.raises(ValueError):
         Operation("i", "+", ColumnValue("text", "1+2"))
     with pytest.raises(ValueError):
-        prepare_calculation("x", "AUTO", ("i",), mode="concat",
-                            expression=(ColumnValue("column", "i", RegexRule("(")),))
+        prepare_calculation("x", "AUTO", ("i",), mode="regex", expression="i", regex=RegexRule("("))
     with pytest.raises(ValueError):
-        prepare_calculation("x", "AUTO", ("i",), mode="concat",
-                            expression=(ColumnValue("column", "i"),), regex=RegexRule("(a)", group=2))
+        prepare_calculation("x", "AUTO", ("i",), mode="regex", expression="i", regex=RegexRule("(a)", group=2))
+    with pytest.raises(ValueError):
+        prepare_calculation("x", "AUTO", {"i": "INTEGER"}, mode="regex", expression="i", regex=RegexRule("."))
+    with pytest.raises(ValueError):
+        Calculation("x", "VARCHAR", "concat", (ColumnValue("column", "i"),), regex=RegexRule("."))
 
 
 def test_combination_uses_custom_units_and_date_policy(tmp_path):
@@ -499,21 +558,69 @@ def test_combination_uses_custom_units_and_date_policy(tmp_path):
         parser.parse(raw.encode(), replace(p, parsing=strict))
 
 
-def test_regex_fields_round_trip_and_switch_off(application, window):
-    spec = Calculation("number", "AUTO", "concat", (
-        ColumnValue("column", "code", RegexRule(r"job-(\d+)", group=1)), ColumnValue("text", " KB")),
-        regex=RegexRule("KB", "replace", replacement="MB"), hidden=True)
-    dialog = CalculationDialog(window, {"code": "VARCHAR"}, spec)
+@pytest.mark.parametrize("rule", [RegexRule(r"job-(\d+)", group=1), RegexRule("KB", "replace", replacement="MB")])
+def test_text_calculation_and_plain_concat(application, window, rule):
+    spec = Calculation("number", "VARCHAR", "regex", "code", regex=rule, hidden=True)
+    schema = {"id": "INTEGER", "code": "VARCHAR"}
+    dialog = CalculationDialog(window, schema, spec)
     try:
         dialog.show()
         fields = dialog.fields
+        assert fields.mode.currentData() == "operation"
+        assert fields.operator.currentData() == rule.mode
+        assert fields.regex.isVisible()
+        assert fields.regex.group.isVisible() == (rule.mode == "extract")
+        assert fields.regex.replacement.isVisible() == (rule.mode == "replace")
         assert fields.value() == spec
-        fields.concat.parts[0].regex.toggle.click()
-        fields.concat.regex.toggle.click()
+        fields.mode.setCurrentIndex(fields.mode.findData("concat"))
+        assert not fields.regex.isVisible()
         plain = fields.value()
-        assert not plain.expression[0].regex and not plain.regex
+        assert plain.expression == (ColumnValue("column", "id"),) and plain.regex is None
+        fields.mode.setCurrentIndex(fields.mode.findData("operation"))
+        fields.source.setCurrentText("id")
+        assert fields.operator.findData("extract") < 0 and fields.operator.findData("replace") < 0
+        assert not fields.regex.isVisible()
     finally:
         dialog.reject()
+
+
+def test_preset_calculation_list(application, window, monkeypatch):
+    editor = PresetEditor(window.service, calculated(EXPIRY, PY), theme=window.theme)
+    editor.resize(960, 770)
+    editor.tabs.setCurrentWidget(editor.parsing_page)
+    editor.show()
+    try:
+        editor._preview()
+        wait_for(lambda: not editor._preview_busy)
+        fields = editor.parsing.calculations
+        table = fields.table
+        assert table.rowCount() == 2 and table.columnCount() == 4
+        assert table.item(0, 2).text() == EXPIRY.name and not fields.up.isEnabled()
+        monkeypatch.setattr(window.service, "preview", lambda *a: pytest.fail("relaunched preset"))
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.item(0, 0)).center())
+        wait_for(lambda: not editor._preview_busy)
+        assert fields.specs[0].hidden and EXPIRY.name not in editor._preview_result.columns
+        fields.down.click()
+        wait_for(lambda: not editor._preview_busy)
+        assert fields.specs == (PY, replace(EXPIRY, hidden=True))
+        assert table.item(1, 1).text() == "2" and table.item(1, 0).checkState() == Qt.Checked
+        assert table.currentRow() == 1 and not fields.down.isEnabled()
+        opened = []
+        monkeypatch.setattr(CalculationDialog, "exec", lambda dialog: opened.append(dialog.fields.value()))
+        pos = table.visualItemRect(table.item(1, 2)).center()
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
+        QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=pos)
+        assert opened == [fields.specs[1]]
+        fields.up.click()
+        wait_for(lambda: not editor._preview_busy)
+        fields.delete_button.click()
+        wait_for(lambda: not editor._preview_busy)
+        assert fields.specs == (PY,)
+        fields.delete_button.click()
+        wait_for(lambda: not editor._preview_busy)
+        assert fields.add_button.isVisible() and not table.isVisible()
+    finally:
+        editor.reject()
 
 
 def test_hidden_column_is_available_in_sheet_and_restorable(application, window):
