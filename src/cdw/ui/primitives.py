@@ -1,7 +1,7 @@
 """Themed building blocks shared by window frames and application widgets."""
 
-from qtpy.QtCore import QEvent, QPoint, QRectF, QSize, Qt
-from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
+from qtpy.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt
+from qtpy.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QCheckBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QPushButton, QRadioButton, QSizePolicy, QStyle,
     QStyleOptionButton, QVBoxLayout, QWidget,
@@ -195,7 +195,8 @@ class CdwButton(StyledWidgetMixin, QPushButton):
         else:
             color = style.button_colors(self.variant, self.visual_state)[1]
         variant = IconVariant.SOLID if self.isChecked() else IconVariant.OUTLINE
-        self.setIcon(self.theme.icons.icon(self.icon_name, color, variant, rotation=self.icon_rotation))
+        self.setIcon(self.theme.icons.icon(self.icon_name, color, variant, rotation=self.icon_rotation,
+                                           centered=self._header_action or self.variant == ButtonVariant.TOOL))
 
     def set_icon(self, icon):
         if self.icon_name != icon:
@@ -238,6 +239,20 @@ class CdwIconButton(CdwButton):
             self.setMinimumSize(extent, extent)
         else:
             self.setFixedSize(extent, extent)
+
+    def paintEvent(self, event):
+        if not (self._header_action or self.variant == ButtonVariant.TOOL) or self.icon().isNull():
+            return super().paintEvent(event)
+        # Preserve Qt's focus, hover and press frame, without its integer label offsets.
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.icon = QIcon()
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
+        rect = QRect(QPoint(), self.iconSize())
+        painter.translate(QRectF(self.rect()).center() - QRectF(rect).center())
+        self.icon().paint(painter, rect)
+        painter.end()
 
 
 class StyledLayoutMixin:
@@ -297,6 +312,9 @@ class CdwFormLayout(StyledLayoutMixin, QFormLayout):
 
     def addRow(self, *args):
         field = args[1] if len(args) == 2 else None
+        if isinstance(field, CdwCheckBox):
+            # Only the form's value column shares the line edit's text inset.
+            field.setProperty("cdwFieldCheck", True)
         indicator = isinstance(field, (QCheckBox, QRadioButton)) and not field.text()
         if indicator:
             # A textless native button otherwise keeps its tiny fixed height at the row's top.

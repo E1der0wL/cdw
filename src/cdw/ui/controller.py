@@ -34,6 +34,7 @@ class Operation(StrEnum):
     SCHEMA_IMPORT = "schema_import"
     SCHEMA_SAVE = "schema_save"
     CHANGE = "change"
+    DELETE_PRESET = "delete_preset"
     TASK = "task"
     RELEASE_RESULT = "release_result"
 
@@ -166,6 +167,10 @@ class Controller(QObject):
     def query(self, preset_id, sql):
         return self.submit(Operation.QUERY, lambda: self.service.query_workspace(preset_id, sql, self._cancel))
 
+    def run_editor_sql(self, preset_id, sql, active):
+        return self.submit(Operation.QUERY, lambda: self.service.run_editor_sql(
+            preset_id, sql, self._cancel, active=active))
+
     def query_columns(self, preset_id, sql, kind):
         return self.submit(Operation.QUERY_COLUMNS, lambda: (
             kind, sql, self.service.workspace_columns(preset_id, sql, self._cancel)))
@@ -204,6 +209,9 @@ class Controller(QObject):
 
     def execute_change(self, preset_id, sql):
         return self.submit(Operation.CHANGE, lambda: self.service.execute_change(preset_id, sql))
+
+    def delete_preset(self, preset_id, table=None):
+        return self.submit(Operation.DELETE_PRESET, lambda: self.service.delete_preset(preset_id, table))
 
     def run_task(self, task_id, result=None):
         return self.submit(Operation.TASK, lambda: self.task_service.run_task(

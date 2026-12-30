@@ -64,6 +64,15 @@ def test_register_collect_query_and_restart(tmp_path):
 
 @pytest.mark.parametrize(("format", "raw", "expected"), [
     (OutputFormat.JSON, '[{"name":"서울","count":2},{"name":"부산","count":3}]', (("서울", 2), ("부산", 3))),
+    (OutputFormat.JSON, '{"name":["서울","부산"],"count":[2,3]}', (("서울", 2), ("부산", 3))),
+    (OutputFormat.JSON, '{"id":[1,2,3]}', ((1,), (2,), (3,))),
+    (OutputFormat.JSON, '{"cpu":[1,null,1.5],"hosts":[["a","b"],[],["c"]]}',
+     ((1.0, ["a", "b"]), (None, []), (1.5, ["c"]))),
+    (OutputFormat.JSON, '{"id":1,"hosts":["a","b"]}', ((1, ["a", "b"]),)),
+    (OutputFormat.JSON, '{"hosts":["a","b"],"id":1}', ((["a", "b"], 1),)),
+    (OutputFormat.JSON, '{"id":[1],"hosts":["a","b"]}', (([1], ["a", "b"]),)),
+    (OutputFormat.JSON, '[{"id":[1,2],"hosts":["a","b"]}]', (([1, 2], ["a", "b"]),)),
+    (OutputFormat.NDJSON, '{"id":[1,2]}\n{"id":[3,4]}', (([1, 2],), ([3, 4],))),
     (OutputFormat.JSON, '{"name":"서울","count":2}', (("서울", 2),)),
     (OutputFormat.NDJSON, '{"name":"서울","count":2}\n{"name":"부산","count":3}\n', (("서울", 2), ("부산", 3))),
     (OutputFormat.CSV, 'name,count\n서울,2\n부산,3\n', (("서울", 2), ("부산", 3))),
@@ -71,6 +80,8 @@ def test_register_collect_query_and_restart(tmp_path):
 ])
 def test_supported_output_formats(service, format, raw, expected):
     preset = output(service, raw, output_format=format, parsing=ParseSpec(default_rules=format is OutputFormat.CSV))
+    if format in (OutputFormat.JSON, OutputFormat.NDJSON):
+        assert service.preview(preset).rows == expected
     service.collect(preset.id)
     assert service.query(preset.id, f"SELECT * FROM {preset.qualified_table}").rows == expected
 
@@ -90,6 +101,7 @@ def test_recollection_replaces_previous_rows_and_schema(service):
     ("import sys; print('[{\"id\":9}]'); sys.stderr.write('diagnostic'); sys.exit(7)", ErrorCode.COMMAND_FAILED),
     ("print('not json')", ErrorCode.PARSE_FAILED),
     ("print('[]')", ErrorCode.EMPTY_OUTPUT),
+    ("""print('{"id":[],"host":[]}')""", ErrorCode.EMPTY_OUTPUT),
     ("pass", ErrorCode.EMPTY_OUTPUT),
     ("print('[1, 2]')", ErrorCode.PARSE_FAILED),
 ])

@@ -21,7 +21,7 @@ class PageRegistration:
 def build_pages(service, task_service, controller, theme):
     home = HomePage(service, controller, theme=theme)
     sql = SqlPage(service, task_service, controller, theme=theme)
-    tasks = TasksPage(task_service, controller=controller, schema_sources=sql.schema_sources, theme=theme)
+    tasks = TasksPage(task_service, controller=controller, open_schema=sql.open_schema, theme=theme)
     sql.presets_changed.connect(home.refresh)
     controller.state_changed.connect(lambda state: tasks.set_busy(state.busy))
     return (

@@ -9,6 +9,7 @@ STATE_SELECTORS = {
 BASE_QSS = """
 QWidget {{ color: {text}; }}
 QMainWindow, QDialog, QWidget[cdwSurface="window"] {{ background: {window}; }}
+QDialog[cdwAlert="true"] {{ background: transparent; }}
 QWidget[cdwSurface="panel"] {{ background: {sidebar}; }}
 QWidget[cdwSurface="popup"] {{ background: {surface}; border: none; border-radius: {popup_radius}px; }}
 QFrame[cdwSurface="card"] {{ background: {secondary_surface}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
@@ -16,7 +17,8 @@ QWidget[cdwSurface="workspaceEditor"] {{ background: {window}; border: {border_w
 QWidget[cdwSurface="section"] {{ background: transparent; border: none; }}
 QLabel {{ background: transparent; border: none; }}
 QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled_text}; }}
-QCheckBox[cdwManaged="true"] {{ padding: 0 {field_text_inset}px; }}
+QCheckBox[cdwManaged="true"] {{ padding: 0; }}
+QCheckBox[cdwFieldCheck="true"] {{ padding: 0 {field_text_inset}px; }}
 QCheckBox[cdwManaged="true"]::indicator, QAbstractItemView[cdwChecks="true"]::indicator {{
     width: {check_size}px; height: {check_size}px; background: transparent; border: none; }}
 QPushButton {{ border: {border_width}px solid {border}; border-radius: {radius}px;

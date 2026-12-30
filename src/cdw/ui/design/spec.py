@@ -53,12 +53,14 @@ CODE_TEXT_ROLES = frozenset((TextRole.CODE, TextRole.SQL_CODE))
 
 
 class DialogSize(StrEnum):
+    ALERT = "dialog_alert_width"
     SMALL = "dialog_small_width"
     MEDIUM = "dialog_medium_width"
     LARGE = "dialog_large_width"
 
 
 class LayoutRole(StrEnum):
+    ALERT = "alert"
     FLUSH = "flush"
     TOOLBAR = "toolbar"
     FIND_BAR = "find_bar"
@@ -200,6 +202,7 @@ METRICS = MappingProxyType({
     "filter_popup_height": MetricRule(560, MetricMode.SCALED),
     "filter_values_height": MetricRule(200, MetricMode.SCALED),
     "filter_header_button_width": MetricRule(28, MetricMode.SCALED),
+    "dialog_alert_width": MetricRule(420, MetricMode.SCALED),
     "dialog_small_width": MetricRule(400, MetricMode.SCALED),
     "dialog_medium_width": MetricRule(560, MetricMode.SCALED),
     "dialog_large_width": MetricRule(760, MetricMode.SCALED),
@@ -240,6 +243,7 @@ LAYOUTS = MappingProxyType({
     LayoutRole.CARD: LayoutRecipe(("card_margin",) * 4, "gap"),
     LayoutRole.FORM: LayoutRecipe(("zero",) * 4, "gap_small"),
     LayoutRole.SIDEBAR: LayoutRecipe(("section_padding",) * 4, "gap_small"),
+    LayoutRole.ALERT: LayoutRecipe(("section_gap",) * 4, "gap_small"),
     LayoutRole.DIALOG: LayoutRecipe(("card_margin",) * 4, "gap_small"),
     LayoutRole.WINDOW_TITLEBAR: LayoutRecipe(("window_titlebar_padding", "zero", "window_titlebar_padding", "zero"), "window_titlebar_padding"),
 })

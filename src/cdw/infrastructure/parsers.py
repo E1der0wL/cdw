@@ -95,7 +95,14 @@ class OutputParser:
 
     def _json(self, text, preset):
         records = json.loads(text)
-        return self._records([records] if isinstance(records, dict) else records)
+        if isinstance(records, dict):
+            first = next(iter(records.values()), None)
+            if isinstance(first, list) and all(isinstance(v, list) and len(v) == len(first)
+                                               for v in records.values()):
+                # Feed columns directly to Polars without allocating a dictionary per row.
+                return pl.DataFrame(records, strict=False, infer_schema_length=None)
+            records = [records]
+        return self._records(records)
 
     def _ndjson(self, text, preset):
         return self._records([json.loads(line) for line in text.splitlines() if line.strip()])

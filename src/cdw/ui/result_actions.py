@@ -11,9 +11,9 @@ from cdw.domain.contracts import TABLE_NAME_PATTERN
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, ExportFormat, validate_delimiter
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
-from cdw.ui.option_form import OptionButtons, OptionForm
+from cdw.ui.option_form import OptionForm
 from cdw.ui.widgets import (
-    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwDivider, CdwPathEdit,
+    CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwDivider, CdwPathEdit, OptionButtons,
     CdwFormLayout, CdwLabel, CdwLineEdit, CdwMessageBox, CdwDialogScrollArea, CdwVBoxLayout, CdwWidget,
 )
 
@@ -26,7 +26,6 @@ TEXT = {
     "scope": tr('ui.result_actions.text.scope'),
     "path_required": tr('ui.result_actions.text.path_required'),
     "path_invalid": tr('ui.result_actions.text.path_invalid'),
-    "replace_title": tr('ui.result_actions.text.replace_title'), "replace_body": tr('ui.result_actions.text.replace_body'),
     "task_title": tr('ui.result_actions.text.task_title'), "task": tr('pages.tasks.title'), "run": tr('ui.result_actions.text.run'),
     "task_help": tr('ui.result_actions.text.task_help'),
 }
@@ -131,7 +130,7 @@ class ExportResultDialog(ResultActionDialog):
         except (ValueError, OSError, RuntimeError) as exc:
             self.feedback.setText(TEXT["path_invalid"].format(details=exc))
             return
-        if path.exists() and CdwMessageBox.question(self, TEXT["replace_title"], TEXT["replace_body"].format(path=path)) != CdwMessageBox.Yes:
+        if path.exists() and not CdwMessageBox.confirm_overwrite(self, path):
             return
         self.path, self.delimiter = path, delimiter
         self.accept()

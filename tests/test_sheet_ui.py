@@ -242,8 +242,8 @@ def test_sheet_schema_and_direct_upload(application, window, tmp_path):
     application.clipboard().setText("name\tcity\nBob\tParis\nAlice\tSeoul")
     pane.sheet_actions.paste(headers=True)
     page.results.schema_requested.emit()
-    columns = page.editor.grid.columns()
-    page.editor.reject()
+    columns = page.properties.grid.columns()
+    page.results.close_result_tab(page.result_tabs.currentIndex())
     assert page.result_tabs.current_pane() is pane
     assert [c.name for c in columns] == ["name", "city"]
     path = tmp_path / "target.duckdb"

@@ -93,7 +93,7 @@ class CalculationFields:
 
         self.sql = ExpressionEditor(theme=theme)
         self.sql.set_catalog({("input",): self.columns})
-        self.sql.setPlaceholderText(tr("calc.sql_hint"))
+        self.sql.setAccessibleDescription(tr("calc.sql_hint"))
         self.sql.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.sql.setFixedHeight(theme.current.metric("control_height") * 3)
         self.python = CdwPlainTextEdit(code=True, compact=True, theme=theme)

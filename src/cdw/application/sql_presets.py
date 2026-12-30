@@ -64,12 +64,6 @@ class SqlPresets:
         self.metadata.save_sql_preset(preset)
         return preset
 
-    def remove(self, identifier):
-        self.metadata.delete_sql_preset(identifier)
-        for key, owner in tuple(self.service._collected_tables.items()):
-            if owner == identifier:
-                del self.service._collected_tables[key]
-
     def plan(self, selections, definitions=None):
         """Deduplicate shared inputs and order derived tables after their dependencies."""
         definitions = self.definitions() if definitions is None else definitions

@@ -32,6 +32,7 @@ class ListOptionsDialog(ResultActionDialog):
         options = CdwWidget(theme=self.theme)
         row = CdwHBoxLayout(options, role=LayoutRole.ROW, theme=self.theme)
         self.trim = CdwCheckBox(tr("list.trim"), theme=self.theme)
+        self.trim.setProperty("cdwFieldCheck", True)
         self.trim.setChecked(spec.trim if spec else ListSpec.trim)
         self.drop_empty = CdwCheckBox(tr("list.drop_empty"), theme=self.theme)
         self.drop_empty.setChecked(spec.drop_empty if spec else ListSpec.drop_empty)

@@ -4,9 +4,10 @@ from cdw.application.interactive import InteractiveTasks, Reservations
 from cdw.application.scheduling import SchedulingService
 from cdw.application.service import ApplicationService
 from cdw.application.sql_presets import SqlPresets
+from cdw.application.tasks import TaskService
+from cdw.domain.contracts import CdwError, ErrorCode, StorageMode
 from cdw.domain.parameters import parameter_values
 from cdw.domain.sql_presets import SqlSource
-from cdw.application.tasks import TaskService
 from cdw.infrastructure.database_worker import DatabaseWorker
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.schedule_repository import ScheduleRepository
@@ -62,6 +63,20 @@ class DesktopService(ApplicationService):
         tables = super().workspace_tables()
         self.sql_presets.discard_absent(tables)
         return tables
+
+    def delete_preset(self, identifier, table=None):
+        if table is not None:
+            if not any(t.name == table and t.preset_id == identifier and t.storage_mode == StorageMode.MEMORY
+                       for t in self.workspace_tables()):
+                raise CdwError(ErrorCode.NOT_FOUND, table)
+        with self.metadata.removing_preset(identifier):
+            if table is not None:
+                self._store.execute_change(None, f"DROP TABLE {table}", ())
+        for key, owner in tuple(self._collected_tables.items()):
+            if owner == identifier:
+                del self._collected_tables[key]
+        self.sql_presets.recent = {k: s for k, s in self.sql_presets.recent.items() if s.preset_id != identifier}
+        return identifier
 
     def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None,
                         parameters=None, extra_arguments=()):

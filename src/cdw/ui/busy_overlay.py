@@ -33,6 +33,7 @@ _LABELS = {
     Operation.SCHEMA_IMPORT: tr("schema.loading"),
     Operation.SCHEMA_SAVE: tr("schema.saving"),
     Operation.CHANGE: tr("busy.change"),
+    Operation.DELETE_PRESET: tr("busy.change"),
     Operation.TASK: tr("busy.task"),
     Operation.RELEASE_RESULT: tr("busy.release"),
 }

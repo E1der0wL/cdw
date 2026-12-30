@@ -11,7 +11,7 @@ import pytest
 from qtpy.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, Qt
 from qtpy.QtGui import QColor, QFontDatabase, QMouseEvent
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QToolButton, QTreeView
+from qtpy.QtWidgets import QApplication, QDialog, QDialogButtonBox, QFileDialog, QToolButton, QTreeView
 
 from cdw.domain.appearance import AppearanceSettings, ThemeMode
 from cdw.i18n import tr
@@ -118,20 +118,16 @@ def unsupported_native_handle(monkeypatch, host):
     return attempts
 
 
-@pytest.mark.parametrize("kind", ["main", "dialog", "message", "color", "file"])
+@pytest.mark.parametrize("kind", ["main", "dialog", "color", "file"])
 def test_common_window_types_show_one_opaque_shared_frame(application, chrome_hosts, tmp_path, kind):
     theme, own = chrome_hosts
     factories = {
         "main": lambda: CdwMainWindow(theme=theme),
         "dialog": lambda: CdwDialog(theme=theme),
-        "message": lambda: CdwMessageBox(theme=theme),
         "color": lambda: CdwColorDialog(QColor("#123456"), theme=theme),
         "file": lambda: CdwFileDialog(None, "Select file", str(tmp_path), theme=theme),
     }
     host = own(factories[kind]())
-    if kind == "message":
-        host.setText("A message remains inside the dialog content.")
-        host.setStandardButtons(CdwMessageBox.Ok)
     host.setWindowTitle("Shared frame")
     host.show()
     application.processEvents()
@@ -164,25 +160,109 @@ def test_modal_button_roles_and_implicit_ok_use_shared_icons(application, chrome
     explicit = buttons.add_action("Open", buttons.ButtonRole.AcceptRole, icon=IconName.FOLDER)
     assert explicit.icon_name is IconName.FOLDER
 
-    message = own(CdwMessageBox(theme=theme))
-    message.setText("History")
     color = own(CdwColorDialog(QColor("#123456"), theme=theme))
-    for host in (message, color):
-        host.show()
+    color.show()
+    application.processEvents()
+    box = color.findChild(QDialogButtonBox)
+    ok = box.button(QDialogButtonBox.Ok)
+    assert ok.icon().cacheKey() == theme.icons.icon(IconName.CHECK, theme.current.colors["text"]).cacheKey()
+    cancel = box.button(QDialogButtonBox.Cancel)
+    assert cancel.iconSize().width() == theme.current.metric("nav_icon")
+    assert cancel.icon().cacheKey() == theme.icons.icon(IconName.CLOSE, theme.current.colors["text"]).cacheKey()
+    QTest.mouseClick(cancel, Qt.LeftButton)
+    assert color.result() == CdwColorDialog.Rejected
+    assert not color.isVisible()
+
+
+def test_compact_alert_chrome_and_explicit_actions(application, chrome_hosts):
+    theme, own = chrome_hosts
+    action = CdwMessageBox.Action.DISCARD
+    box = own(CdwMessageBox(theme=theme, action=action))
+    box.setText("Draft SQL")
+    box.show()
+    application.processEvents()
+    assert box.windowFlags() & Qt.FramelessWindowHint
+    assert box.window_chrome.titlebar is None
+    assert box.heading.text() == box.windowTitle() == tr("alert.discard_title")
+    assert box.icon_label.isVisible()
+    cancel = box.buttons.cancel_button
+    assert cancel.text() == tr("alert.continue") and cancel.isDefault()
+    assert box.submit_button.text() == tr("alert.discard")
+    assert box.submit_button.icon_name == IconName.DELETE
+    assert not box.submit_button.isDefault()
+    assert cancel.geometry().right() < box.submit_button.geometry().left()
+    for mode in (ThemeMode.LIGHT, ThemeMode.DARK):
+        theme.set_preferences(AppearanceSettings(mode=mode))
         application.processEvents()
-        box = host.findChild(QDialogButtonBox)
-        ok = box.button(QDialogButtonBox.Ok)
-        assert ok.icon().cacheKey() == theme.icons.icon(IconName.CHECK, theme.current.colors["text"]).cacheKey()
-        if host is color:
-            cancel = box.button(QDialogButtonBox.Cancel)
-            assert cancel.iconSize().width() == theme.current.metric("nav_icon")
-            assert cancel.icon().cacheKey() == theme.icons.icon(IconName.CLOSE, theme.current.colors["text"]).cacheKey()
-            QTest.mouseClick(cancel, Qt.LeftButton)
-            assert color.result() == CdwColorDialog.Rejected
-        else:
-            QTest.mouseClick(ok, Qt.LeftButton)
-            assert message.clickedButton() is ok
-        assert not host.isVisible()
+        frame = box.grab().toImage()
+        assert frame.pixelColor(0, 0).alpha() == 0
+        assert frame.pixelColor(12, 12) == QColor(theme.current.colors["surface"])
+    QTest.keyClick(box, Qt.Key_Return)
+    assert not box.isVisible() and box.result() == QDialog.Rejected
+    box.show()
+    QTest.keyClick(box, Qt.Key_Escape)
+    assert not box.isVisible() and box.result() == QDialog.Rejected
+    box.show()
+    QTest.mouseClick(box.submit_button, Qt.LeftButton)
+    assert not box.isVisible() and box.result() == QDialog.Accepted
+
+
+@pytest.mark.parametrize("warning", [True, False])
+def test_single_action_alert(application, chrome_hosts, warning):
+    theme, own = chrome_hosts
+    box = own(CdwMessageBox(theme=theme, warning=warning))
+    box.setWindowTitle("Details")
+    box.setText("<text>")
+    box.show()
+    application.processEvents()
+    assert box.heading.text() == "Details"
+    assert box.message.textFormat() == Qt.PlainText
+    assert box.submit_button.text() == (tr("common.ok") if warning else tr("common.close"))
+    assert box.submit_button.isDefault()
+    QTest.keyClick(box, Qt.Key_Return)
+    assert not box.isVisible() and box.result() == QDialog.Accepted
+
+
+def test_long_sql_literal_keeps_message_and_actions_visible(application, chrome_hosts):
+    theme, own = chrome_hosts
+    box = own(CdwMessageBox(theme=theme, action=CdwMessageBox.Action.OVERWRITE))
+    box.setText("UPDATE jobs SET name = '" + "x" * 300 + "'")
+    box.show()
+    application.processEvents()
+    assert box.form_scroll.horizontalScrollBar().maximum() > 0
+    assert box.form_scroll.verticalScrollBar().maximum() == 0
+    assert box.buttons.visibleRegion().boundingRect() == box.buttons.rect()
+
+
+def test_file_overwrite_has_one_explicit_confirmation(chrome_hosts, tmp_path, monkeypatch):
+    theme, own = chrome_hosts
+    path = tmp_path / "units.json"
+    path.write_text("{}", encoding="utf8")
+    prompts = []
+    responses = iter([CdwMessageBox.No, CdwMessageBox.Yes])
+
+    def confirm(parent, action, body):
+        prompts.append((action, body))
+        return next(responses)
+
+    def choose(dialog):
+        own(dialog)
+        dialog.selectFile(str(path))
+        dialog.show()
+        save = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Save)
+        save.click()
+        assert dialog.isVisible()
+        save.click()
+        assert dialog.result() == QDialog.Accepted
+        return dialog.selectedFiles()[0], ""
+
+    monkeypatch.setattr(CdwMessageBox, "question", confirm)
+    monkeypatch.setattr(CdwFileDialog, "_pick_file", choose)
+    result, _ = CdwFileDialog.getSaveFileName(directory=str(tmp_path))
+    assert Path(result) == path
+    assert len(prompts) == 2
+    assert all(action == CdwMessageBox.Action.OVERWRITE and path.name in body for action, body in prompts)
+
 
 
 @pytest.mark.parametrize("save", [False, True])

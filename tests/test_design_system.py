@@ -260,6 +260,29 @@ def test_internal_x_icons_match_window_close_at_each_scale(application, window):
         tab.close()
 
 
+def test_focused_panel_icons_are_centered_at_each_scale(application, window):
+    from cdw.ui.panels import PaneIconButton
+
+    button = PaneIconButton(icon=IconName.ADD, theme=window.theme)
+    try:
+        button.show()
+        button.setFocus()
+        for scale in (1, 1.25, 1.5):
+            window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, ui_scale=scale))
+            for icon in (IconName.ADD, IconName.EDIT, IconName.DELETE, IconName.DATABASE, IconName.REFRESH):
+                button.set_icon(icon)
+                application.processEvents()
+                image = button.grab().toImage()
+                # Ignore the teal focus frame and transparent corners.
+                points = [(x, y) for x in range(image.width()) for y in range(image.height())
+                          if image.pixelColor(x, y).red() * image.pixelColor(x, y).alpha() > 35000]
+                xs, ys = zip(*points)
+                assert abs(min(xs) + max(xs) + 1 - image.width()) <= 1, (icon, scale)
+                assert abs(min(ys) + max(ys) + 1 - image.height()) <= 1, (icon, scale)
+    finally:
+        button.close()
+
+
 def test_narrow_panel_actions_and_preset_section(window):
     page = window.page(PageId.SQL)
     assert page.catalog.header.spacing() == 4

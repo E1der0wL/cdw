@@ -56,7 +56,10 @@ def _aliases(tokens):
 class SqlCatalog:
     """Keys are (alias,) in a task or (database, schema, table) in the workspace."""
 
-    def __init__(self, tables):
+    def __init__(self, tables, *, ddl=False):
+        self.ddl = ddl
+        self.keywords = ("CREATE TABLE", "ALTER TABLE", "ADD COLUMN", "DROP COLUMN", "CREATE INDEX",
+                         "ON", "DEFAULT", "PRIMARY KEY", "NOT NULL") if ddl else KEYWORDS
         self.tables = tables
         self._paths = [(tuple(p.casefold() for p in parts), parts, fields)
                        for parts, fields in tables.items()]
@@ -120,6 +123,6 @@ class SqlCatalog:
         available = scoped if scoped or target else self._columns
         columns = [_identifier(name) for name in available if name.casefold().startswith(prefix)]
         words = [] if qualifier or fragment.startswith('"') else [
-            word for word in KEYWORDS if word.casefold().startswith(prefix)]
+            word for word in self.keywords if word.casefold().startswith(prefix)]
         candidates = [*columns, *words, *tables] if before else [*words, *tables, *columns]
         return fragment, list(dict.fromkeys(candidates))

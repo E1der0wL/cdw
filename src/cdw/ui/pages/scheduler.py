@@ -167,7 +167,7 @@ class SchedulerPage(BasePage):
         self._launch_server_action(self.service.start_server, tr("schedule.ui.server_starting"), tr("busy.start_server"))
 
     def stop_server(self):
-        if CdwMessageBox.question(self, tr("schedule.ui.stop_title"), tr("schedule.ui.stop_question")) != CdwMessageBox.Yes:
+        if CdwMessageBox.question(self, CdwMessageBox.Action.STOP, tr("schedule.ui.stop_question")) != CdwMessageBox.Yes:
             return
         self._launch_server_action(self.service.stop_server, tr("schedule.ui.server_stopping"), tr("busy.stop_server"))
 
@@ -236,7 +236,8 @@ class SchedulerPage(BasePage):
         entry = self.selected_schedule
         if entry is None:
             return
-        if CdwMessageBox.question(self, tr("schedule.ui.delete_title"), tr("schedule.ui.delete_question").format(name=entry.definition.name)) != CdwMessageBox.Yes:
+        prompt = tr("schedule.ui.delete_question").format(name=entry.definition.name)
+        if CdwMessageBox.question(self, CdwMessageBox.Action.DELETE_SCHEDULE, prompt) != CdwMessageBox.Yes:
             return
         try:
             self.service.delete_schedule(entry.definition.id, delete_unused_workflow=True)

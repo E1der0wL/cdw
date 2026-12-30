@@ -17,13 +17,16 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QLabel, QTabBar
 
 from cdw.config import build_config
+from cdw.domain.appearance import AppearanceSettings, ThemeMode
 from cdw.domain.contracts import CdwError, ErrorCode, ExecutionPolicy
 from cdw.domain.filtering import ColumnFilter, FilterOperator
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.workspace import ExportFormat
 from cdw.desktop import DesktopService
+from cdw.ui.design.icons import IconName
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
+from cdw.ui.preset_delete import CatalogDeleteDialog
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import ResultTab
 from cdw.ui.widgets import CdwLineEdit, CdwMenu, CdwMessageBox, CdwSectionSplitter
@@ -62,7 +65,10 @@ def window(application, tmp_path):
         try:
             if window is not None:
                 idle(application, window)
-                for pane in window.page(PageId.SQL).result_tabs.findChildren(ResultTab):
+                tabs = window.page(PageId.SQL).result_tabs
+                for editor in tabs.properties_tabs():
+                    tabs.remove_properties(editor)
+                for pane in tabs.findChildren(ResultTab):
                     pane.editing = False
                     pane.source_model.finish()
                 window.close()
@@ -305,6 +311,29 @@ def test_drag_results_over_sql_input_keeps_header_and_query(application, window)
     assert editor.toPlainText() == sql
 
 
+def test_workspace_tab_icons_follow_content_and_theme(application, window):
+    page = window.page(PageId.SQL)
+    tabs = page.result_tabs
+    result = query(application, window, "SELECT 1 AS id")
+    sheet = tabs.new_sheet()
+    properties = page.open_schema()
+
+    def check_icons():
+        color = window.theme.current.colors["muted"]
+        for pane, name in ((result, IconName.TABLE), (sheet, IconName.TABLE), (properties, IconName.SETTINGS)):
+            icon = tabs.tabIcon(tabs.indexOf(pane))
+            assert not icon.isNull()
+            expected = window.theme.icons.icon(name, color)
+            assert icon.pixmap(16, 16).toImage() == expected.pixmap(16, 16).toImage()
+
+    check_icons()
+    tabs.tabBar().moveTab(tabs.indexOf(properties), 0)
+    for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+        window.theme.set_preferences(AppearanceSettings(mode=mode))
+        application.processEvents()
+        check_icons()
+
+
 def test_closed_tab_frees_result_and_reuses_lowest_available_label(application, window):
     tabs = window.page(PageId.SQL).result_tabs
     sql = "SELECT i FROM range(5000) t(i)"
@@ -435,7 +464,7 @@ def test_unfiltered_copy_skips_mapping_and_failed_release_keeps_tab(application,
     assert page.result_tabs.count() == 0
 
 
-def test_confirm_sql_and_drop_table(application, window, monkeypatch):
+def test_stage_sql_and_drop_table(application, window, monkeypatch):
     preset = window.service.save_preset(make_preset(window.service.config, memory=True))
     page = window.page(PageId.SQL)
     page.refresh_presets(preset.id)
@@ -452,18 +481,36 @@ def test_confirm_sql_and_drop_table(application, window, monkeypatch):
     page.sql_editor.setPlainText("UPDATE source.host_inventory SET status='new'")
     page.run_query()
     idle(application, window)
-    assert query(application, window, "SELECT DISTINCT status FROM source.host_inventory").current_result().rows == (("new",),)
+    pane = page.result_tabs.current_pane()
+    col = pane.snapshot.result.columns.index("status")
+    assert pane.dirty and pane.source_model.grid.cell(0, col) == "new"
+    page.undo_button.click()
+    assert not pane.dirty
+    page.redo_button.click()
+    assert pane.dirty and pane.source_model.grid.cell(0, col) == "new"
+    source = query(application, window, "SELECT DISTINCT status FROM source.host_inventory")
+    assert ("new",) not in source.current_result().rows
     root = page.schema_tree.topLevelItem(0)
     page.schema_tree.setCurrentItem(root)
     assert not page.drop_button.isEnabled() and not page.detach_action.isEnabled()
     page.schema_tree.setCurrentItem(root.child(0))
     assert page.drop_button.isEnabled()
     assert page.drop_button.isVisible()
-    QTest.mouseClick(page.drop_button, Qt.LeftButton)
+    def table_only(dialog):
+        assert dialog.table == preset.qualified_table
+        assert dialog.also.isEnabled() and not dialog.also.isChecked()
+        assert not dialog.delete_preset
+
+    modal(application, page.drop_button.click, CatalogDeleteDialog, table_only)
     idle(application, window)
-    assert len(confirmations) == 2 and "host_inventory" in confirmations[-1]
+    assert not confirmations
     assert not page.schema_tree.tables and page.schema_tree.preset_items[preset.id].text(2) == "미수집"
     assert window.service.get_preset(preset.id).id == preset.id
+    assert page.drop_button.isEnabled()
+    modal(application, page.drop_button.click, CatalogDeleteDialog, lambda d: None)
+    idle(application, window)
+    assert preset.id not in page.schema_tree.preset_items
+    assert not window.service.list_presets() and window.service.list_runs()
 
 def test_workspace_history_uses_source_cells_and_isolated_tabs(application, window):
     preset = window.service.save_preset(make_preset(window.service.config, memory=True))

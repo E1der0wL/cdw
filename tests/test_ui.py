@@ -692,12 +692,14 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
             application.processEvents()
             assert window.grab().save(str(directory / "home.png"))
             window.show_page(PageId.SQL)
-        # Declining a mutation leaves both the source and editor intact.
-        from cdw.ui.widgets import CdwMessageBox
-        monkeypatch.setattr(CdwMessageBox, "question", lambda *args: CdwMessageBox.No)
+        # A partial SELECT must not restrict a subsequent whole-table deletion.
         window.page(PageId.SQL).sql_editor.setPlainText("DELETE FROM source.host_inventory")
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)
+        deleted = page.result_tabs.current_pane()
+        assert deleted.dirty and deleted.source_model.rowCount() == 0
+        page.undo_button.click()
+        assert deleted.source_model.rowCount() == 5 and not deleted.dirty
         assert len(window.service.query(window.page(PageId.SQL).selected_preset_id,
                                         "SELECT * FROM source.host_inventory").rows) == 5
         assert window.page(PageId.SQL).query_button.isEnabled()

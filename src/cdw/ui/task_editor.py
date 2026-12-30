@@ -169,7 +169,7 @@ class TaskEditor(WorkspaceEditor):
             self.feedback.setText(tr("plan.validate_first"))
             return
         if self.data_editor.has_unapplied_changes and CdwMessageBox.question(
-                self, tr("plan.sql_title"), tr("plan.unapplied")) != CdwMessageBox.Yes:
+                self, CdwMessageBox.Action.SAVE_STEPS, tr("plan.unapplied")) != CdwMessageBox.Yes:
             self.tabs.setCurrentIndex(0)
             self.data_editor.sql.setFocus()
             return
@@ -186,7 +186,7 @@ class TaskEditor(WorkspaceEditor):
                 previous = self.original.plan.destination if self.original and self.original.plan else None
                 if target.mode == WriteMode.REPLACE and target != previous:
                     prompt = tr("plan.confirm_replace").format(path=target.path, name=target.table)
-                    if CdwMessageBox.question(self, tr("plan.collection"), prompt) != CdwMessageBox.Yes:
+                    if CdwMessageBox.question(self, CdwMessageBox.Action.SAVE_TASK, prompt) != CdwMessageBox.Yes:
                         return
             else:
                 task = self._external_task(identifier)

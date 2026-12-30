@@ -185,7 +185,7 @@ class MainWindow(CdwMainWindow):
         if self._closed:
             event.accept()
             return
-        writing = (Operation.SAVE_DATABASE, Operation.SCHEMA_SAVE, Operation.CHANGE, Operation.SHEET)
+        writing = (Operation.SAVE_DATABASE, Operation.SCHEMA_SAVE, Operation.CHANGE, Operation.DELETE_PRESET, Operation.SHEET)
         if self.controller.state.operation in writing:
             event.ignore()
             return

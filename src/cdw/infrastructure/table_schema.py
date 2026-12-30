@@ -4,6 +4,8 @@ import json
 import re
 from uuid import uuid4
 
+import duckdb
+
 from cdw.domain.contracts import (
     CdwError, ErrorCode, KeyMatch, KeyPolicy, TABLE_NAME_PATTERN, UniqueKey, WriteMode,
 )
@@ -211,6 +213,37 @@ def _create_table(db, catalog, table, columns, primary_key):
     return sequence_id
 
 
+def _alter_columns(db, table, previous, schema):
+    """Only append or remove columns. Preserve unrelated constraints and table identity."""
+    old = {c.name: c for c in previous.columns}
+    new = {c.name: c for c in schema.columns}
+    retained = tuple(c for c in previous.columns if c.name in new)
+    added = tuple(c for c in schema.columns if c.name not in old)
+    if (schema.columns != retained + added or schema.primary_key != previous.primary_key
+            or any(c.default_kind == DefaultKind.AUTO for c in added)):
+        raise CdwError(ErrorCode.INVALID_PRESET, tr("schema.locked"))
+    # Sequence names include the physical column position.
+    for i, column in enumerate(previous.columns):
+        if column.default_kind == DefaultKind.AUTO and (i >= len(retained) or retained[i] != column):
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("schema.drop_locked"))
+    for column in added:
+        definition = f"{ident(column.name)} {column.dtype}"
+        default = _default_sql(column, "", 0)
+        if default is not None:
+            definition += f" DEFAULT {default}"
+        db.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+        if column.required:
+            db.execute(f"ALTER TABLE {table} ALTER COLUMN {ident(column.name)} SET NOT NULL")
+    for column in reversed(previous.columns):
+        if column.name not in new:
+            try:
+                db.execute(f"ALTER TABLE {table} DROP COLUMN {ident(column.name)}")
+            except duckdb.Error as exc:
+                if "index" in str(exc).lower() or any(_indexes(previous)):
+                    raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.drop_indexes")) from exc
+                raise
+
+
 def define_table(db, catalog, schema, previous):
     """Never replace a table or drop indexes belonging to another application."""
     table = qualified(catalog, MAIN_SCHEMA, schema.name)
@@ -225,7 +258,7 @@ def define_table(db, catalog, schema, previous):
     else:
         sequence_id = previous.sequence_id
         current = read_schema(db, catalog, schema.name, allow_unmanaged=True)
-        if current != previous or schema.columns != current.columns:
+        if current != previous or schema.name != previous.name:
             raise _invalid()
         comment = _comment(db, catalog, schema.name)[0] or ""
         if current.revision:
@@ -236,6 +269,8 @@ def define_table(db, catalog, schema, previous):
             if not reuse_indexes:
                 for idx, _, _ in _indexes(current):
                     db.execute(f"DROP INDEX {qualified(catalog, MAIN_SCHEMA, idx)}")
+        if schema.columns != current.columns:
+            _alter_columns(db, table, current, schema)
         for c in schema.columns:
             if c.name in schema.keys.unique_columns and not c.required:
                 db.execute(f"ALTER TABLE {table} ALTER COLUMN {ident(c.name)} SET NOT NULL")

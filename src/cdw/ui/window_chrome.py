@@ -172,10 +172,11 @@ class WindowChromeController(QObject):
         # Apply the combined flags: QMainWindow's single-flag setter can discard
         # NoDropShadowWindowHint even though setWindowFlags preserves it.
         host.setWindowFlags(host.windowFlags() | self.WINDOW_HINTS)
-        host.setAttribute(Qt.WA_TranslucentBackground, False)
-        host.setAutoFillBackground(True)
-        self.titlebar = WindowTitleBar(self, theme=theme)
-        self.edges = tuple(_FrameEdge(host, theme=theme) for _ in range(4))
+        compact = bool(host.property("cdwAlert"))
+        host.setAttribute(Qt.WA_TranslucentBackground, compact)
+        host.setAutoFillBackground(not compact)
+        self.titlebar = None if compact else WindowTitleBar(self, theme=theme)
+        self.edges = () if compact else tuple(_FrameEdge(host, theme=theme) for _ in range(4))
         self.theme.changed.connect(self.apply_style)
         QApplication.instance().installEventFilter(self)
         for widget in (host, *host.findChildren(QWidget)):
@@ -192,12 +193,13 @@ class WindowChromeController(QObject):
         if self.host is None:
             return
         self._layout()
-        self.titlebar.update()
+        if self.titlebar is not None:
+            self.titlebar.update()
         for edge in self.edges:
             edge.update()
 
     def _layout(self):
-        if self.host is None or self._layout_active:
+        if self.host is None or self.titlebar is None or self._layout_active:
             return
         self._layout_active = True
         try:
@@ -339,7 +341,7 @@ class WindowChromeController(QObject):
         if watched is self.host:
             if kind in self.LAYOUT_EVENTS:
                 self._layout()
-            if kind in self.TITLE_EVENTS:
+            if kind in self.TITLE_EVENTS and self.titlebar is not None:
                 self.titlebar.refresh_window()
             if kind in (QEvent.Hide, QEvent.Close, QEvent.WindowDeactivate):
                 self._end_drag()
@@ -361,8 +363,11 @@ class WindowChromeController(QObject):
             self._end_drag()
             return True
         elif event.button() == Qt.LeftButton:
-            title_position = self.titlebar.mapFromGlobal(global_position)
-            title_hit = self.titlebar.drag_area(title_position)
+            if self.titlebar is not None:
+                title_hit = self.titlebar.drag_area(self.titlebar.mapFromGlobal(global_position))
+            else:
+                header = self.host.alert_header
+                title_hit = header.isVisible() and header.geometry().contains(position)
             if kind == QEvent.MouseButtonDblClick and title_hit and not edges:
                 self.toggle_maximized()
                 return True

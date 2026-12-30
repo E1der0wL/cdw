@@ -17,11 +17,13 @@ from cdw.domain.contracts import (
     QueryResult, RunRecord, StorageMode, TableInfo,
 )
 from cdw.infrastructure.duckdb_store import DuckDBStore
+from cdw.infrastructure.editor_sql import parse_editor_sql
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.plan_sql import can_transform_sql, workspace_sql
 from cdw.infrastructure.runner import SubprocessRunner
+from cdw.infrastructure.schema_sql import parse_schema_sql
 from cdw.domain.appearance import AppearanceSettings
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, QuerySnapshot, WorkspaceTable
 
@@ -141,6 +143,13 @@ class ApplicationService:
         target, sources = self._workspace(preset_id)
         return self._store.query_workspace(target, sql, sources, cancel)
 
+    def run_editor_sql(self, preset_id, sql, cancel=None, *, active=None):
+        statement = parse_editor_sql(sql)
+        if statement is None:
+            return self.query_workspace(preset_id, sql, cancel)
+        target, sources = self._workspace(preset_id)
+        return self._store.stage_sql(target, statement, sources, cancel, active=active)
+
     def workspace_columns(self, preset_id, sql, cancel=None):
         target, sources = self._workspace(preset_id)
         return self._store.workspace_columns(target, sql, sources, cancel)
@@ -163,6 +172,8 @@ class ApplicationService:
 
     def table_schema(self, path, name, *, allow_unmanaged=False):
         return self._store.table_schema(path, name, allow_unmanaged=allow_unmanaged)
+
+    stage_schema_sql = staticmethod(parse_schema_sql)
 
     def save_schema(self, path, schema, previous=None):
         return self._store.save_schema(path, schema, previous, (self.config.metadata_database,))

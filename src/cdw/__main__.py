@@ -31,9 +31,11 @@ def _open_desktop(config: AppConfig):
         alternative = build_config(directory.parent / f"{directory.name}-v{config.METADATA_SCHEMA_VERSION}")
         if alternative.data_directory == directory:
             raise
-        prompt = tr("startup.open_folder") if alternative.metadata_database.exists() else tr("startup.new_folder")
+        exists = alternative.metadata_database.exists()
+        action = CdwMessageBox.Action.OPEN_FOLDER if exists else CdwMessageBox.Action.CREATE_FOLDER
+        prompt = tr("startup.open_folder") if exists else tr("startup.new_folder")
         text = f"{exc}\n{exc.details}\n\n{prompt.format(path=alternative.data_directory)}"
-        if CdwMessageBox.question(None, tr("startup.other_folder"), text) != CdwMessageBox.Yes:
+        if CdwMessageBox.question(None, action, text) != CdwMessageBox.Yes:
             return None
     return DesktopService(alternative)
 

@@ -163,11 +163,19 @@ class WorkspaceToolbar(AttachedToolbar):
         self.menu_button = CdwIconButton(tr("data.edit_menu"), icon=IconName.MORE, **options)
         for button in (self.undo_button, self.redo_button, self.clear_view_button, self.find_button, self.menu_button):
             row.addWidget(button)
+        self.spacer_index = row.count()
         row.addStretch(1)
         self.share_button = ToolbarButton(tr("ui.pages.sql.text.share"), IconName.SHARE, theme=theme, menu_arrow=True)
         self.task_button = ToolbarButton(tr("pages.tasks.title"), IconName.TASKS, theme=theme)
         self.database_button = ToolbarButton(tr("dbfile.upload"), IconName.DATABASE, theme=theme)
         row.addWidget(self.share_button)
-        self.add_divider()
+        self.output_divider = ToolDivider(theme=theme)
+        row.addWidget(self.output_divider)
         row.addWidget(self.task_button)
         row.addWidget(self.database_button)
+
+    def show_properties(self, active):
+        for widget in (self.new_button, self.clear_view_button, self.find_button, self.menu_button,
+                       self.share_button, self.output_divider, self.task_button, self.database_button):
+            widget.setVisible(not active)
+        self.row.setStretch(self.spacer_index, 0 if active else 1)

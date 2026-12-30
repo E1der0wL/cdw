@@ -874,8 +874,8 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     selected = tr("schema.new_table")
     tree.customContextMenuRequested.emit(tree.visualItemRect(second).center())
     idle(application, window)
-    assert page.editor.path_edit.text() == files[1] and page.editor.original is None
-    page.editor.back_button.click()
+    assert page.properties.path_edit.text() == files[1] and page.properties.original is None
+    page.results.close_result_tab(page.result_tabs.currentIndex())
     selected = tr("common.refresh")
     tree.customContextMenuRequested.emit(tree.visualItemRect(second).center())
     idle(application, window)
@@ -923,7 +923,6 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     assert pane.dirty and page.database_button.isEnabled()
     original = pane.snapshot.result.rows[0][1]
     assert service.query_workspace(None, sql).result.rows[0][1] == original
-    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
     table = service.workspace_tables()[0].name
     page.sql_editor.setPlainText(f"INSERT INTO {table} VALUES (3,'new')")
     page.query_button.click()
@@ -936,7 +935,8 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     assert pane.proxy.setData(pane.proxy.index(0, 1), "local")
     with duckdb.connect(str(path)) as db:
         assert db.execute("SELECT username FROM people WHERE id=?", [changed_id]).fetchone() == (original,)
-        assert db.execute("SELECT username FROM people WHERE id=3").fetchone() == ("new",)
+        assert db.execute("SELECT username FROM people WHERE id=3").fetchone() is None
+    assert pane.source_model.grid[-1] == (3, "new")
     page.attach_action.trigger()
     idle(application, window)
     with pytest.raises(CdwError):
@@ -1141,7 +1141,8 @@ def test_schema_round_trip_from_task_create_and_edit(application, window, source
     task.tabs.setCurrentIndex(1)
     task.action_combo.setCurrentIndex(1)
     task.destination.create_button.click()
-    editor = tasks.editor
+    workspace = window.page(PageId.SQL)
+    editor = workspace.properties
     assert editor.grid.columns() == (Column("id", "INTEGER"), Column("state", "VARCHAR"))
     editor.name_edit.setText("history")
     editor.load_file(path, create=True)
@@ -1162,13 +1163,13 @@ def test_schema_round_trip_from_task_create_and_edit(application, window, source
     target.mode_combo.setCurrentIndex(target.mode_combo.findData(WriteMode.REPLACE))
     target.create_button.click()
     idle(application, window)
-    assert tasks.editor.path_edit.text() == path
-    tasks.editor.back_button.click()
+    assert workspace.properties.path_edit.text() == path
+    workspace.results.close_result_tab(workspace.result_tabs.currentIndex())
     assert tasks.editor is task and target.table_combo.currentData() == "history"
     target.create_button.click()
     idle(application, window)
-    tasks.editor.name_edit.setText("new_history")
-    tasks.editor.save_button.click()
+    workspace.properties.name_edit.setText("new_history")
+    workspace.properties.save_button.click()
     idle(application, window)
     assert target.table_combo.currentData() == "new_history"
     assert target.mode_combo.currentData() == WriteMode.REPLACE

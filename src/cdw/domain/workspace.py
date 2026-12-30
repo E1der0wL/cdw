@@ -4,6 +4,10 @@ from cdw.i18n import tr
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cdw.domain.sheets import Grid
 
 from cdw.domain.contracts import QueryResult, StorageMode, StorageTarget
 
@@ -38,6 +42,13 @@ class QuerySnapshot:
     editable_file: str = ""
     sheet: bool = False
     main_table: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class StagedChange:
+    snapshot: QuerySnapshot
+    grid: "Grid"
+    count: int
 
 
 @dataclass(frozen=True, slots=True)

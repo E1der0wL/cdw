@@ -174,7 +174,7 @@ class Grid:
         key = self.order[row]
         return key % PAGE in self.fields[col].pages.get(key // PAGE, ())
 
-    def write(self, rows, cols, values):
+    def write(self, rows, cols, values, *, typed=False):
         """Copy only touched pages. Values may be a generator over the old grid."""
         fields = list(self.fields)
         any_change = False
@@ -187,10 +187,11 @@ class Grid:
                 page, offset = divmod(key, PAGE)
                 old = self.base.cell(key, f.source) if f.source is not None and key < len(self.base.rows) else None
                 current = pages[page].get(offset, old) if page in pages else old
-                value = cell_value(f, row, value)
-                if text(current) == text(value):
+                if not typed:
+                    value = cell_value(f, row, value)
+                if (typed and current == value) or text(current) == text(value):
                     continue
-                if isinstance(old, (dict, list, tuple, bytes)):
+                if isinstance(old, (dict, list, tuple, bytes)) and not (typed and (f.dtype == "BLOB" or f.dtype.endswith("[]"))):
                     invalid(tr("data.read_only"))
                 if page not in touched:
                     pages[page] = pages.get(page, {}).copy()

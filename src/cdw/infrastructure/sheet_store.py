@@ -110,6 +110,53 @@ def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=N
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
 
 
+def _positions(db, positions, grid):
+    db.execute(f"CREATE TEMP TABLE {positions}(id BIGINT, pos BIGINT)")
+    for start in range(0, len(grid), BATCH):
+        ids = grid.order[start:start+BATCH]
+        with batch(db, {"id": pa.array(ids), "pos": pa.array(range(start, start + len(ids)))}) as alias:
+            db.execute(f"INSERT INTO {positions} SELECT * FROM {alias}")
+
+
+def _populate_edits(db, work, ordinal, grid, cols):
+    assignments = []
+    for f, c in zip(grid.fields, cols):
+        if not f.pages:
+            continue
+        assignments.append(f"{c}=w.{c}")
+        edits = f.edits()
+        while part := list(islice(edits, BATCH)):
+            keys, values = zip(*part)
+            if f.dtype == "BLOB" or f.dtype.endswith("[]"):
+                data = pa.array(values)
+            else:
+                data = pa.array(map(text, values), type=pa.string())
+            with batch(db, {"k": pa.array(keys), "v": data}) as alias:
+                db.execute(f"UPDATE {work} w SET {c}=v.v FROM {alias} v WHERE w.{ordinal}=v.k")
+    return assignments
+
+
+def stage_edit_table(db, state, grid, work, *, insert):
+    """The original snapshot remains untouched. Row positions refer to the current grid."""
+    ordinal = qi(state.index_column)
+    if insert:
+        db.execute(f"CREATE TEMP TABLE {work} AS SELECT * EXCLUDE ({ordinal}) FROM {state.table} LIMIT 0")
+    elif not grid.structural:
+        db.execute(f"CREATE TEMP TABLE {work} AS SELECT * FROM {state.table}")
+        if grid.dirty:
+            _populate_edits(db, work, ordinal, grid, [qi(f.name) for f in grid.fields])
+    else:
+        positions = "positions_" + uuid4().hex
+        _positions(db, positions, grid)
+        cols = [qi(f.name) for f in grid.fields]
+        key = qi("_key_" + uuid4().hex)
+        db.execute(f"CREATE TEMP TABLE {work} AS SELECT p.pos AS {ordinal}, "
+                   + ", ".join(f"s.{c}" for c in cols)
+                   + f", p.id AS {key} FROM {positions} p LEFT JOIN {state.table} s ON s.{ordinal}=p.id")
+        _populate_edits(db, work, key, grid, cols)
+        db.execute(f"ALTER TABLE {work} DROP COLUMN {key}")
+
+
 def apply_rows(db, state, grid, sequences=None):
     """Validate before writing. Only original rows with exactly one match may change."""
     target = state.target
@@ -126,11 +173,7 @@ def apply_rows(db, state, grid, sequences=None):
     positions = "positions_" + uuid4().hex
     affected = "affected_" + uuid4().hex
     changed = sorted({key for f in grid.fields for key, _ in f.edits() if key < size})
-    db.execute(f"CREATE TEMP TABLE {positions}(id BIGINT, pos BIGINT)")
-    for start in range(0, len(grid), BATCH):
-        ids = grid.order[start:start+BATCH]
-        with batch(db, {"id": pa.array(ids), "pos": pa.array(range(start, start + len(ids)))}) as alias:
-            db.execute(f"INSERT INTO {positions} SELECT * FROM {alias}")
+    _positions(db, positions, grid)
     with batch(db, {"id": pa.array(changed, type=pa.int64())}) as alias:
         db.execute(f"CREATE TEMP TABLE {affected} AS SELECT s.{ordinal} AS id, p.pos IS NULL AS removed "
                    f"FROM {state.table} s LEFT JOIN {positions} p ON p.id=s.{ordinal} "
@@ -146,16 +189,7 @@ def apply_rows(db, state, grid, sequences=None):
     db.execute(f"CREATE TEMP TABLE {work} AS SELECT p.id AS {ordinal}, "
                + ", ".join(f"s.{c}" for c in cols)
                + f" FROM {positions} p LEFT JOIN {state.table} s ON s.{ordinal}=p.id")
-    assignments = []
-    for f, c in zip(grid.fields, cols):
-        if not f.pages:
-            continue
-        assignments.append(f"{c}=w.{c}")
-        edits = f.edits()
-        while part := list(islice(edits, BATCH)):
-            keys, values = zip(*part)
-            with batch(db, {"k": pa.array(keys), "v": pa.array(map(text, values), type=pa.string())}) as alias:
-                db.execute(f"UPDATE {work} w SET {c}=v.v FROM {alias} v WHERE w.{ordinal}=v.k")
+    assignments = _populate_edits(db, work, ordinal, grid, cols)
     if removed:
         n = db.execute(f"DELETE FROM {target.sql} AS t USING {old} WHERE a.removed AND {match}").fetchone()[0]
         if n != removed:

@@ -64,6 +64,8 @@ class TaskRepository:
         with self.database.connect() as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
+                if task.plan:
+                    self.database.require_sources(connection, task.plan.sources)
                 if task.requires_input and not task.plan and self._references(connection, task.id).fetchone():
                     raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
                 connection.execute(TaskRepository.SAVE_SQL, (task.id, task.name, json.dumps(task.to_dict(), ensure_ascii=False)))

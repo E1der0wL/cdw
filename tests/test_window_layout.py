@@ -84,7 +84,7 @@ def test_dialog_widths_and_wrapping(application, window):
     box.setText("Details\n" * 300)
     step = StepDialog("filter", {"jobs": ("name", "id")}, {"name": "result", "input": "jobs"}, window)
     rules = RulesDialog(window, None, None, False)
-    for dialog, width in ((box, 400), (step, 560), (rules, 760)):
+    for dialog, width in ((box, 420), (step, 560), (rules, 760)):
         try:
             dialog.show()
             QTest.qWait(50)
@@ -391,8 +391,8 @@ def test_compact_actions_and_foldable_sections_are_limited_to_sidebars(applicati
     data.db_menu_button.click()
     schema_action = data.schema_action
     QTest.mouseClick(data.db_menu, Qt.LeftButton, pos=data.db_menu.actionGeometry(schema_action).center())
-    schema = data.editor
-    assert schema.tools.isVisible() and schema.grid.verticalHeader().isVisible()
+    schema = data.properties
+    assert schema.actions.isVisible() and schema.grid.verticalHeader().isVisible()
     fields = (schema.name_edit, schema.path_edit, schema.table_combo, schema.match_combo)
     assert all(field.property("cdwOutlined") for field in fields)
     assert len({field.height() for field in fields}) == 1

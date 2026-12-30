@@ -53,7 +53,7 @@ class ResultTab(ResultTablePane):
 
     def confirm_discard(self):
         return not self.dirty or CdwMessageBox.question(
-            self, tr("data.confirm"), tr("data.unsaved")) == CdwMessageBox.Yes
+            self, CdwMessageBox.Action.DISCARD, tr("data.unsaved")) == CdwMessageBox.Yes
 
 
 class ResultCloseButton(CdwButton):
@@ -90,12 +90,20 @@ class QueryResultsTabs(CdwTabWidget):
 
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, theme=theme, **kwargs)
+        self._last_data = None
+        self.currentChanged.connect(self._remember_data)
         self.setMovable(True)
         self.setUsesScrollButtons(True)
 
     def apply_style(self, style):
         super().apply_style(style)
         self.setMinimumHeight(style.metric("table_row") * TABLE_MINIMUM_ROWS + style.metric("control_height"))
+        for index in range(self.count()):
+            self.setTabIcon(index, self._tab_icon(self.widget(index), style))
+
+    def _tab_icon(self, pane, style):
+        name = IconName.TABLE if isinstance(pane, ResultTab) else IconName.SETTINGS
+        return self.theme.icons.icon(name, style.colors["muted"])
 
     def _paint_tab_header(self, painter, style, rect, radius, geometry):
         line, active = geometry
@@ -118,10 +126,52 @@ class QueryResultsTabs(CdwTabWidget):
             label = self.DUPLICATE_TITLE.format(title=title, number=number)
         return label
 
+    def _remember_data(self):
+        if pane := self.current_pane():
+            self._last_data = pane
+
+    def data_panes(self):
+        return [self.widget(i) for i in range(self.count()) if isinstance(self.widget(i), ResultTab)]
+
+    def properties_tabs(self):
+        return [self.widget(i) for i in range(self.count()) if not isinstance(self.widget(i), ResultTab)]
+
+    def current_properties(self):
+        return None if self.current_pane() else self.currentWidget()
+
+    def last_data(self):
+        return self._last_data or next(iter(self.data_panes()), None)
+
+    def add_properties(self, editor):
+        index = self.addTab(editor, self._tab_icon(editor, self.theme.current), editor.title)
+
+        def modified():
+            i = self.indexOf(editor)
+            if i >= 0:
+                self.setTabText(i, editor.title.replace("&", "&&") + (" *" if editor.dirty else ""))
+                self.setTabToolTip(i, editor.path_edit.text())
+                self.pendingChanged.emit()
+        editor.pendingChanged.connect(modified)
+        self._add_close(index, editor)
+        modified()
+
+    def remove_properties(self, editor):
+        self.removeTab(self.indexOf(editor))
+        editor.actions.hide()
+        editor.actions.deleteLater()
+        editor.closed.emit()
+        editor.deleteLater()
+
+    def _add_close(self, index, pane):
+        close = ResultCloseButton(theme=self.theme)
+        close.clicked.connect(lambda: self.closeRequested.emit(self.indexOf(pane)))
+        self.tabBar().setTabButton(index, QTabBar.RightSide, close)
+        self.setCurrentIndex(index)
+
     def add_snapshot(self, snapshot):
         label = self._available_label(snapshot.title or self.UNTITLED_RESULT)
         pane = ResultTab(snapshot, theme=self.theme)
-        index = self.addTab(pane, label)
+        index = self.addTab(pane, self._tab_icon(pane, self.theme.current), label)
         self.tabBar().setTabData(index, label)
 
         def modified():
@@ -129,17 +179,16 @@ class QueryResultsTabs(CdwTabWidget):
             self.setTabText(self.indexOf(pane), label + indicator)
             self.pendingChanged.emit()
         pane.source_model.pendingChanged.connect(modified)
-        close = ResultCloseButton(theme=self.theme)
-        close.clicked.connect(lambda: self.closeRequested.emit(self.indexOf(pane)))
-        self.tabBar().setTabButton(index, QTabBar.RightSide, close)
-        self.setCurrentIndex(index)
+        self._add_close(index, pane)
         self.added.emit(pane)
         return pane
 
     def remove_snapshot(self, snapshot_id):
         for index in range(self.count()):
             pane = self.widget(index)
-            if pane.snapshot.id == snapshot_id:
+            if isinstance(pane, ResultTab) and pane.snapshot.id == snapshot_id:
+                if self._last_data is pane:
+                    self._last_data = None
                 self.removeTab(index)
                 if hasattr(pane, "sheet_actions"):
                     pane.sheet_actions.handle.actions = None
@@ -148,17 +197,15 @@ class QueryResultsTabs(CdwTabWidget):
                 return
 
     def file_panes(self, path):
-        return [self.widget(i) for i in range(self.count()) if self.widget(i).snapshot.editable_file == path]
+        return [p for p in self.data_panes() if p.snapshot.editable_file == path]
 
     def detach_database(self, path):
         for pane in self.file_panes(path):
             pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="")
 
     def confirm_discard(self):
-        for index in range(self.count()):
-            if self.widget(index).dirty:
-                return self.widget(index).confirm_discard()
-        return True
+        return all(self.widget(i).confirm_discard() for i in range(self.count()))
 
     def current_pane(self):
-        return self.currentWidget()
+        pane = self.currentWidget()
+        return pane if isinstance(pane, ResultTab) else None

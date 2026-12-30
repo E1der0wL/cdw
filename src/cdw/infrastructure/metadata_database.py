@@ -93,3 +93,13 @@ class MetadataDatabase:
         finally:
             if connection is not None:
                 connection.close()
+
+    @staticmethod
+    def require_sources(connection, sources, *, allow_sql=False):
+        """Recheck saved inputs under the same write lock as the consuming definition."""
+        for key in {s.preset_id for s in sources if s.preset_id}:
+            if connection.execute("SELECT 1 FROM presets WHERE id=?", (key,)).fetchone():
+                continue
+            if allow_sql and connection.execute("SELECT 1 FROM sql_presets WHERE id=?", (key,)).fetchone():
+                continue
+            raise CdwError(ErrorCode.NOT_FOUND, tr("preset.source_removed"))

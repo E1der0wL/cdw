@@ -9,7 +9,7 @@ from qtpy.QtGui import QFontMetrics, QKeySequence, QShortcut
 from qtpy.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTreeWidgetItem
 
 from cdw.domain.contracts import CdwError, StorageMode, TABLE_NAME_PATTERN
-from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot
+from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot, StagedChange
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
 from cdw.ui.database_dialogs import SaveDatabaseDialog
@@ -32,7 +32,7 @@ class CatalogTree(CdwTreeWidget):
     refresh_requested = Signal()
     detach_requested = Signal()
     edit_sql_requested = Signal()
-    delete_sql_requested = Signal()
+    delete_preset_requested = Signal()
     FILE_ROLE = Qt.UserRole + 1
     PRESET_ROLE = Qt.UserRole + 2
     CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
@@ -93,15 +93,16 @@ class CatalogTree(CdwTreeWidget):
         item = self.itemAt(pos)
         if item is None:
             return
-        saved = item.data(0, self.PRESET_ROLE) in self.sql_presets
+        preset_id = item.data(0, self.PRESET_ROLE)
+        saved = preset_id in self.sql_presets
         name = item.data(0, Qt.UserRole)
         path = item.data(0, self.FILE_ROLE)
-        if not (saved or name or path):
+        if not (preset_id or name or path):
             return
         self.clearSelection()
         self.setCurrentItem(item)
         item.setSelected(True)
-        if saved or name:
+        if preset_id or name:
             menu = CdwMenu(self, theme=self.theme)
             actions = {}
             if saved:
@@ -113,9 +114,10 @@ class CatalogTree(CdwTreeWidget):
                 menu.addSeparator()
                 label = tr("schema.edit") if self.can_edit_schema(table) else tr("schema.new")
                 actions[menu.addAction(label)] = lambda: self.schema_requested.emit(table)
-            if saved:
-                menu.addSeparator()
-                actions[menu.addAction(tr("sqlpreset.delete"))] = self.delete_sql_requested.emit
+            if preset_id:
+                if actions:
+                    menu.addSeparator()
+                actions[menu.addAction(tr("preset.delete"))] = self.delete_preset_requested.emit
             callback = actions.get(menu.exec(self.viewport().mapToGlobal(pos)))
             menu.deleteLater()
             if callback:
@@ -264,6 +266,7 @@ class QueryResultsSection(CdwWidget):
     error = Signal(object)
     tasks_requested = Signal()
     schema_requested = Signal()
+    properties_requested = Signal(str, str)
 
     SHARE_ACTIONS = ((tr('share.copy_text'), CopyFormat.TEXT), (tr('share.copy_html'), CopyFormat.HTML),
                      (tr('share.export_csv'), ExportFormat.CSV), (tr('share.export_json'), ExportFormat.JSON),
@@ -328,6 +331,12 @@ class QueryResultsSection(CdwWidget):
 
     def _set_busy(self, *_):
         pane = self.result_tabs.current_pane()
+        prop = self.result_tabs.current_properties()
+        self.toolbar.show_properties(prop is not None)
+        for tab in self.result_tabs.properties_tabs():
+            tab.actions.setVisible(tab is prop)
+            tab.actions.setEnabled(not self.controller.busy)
+            tab.setEnabled(not self.controller.busy)
         available = pane is not None and not self.controller.busy
         self.toolbar.new_button.setEnabled(not self.controller.busy)
         self.share_button.setEnabled(available)
@@ -335,6 +344,9 @@ class QueryResultsSection(CdwWidget):
         self.task_button.setEnabled(available)
         self.undo_button.setEnabled(available and (pane.editing or pane.source_model.can_undo))
         self.redo_button.setEnabled(available and not pane.editing and pane.source_model.can_redo)
+        if prop:
+            self.undo_button.setEnabled(not self.controller.busy and prop.can_undo)
+            self.redo_button.setEnabled(not self.controller.busy and prop.can_redo)
         self.toolbar.clear_view_button.setEnabled(available and pane.proxy.has_filters_or_sort)
         self.toolbar.menu_button.setEnabled(available)
         self.toolbar.find_button.setEnabled(available)
@@ -350,6 +362,9 @@ class QueryResultsSection(CdwWidget):
         pane.proxy.clear_filters_and_sort()
 
     def _history(self, *, redo):
+        if not self.controller.busy and (prop := self.result_tabs.current_properties()):
+            prop.history(redo)
+            return
         pane = self.result_tabs.current_pane()
         if not pane or self.controller.busy:
             return
@@ -368,6 +383,9 @@ class QueryResultsSection(CdwWidget):
         discard = menu.addAction(tr("data.revert")) if pane.dirty else None
         actions = pane.sheet_actions.tools(menu)
         menu.addSeparator()
+        snapshot = pane.snapshot
+        properties = (menu.addAction(tr("schema.properties"))
+                      if snapshot.editable_file and snapshot.main_table else None)
         schema = menu.addAction(tr("schema.new"))
         schema.setEnabled(pane.source_model.columnCount() > 0)
         button = self.toolbar.menu_button
@@ -375,6 +393,8 @@ class QueryResultsSection(CdwWidget):
         menu.deleteLater()
         if choice and choice is discard and pane.confirm_discard():
             pane.source_model.finish()
+        elif properties and choice is properties:
+            self.properties_requested.emit(snapshot.editable_file, snapshot.main_table)
         elif choice is schema:
             self.schema_requested.emit()
         elif choice in actions:
@@ -385,7 +405,10 @@ class QueryResultsSection(CdwWidget):
             return
         pane = self.result_tabs.widget(index)
         if pane is not None and pane.confirm_discard():
-            self.controller.release_result(pane.snapshot.id)
+            if pane in self.result_tabs.properties_tabs():
+                self.result_tabs.remove_properties(pane)
+            else:
+                self.controller.release_result(pane.snapshot.id)
 
     def share_result(self):
         if self.controller.busy or self.result_tabs.current_pane() is None:
@@ -467,7 +490,17 @@ class QueryResultsSection(CdwWidget):
     def _completed(self, operation, value):
         if not self.controller.accepting:
             return
-        if operation == Operation.QUERY:
+        if operation == Operation.QUERY and isinstance(value, StagedChange):
+            pane = next((p for p in self.result_tabs.data_panes() if p.snapshot.id == value.snapshot.id), None)
+            if pane is None:
+                pane = self.result_tabs.add_snapshot(value.snapshot)
+                if value.grid.dirty:
+                    pane.source_model.apply(value.grid)
+            else:
+                self.result_tabs.setCurrentWidget(pane)
+                pane.source_model.apply(value.grid)
+            self.log.emit(tr("data.staged").format(count=value.count))
+        elif operation == Operation.QUERY:
             pane = self.result_tabs.add_snapshot(value)
             # Only table opens hand focus to this section. Keep SQL editor focus for manual queries.
             if self.window().focusWidget() is self:
@@ -475,8 +508,7 @@ class QueryResultsSection(CdwWidget):
             self.log.emit(self.TEXT["query_done"])
         elif operation == Operation.SHEET:
             identifier, outcome = value
-            for i in range(self.result_tabs.count()):
-                pane = self.result_tabs.widget(i)
+            for pane in self.result_tabs.data_panes():
                 if pane.snapshot.id == identifier:
                     pane.sheet_actions.complete(outcome)
                     break
@@ -492,8 +524,7 @@ class QueryResultsSection(CdwWidget):
             self.log.emit(self.TEXT["copied"])
         elif operation == Operation.SAVE_DATABASE:
             if isinstance(value, QuerySnapshot):
-                for i in range(self.result_tabs.count()):
-                    pane = self.result_tabs.widget(i)
+                for pane in self.result_tabs.data_panes():
                     if pane.snapshot.id == value.id:
                         pane.snapshot = value
                         pane.source_model.set_result(value.result)

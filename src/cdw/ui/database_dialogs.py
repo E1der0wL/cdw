@@ -250,11 +250,16 @@ class SaveDatabaseDialog(ResultActionDialog):
                 if self.confirm:
                     prompt = tr("upload.confirm").format(path=self.target.path, name=self.target.table,
                                                          summary=self.summary.text())
-                    if CdwMessageBox.question(self, tr("dbfile.upload"), prompt) != CdwMessageBox.Yes:
+                    action = CdwMessageBox.Action.UPLOAD
+                    if self.changes:
+                        action = CdwMessageBox.Action.APPLY_CHANGES
+                    elif self.target.mode == WriteMode.REPLACE:
+                        action = CdwMessageBox.Action.REPLACE_TABLE
+                    if CdwMessageBox.question(self, action, prompt) != CdwMessageBox.Yes:
                         return
             elif self.target.mode == WriteMode.REPLACE:
                 prompt = tr("dbfile.confirm").format(path=self.target.path, name=self.target.table)
-                if CdwMessageBox.question(self, tr("dbfile.upload"), prompt) != CdwMessageBox.Yes:
+                if CdwMessageBox.question(self, CdwMessageBox.Action.REPLACE_TABLE, prompt) != CdwMessageBox.Yes:
                     return
         except (CdwError, ValueError, RuntimeError, OSError) as exc:
             self.feedback.setText(exc.details if isinstance(exc, CdwError) and exc.details else str(exc))

@@ -116,9 +116,9 @@ class AssistedQueryEditor(CdwQueryEditor):
         self._version = 0
         self.textChanged.connect(self._invalidate)
 
-    def set_catalog(self, tables):
-        if tables != self.catalog.tables:
-            self.catalog = SqlCatalog(tables)
+    def set_catalog(self, tables, *, ddl=False):
+        if tables != self.catalog.tables or ddl != self.catalog.ddl:
+            self.catalog = SqlCatalog(tables, ddl=ddl)
             self.completer.popup().hide()
             self._invalidate()
 

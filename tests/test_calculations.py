@@ -21,7 +21,8 @@ from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.plan_engine import PlanEngine
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.calculations import CalculationDialog
-from cdw.ui.option_form import OptionButtons, OptionForm, OptionHeading
+from cdw.ui.option_form import OptionForm, OptionHeading
+from cdw.ui.widgets import OptionButtons
 from cdw.ui.parameters import ParameterDialog
 from cdw.ui.plan_step import StepDialog
 from cdw.ui.preset_editor import PresetEditor

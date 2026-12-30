@@ -1,4 +1,6 @@
 """Definition grid for new columns and table-owned keys and indexes."""
+from types import SimpleNamespace
+
 from qtpy.QtCore import QPersistentModelIndex, QSignalBlocker, Qt, Signal
 from qtpy.QtWidgets import QAbstractItemView, QHeaderView, QTableWidgetItem
 
@@ -12,6 +14,8 @@ from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwListTable
 
 class SchemaColumns(CdwListTable):
     keys_changed = Signal()
+    draft_changed = Signal()
+    originals = ()
     NAME, TYPE, REQUIRED, UNIQUE, INDEX, PRIMARY, DEFAULT, REMOVE = range(8)
 
     def __init__(self, *, theme):
@@ -40,21 +44,22 @@ class SchemaColumns(CdwListTable):
         header = self.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Fixed)
-        style = self.theme.current
-        for i in (self.REQUIRED, self.UNIQUE, self.INDEX, self.PRIMARY):
-            self.setColumnWidth(i, max(style.metric("table_row") * 2,
-                                       header.sectionSizeHint(i) + style.metric("gap_small")))
-        self.setColumnWidth(self.DEFAULT, style.metric("control_height") * 7)
-        self.setColumnWidth(self.REMOVE, style.metric("control_height") + style.metric("border"))
         self._spread_columns()
 
     def _spread_columns(self):
-        # Scroll narrow grids before truncating the name and editable type fields.
         if self.columnCount() <= self.REMOVE:
             return
-        fixed = sum(self.columnWidth(i) for i in range(self.REQUIRED, self.REMOVE + 1))
-        available = self.viewport().width() - fixed
-        width = max(self.theme.current.metric("control_height") * 5, available // 2)
+        style = self.theme.current
+        unit = style.metric("control_height")
+        header = self.horizontalHeader()
+        for i in (self.REQUIRED, self.UNIQUE, self.INDEX, self.PRIMARY):
+            self.setColumnWidth(i, max(unit, header.sectionSizeHint(i) - style.metric("gap_small")))
+        self.setColumnWidth(self.REMOVE, unit + style.metric("border"))
+        fixed = sum(self.columnWidth(i) for i in (self.REQUIRED, self.PRIMARY, self.UNIQUE, self.INDEX, self.REMOVE))
+        remaining = self.viewport().width() - fixed
+        self.setColumnWidth(self.DEFAULT, max(unit * 3, min(unit * 7, remaining // 3)))
+        available = remaining - self.columnWidth(self.DEFAULT)
+        width = max(unit * 3, available // 2 - style.metric("gap_small"))
         self.setColumnWidth(self.NAME, width)
         self.setColumnWidth(self.TYPE, max(width, available - width))
 
@@ -69,6 +74,8 @@ class SchemaColumns(CdwListTable):
         if item.column() in (self.UNIQUE, self.PRIMARY) and self.cellWidget(item.row(), self.DEFAULT):
             self._sync_row(item.row())
             self.keys_changed.emit()
+        if self.cellWidget(item.row(), self.DEFAULT):
+            self.draft_changed.emit()
 
     def _sync_row(self, row):
         default = self.cellWidget(row, self.DEFAULT)
@@ -90,8 +97,10 @@ class SchemaColumns(CdwListTable):
                     required.setCheckState(Qt.Checked if required.data(Qt.UserRole) else Qt.Unchecked)
 
     def _remove(self, index):
-        self.removeRow(index.row())
+        with QSignalBlocker(self):
+            self.removeRow(index.row())
         self.keys_changed.emit()
+        self.draft_changed.emit()
 
     def add_column(self, column=None, *, key=False, indexed=False, locked=False):
         row = self.rowCount()
@@ -106,40 +115,58 @@ class SchemaColumns(CdwListTable):
         dtype.setInsertPolicy(CdwComboBox.NoInsert)
         dtype.addItems(COLUMN_TYPES)
         dtype.setCurrentText(column.dtype if column else COLUMN_TYPES[0])
+        dtype.lineEdit().setCursorPosition(0)
         dtype.setEnabled(not locked)
         self.setCellWidget(row, 0, name)
         self.setCellWidget(row, 1, dtype)
         for i, checked in enumerate((column and column.required, key, indexed, column and column.primary_key), 2):
             item = QTableWidgetItem()
             item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
-            if locked and i in (self.REQUIRED, self.PRIMARY):
+            if (locked and i == self.REQUIRED) or ((locked or self.originals) and i == self.PRIMARY):
                 item.setFlags(Qt.ItemIsSelectable)
             self.setItem(row, i, item)
         default = DefaultCell(parent, dtype, column, locked=locked, theme=self.theme)
         self.setCellWidget(row, self.DEFAULT, default)
         index = QPersistentModelIndex(self.model().index(row, self.DEFAULT))
         default.changed.connect(lambda: self._sync_row(index.row()))
+        default.allow_auto = not self.originals
         self._sync_row(row)
-        if not locked:
+        for signal in (name.textChanged, dtype.currentTextChanged, default.changed, default.value.textChanged):
+            signal.connect(lambda *_: self.draft_changed.emit())
+        if not locked or column.name not in self.protected:
             remove = RowDeleteButton(parent, theme=self.theme, fill_cell=True)
             remove.clicked.connect(lambda: self._remove(index))
             self.setCellWidget(row, self.REMOVE, remove)
         if column is None:
             self.scrollToBottom()
             name.setFocus()
+        self.draft_changed.emit()
 
-    def load(self, columns, *, keys=UniqueKey(), indexes=(), locked=False):
-        self.setRowCount(0)
+    def restore(self, rows, originals):
+        columns = [SimpleNamespace(name=name, dtype=dtype, required=required, primary_key=primary, **default)
+                   for name, dtype, default, required, _, _, primary in rows]
+        self.load(columns, originals=originals, flags=[(r[4], r[5]) for r in rows])
+
+    def load(self, columns, *, keys=UniqueKey(), indexes=(), locked=False, originals=(), flags=None):
+        self.originals = originals
+        names = {c.name for c in originals}
+        self.protected = {c.name for c in originals if c.primary_key}
+        for i, column in enumerate(originals):
+            if column.default_kind == DefaultKind.AUTO:
+                self.protected.update(c.name for c in originals[:i + 1])
+        with QSignalBlocker(self):
+            self.setRowCount(0)
         self.setColumnHidden(self.REMOVE, locked)
         self._spread_columns()
         self.blockSignals(True)
         try:
-            for column in columns:
-                key = column.name in keys.unique_columns
-                self.add_column(column, key=key, indexed=column.name in indexes, locked=locked)
+            for i, column in enumerate(columns):
+                key, indexed = flags[i] if flags is not None else (column.name in keys.unique_columns, column.name in indexes)
+                self.add_column(column, key=key, indexed=indexed, locked=locked or column.name in names)
         finally:
             self.blockSignals(False)
         self.keys_changed.emit()
+        self.draft_changed.emit()
 
     def checked(self, column):
         return tuple(self.cellWidget(row, 0).text() for row in range(self.rowCount())

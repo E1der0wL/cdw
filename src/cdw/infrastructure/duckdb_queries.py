@@ -13,6 +13,7 @@ from cdw.domain.contracts import (
     CdwError, ErrorCode, Preset, QueryPolicy, QueryResult, StorageTarget,
 )
 from cdw.domain.workspace import QuerySnapshot, WorkspaceSource
+from cdw.domain.sheets import Grid
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import (
     DuckDBSession, MEMORY_CATALOG, RESULT_SCHEMA,
@@ -21,7 +22,8 @@ from cdw.infrastructure.duckdb_session import (
 from cdw.infrastructure.duckdb_types import column_kind
 from cdw.infrastructure.result_pages import PagedRows, supports_pages
 from cdw.infrastructure.plan_sql import grouped
-from cdw.infrastructure.duckdb_mutations import Target, editable_source, save_cells
+from cdw.infrastructure.duckdb_mutations import Target, editable_source, save_cells, _target, _explicit_catalog
+from cdw.infrastructure.editor_sql import execute_staged
 from cdw.infrastructure.duckdb_session import MEMORY_TARGET, transaction
 from cdw.infrastructure.sheet_store import apply_rows, materialize, transform
 
@@ -82,6 +84,7 @@ class _SnapshotState:
     table: str
     index_column: str
     target: Target | None = None
+    complete: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,7 +111,7 @@ class SnapshotStore:
         self._session = session
         self._snapshots: dict[str, _SnapshotState] = {}
 
-    def create(self, relation, title, started, cancel, target=None) -> QuerySnapshot:
+    def create(self, relation, title, started, cancel, target=None, *, complete=False) -> QuerySnapshot:
         connection = self._session.engine
         path = self._session.linked_file(target.catalog) if target else ""
         if path and self._session.is_read_only(path):
@@ -137,11 +140,43 @@ class SnapshotStore:
             result = fetch_result(cursor, started, cancel, paged=True)
             snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "", path,
                                      main_table=target.name if path and target.schema == "main" else "")
-            self._snapshots[snapshot_id] = _SnapshotState(snapshot, table, index_column, target)
+            self._snapshots[snapshot_id] = _SnapshotState(snapshot, table, index_column, target, complete)
             return snapshot
         finally:
             if created and snapshot_id not in self._snapshots:
                 connection.execute(f"DROP TABLE IF EXISTS {table}")
+
+    def stage_sql(self, storage, statement, sources, cancel, *, active):
+        db = self._session.workspace_connection(storage, sources)
+        created = None
+        try:
+            _check_cancel(cancel)
+            if not self._session.has_catalog(storage) and not _explicit_catalog(statement.parts):
+                raise CdwError(ErrorCode.NOT_FOUND, self._session.READ_DATABASE_MISSING_MESSAGE)
+            target = _target(db, statement.parts)
+            if target is None:
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("data.read_only"))
+            state = self._snapshots.get(active[0]) if active else None
+            if state and state.complete and state.target == target:
+                grid = active[1]
+                if (grid.base is not state.snapshot.result or len(grid.fields) != len(grid.base.columns)
+                        or any(f.source != i or f.name != grid.base.columns[i] for i, f in enumerate(grid.fields))):
+                    raise CdwError(ErrorCode.INVALID_QUERY, tr("data.editor_structure"))
+            else:
+                relation = db.sql(f"SELECT * FROM {target.sql}")
+                created = self.create(relation, target.name, time.monotonic(), cancel, target, complete=True)
+                state = self._snapshots[created.id]
+                grid = Grid.start(created.result)
+            result = execute_staged(db, state, grid, statement, lambda: _check_cancel(cancel))
+            created = None
+            return result
+        except duckdb.InterruptException as exc:
+            raise CdwError(ErrorCode.CANCELLED) from exc
+        except duckdb.Error as exc:
+            raise CdwError(ErrorCode.QUERY_FAILED, str(exc)) from exc
+        finally:
+            if created:
+                self.release_result(created.id)
 
     def pivot(self, snapshot_id, indices, step, cancel):
         selected = self.selection(snapshot_id, indices)
@@ -228,7 +263,7 @@ class SnapshotStore:
         if not snapshot.sheet:
             self._session.record_change(*state.target.parts)
         saved = replace(snapshot, result=result, created_at=utc_now())
-        self._snapshots[snapshot.id] = _SnapshotState(saved, table, index, state.target if state else None)
+        self._snapshots[snapshot.id] = _SnapshotState(saved, table, index, state.target if state else None, bool(state and state.complete))
         return saved
 
     def save_edits(self, snapshot_id, edits):
@@ -322,10 +357,14 @@ class QueryExecutor:
         try:
             parsed = json.loads(connection.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
             node = parsed["statements"][0]["node"]
-            return source_name(node) or QueryExecutor.NO_SOURCE_TITLE, editable_source(
-                connection, node, require_catalog=require_catalog)
+            editable = editable_source(connection, node, require_catalog=require_catalog)
+            complete = bool(editable and node["select_list"][0].get("class") == "STAR"
+                            and not node.get("where_clause") and not node.get("sample")
+                            and not node["from_table"].get("sample")
+                            and all(m["type"] == "ORDER_MODIFIER" for m in node.get("modifiers", ())))
+            return source_name(node) or QueryExecutor.NO_SOURCE_TITLE, editable, complete
         except (duckdb.Error, ValueError, KeyError, IndexError, TypeError):
-            return QueryExecutor.NO_SOURCE_TITLE, None
+            return QueryExecutor.NO_SOURCE_TITLE, None, False
 
     def query(self, target: StorageTarget, sql: str, policy: QueryPolicy,
               cancel: threading.Event | None = None) -> QueryResult:
@@ -340,5 +379,5 @@ class QueryExecutor:
     def query_workspace(self, target: StorageTarget | None, sql: str, presets: list[WorkspaceSource | Preset],
                         cancel: threading.Event | None = None) -> QuerySnapshot:
         with self._query(target, sql, cancel, presets) as (connection, started):
-            title, editable = self._query_info(connection, sql, require_catalog=not self._session.has_catalog(target))
-            return self._snapshots.create(connection.sql(sql), title, started, cancel, editable)
+            title, editable, complete = self._query_info(connection, sql, require_catalog=not self._session.has_catalog(target))
+            return self._snapshots.create(connection.sql(sql), title, started, cancel, editable, complete=complete)

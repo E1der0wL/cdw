@@ -6,10 +6,10 @@ children (scrollbars, popup views, etc.) receive the same application QSS/palett
 
 from cdw.i18n import tr
 
-from qtpy.QtCore import QAbstractAnimation, QEvent, QRect, QRectF, QSize, Qt, Signal, QVariantAnimation
+from qtpy.QtCore import QAbstractAnimation, QEvent, QFileInfo, QRect, QRectF, QSize, Qt, Signal, QVariantAnimation
 from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QRegion, QTransform
 from qtpy.QtWidgets import (
-    QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QApplication, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFrame, QHeaderView, QLineEdit, QMainWindow, QTreeView,
     QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QSplitter, QSplitterHandle,
     QStackedWidget, QStatusBar, QTabWidget,
@@ -19,6 +19,7 @@ from qtpy.QtWidgets import (
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.dialog_buttons import ROLE_ICONS
 from cdw.ui.design.dialog_size import DialogSizer
+from cdw.ui.design.message_actions import Confirmation, MessageAction
 from cdw.ui.design.motion import ContentTransition, QtMotion
 from cdw.ui.design.spec import ButtonVariant, DialogSize, LayoutRole, MotionRole, TextRole, VisualState
 
@@ -64,8 +65,10 @@ class CdwMainWindow(StyledWidgetMixin, QMainWindow):
 class CdwDialog(StyledWidgetMixin, QDialog):
     DIALOG_SIZE = DialogSize.MEDIUM
 
-    def __init__(self, *args, theme=None, dialog_size=None, **kwargs):
+    def __init__(self, *args, theme=None, dialog_size=None, alert=False, **kwargs):
         super().__init__(*args, **kwargs)
+        if alert:
+            self.setProperty("cdwAlert", True)
         self._bind_theme(theme)
         self.window_chrome = install_window_chrome(self, self.theme, dialog=True)
         role = dialog_size or self.DIALOG_SIZE
@@ -204,7 +207,9 @@ class CdwPathEdit(CdwActionLineEdit):
         elif self.kind == "file":
             path, _ = CdwFileDialog.getOpenFileName(parent, self.caption, start, self.file_filter)
         elif self.kind == "save":
-            path, _ = CdwFileDialog.getSaveFileName(parent, self.caption, start, self.file_filter)
+            # The export form confirms the final path after extension handling.
+            path, _ = CdwFileDialog.getSaveFileName(parent, self.caption, start, self.file_filter,
+                                                    confirm_overwrite=False)
         else:
             return
         if path:
@@ -1084,72 +1089,135 @@ class CdwDialogButtonBox(StyledWidgetMixin, QDialogButtonBox):
         return button
 
 
-class CdwMessageBox(CdwDialog):
-    """Use a scrollable message and pinned actions, including for long history entries."""
+class OptionButtons(CdwDialogButtonBox):
+    """Keep the primary action on the right on every desktop platform."""
 
-    DIALOG_SIZE = DialogSize.SMALL
-    Ok, Yes, No = QMessageBox.Ok, QMessageBox.Yes, QMessageBox.No
-
-    def __init__(self, parent=None, *, theme=None):
+    def __init__(self, parent, cancel, *, theme):
         super().__init__(parent, theme=theme)
-        layout = CdwVBoxLayout(self, role=LayoutRole.DIALOG, theme=self.theme)
-        row = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        layout.addLayout(row, 1)
+        self.setProperty("cdwOptions", True)
+        self.ensurePolished()
+        # Qt caches the platform order before the stylesheet selector is set.
+        QApplication.sendEvent(self, QEvent(QEvent.StyleChange))
+        self.cancel_button = CdwButton(cancel, theme=theme)
+        self.addButton(self.cancel_button, self.ButtonRole.RejectRole)
+
+
+class _AlertScrollArea(CdwDialogScrollArea):
+    def heightForWidth(self, width):
+        height = super().heightForWidth(width)
+        # A single long path or SQL literal needs room for the horizontal bar.
+        if self.widget() and self.widget().minimumSizeHint().width() > width:
+            height += self.horizontalScrollBar().sizeHint().height()
+        return height
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        if self.widget():
+            hint.setHeight(min(hint.height(), self.widget().minimumSizeHint().height()))
+        return hint
+
+
+class CdwAlertDialog(CdwDialog):
+    """Compact header, scrollable body and pinned, explicitly ordered actions."""
+
+    DIALOG_SIZE = DialogSize.ALERT
+
+    def __init__(self, parent=None, *, theme=None, action: Confirmation | None = None, warning=False):
+        super().__init__(parent, theme=theme, alert=True)
+        self._warning = warning or action is not None
+        layout = CdwVBoxLayout(self, role=LayoutRole.ALERT, theme=self.theme)
+        self.alert_header = CdwWidget(theme=self.theme)
+        row = CdwHBoxLayout(self.alert_header, role=LayoutRole.ROW, theme=self.theme)
         self.icon_label = CdwLabel(theme=self.theme)
-        self.icon_label.hide()
-        row.addWidget(self.icon_label, 0, Qt.AlignTop)
-        self.message = CdwLabel(theme=self.theme)
-        self.message.setWordWrap(True)
-        self.message.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        scroll = CdwDialogScrollArea(theme=self.theme)
-        scroll.setWidget(self.message)
-        row.addWidget(scroll, 1)
-        self.buttons = CdwDialogButtonBox(theme=self.theme)
-        self.buttons.clicked.connect(self._clicked)
+        row.addWidget(self.icon_label, 0, Qt.AlignVCenter)
+        self.heading = CdwLabel(role=TextRole.EDITOR_TITLE, theme=self.theme)
+        self.heading.setWordWrap(True)
+        row.addWidget(self.heading, 1)
+        layout.addWidget(self.alert_header)
+        self.windowTitleChanged.connect(self._set_heading)
+        self._set_heading(self.windowTitle())
+        self._set_symbol(self.theme.current)
+        self.theme.changed.connect(self._set_symbol)
+        self.form_scroll = _AlertScrollArea(theme=self.theme)
+        layout.addWidget(self.form_scroll, 1)
+        layout.addWidget(CdwDivider(theme=self.theme, inset=False))
+
+        variant = ButtonVariant.PRIMARY
+        if action:
+            self.setWindowTitle(action.title)
+            self.buttons = OptionButtons(self, action.cancel, theme=self.theme)
+            self.buttons.rejected.connect(self.reject)
+            caption, icon = action.label, action.icon
+            if action.destructive:
+                variant = ButtonVariant.DANGER
+        else:
+            self.buttons = CdwDialogButtonBox(self, theme=self.theme)
+            caption = tr("common.ok") if warning else tr("common.close")
+            icon = IconName.CHECK if warning else IconName.CLOSE
+        self.submit_button = CdwButton(caption, icon=icon, variant=variant, theme=self.theme)
+        self.submit_button.setAutoDefault(False)
+        self.buttons.addButton(self.submit_button, self.buttons.ButtonRole.AcceptRole)
         self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-        self._button = None
-        self.setStandardButtons(self.Ok)
         layout.addWidget(self.buttons)
+        default = self.buttons.cancel_button if action else self.submit_button
+        default.setDefault(True)
+        default.setFocus()
+
+    def paintEvent(self, event):
+        style = self.theme.current
+        stroke = style.metric("border")
+        radius = style.metric("radius")
+        inset = stroke / 2
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(QColor(style.colors["surface"]))
+        painter.setPen(QPen(QColor(style.colors["border"]), stroke))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), radius, radius)
+        painter.end()
+
+    def _set_heading(self, title):
+        self.heading.setText(title)
+        self.alert_header.setVisible(bool(title))
+
+    def _set_symbol(self, style):
+        icon, color = (IconName.WARNING, "error") if self._warning else (IconName.INFO, "accent")
+        size = style.metric("nav_icon")
+        self.icon_label.setPixmap(self.theme.icons.icon(icon, style.colors[color]).pixmap(size, size))
+
+
+class CdwMessageBox(CdwAlertDialog):
+    Yes, No = QMessageBox.Yes, QMessageBox.No
+    Action = MessageAction
+
+    def __init__(self, parent=None, *, theme=None, action=None, warning=False):
+        super().__init__(parent, theme=theme, action=action, warning=warning)
+        self.message = CdwLabel(role=TextRole.MUTED, theme=self.theme)
+        self.message.setWordWrap(True)
+        self.message.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.message.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.form_scroll.setWidget(self.message)
 
     def setText(self, text):
         self.message.setText(text)
         self.layout().invalidate()
 
-    def setStandardButtons(self, buttons):
-        self.buttons.setStandardButtons(QDialogButtonBox.StandardButton(buttons.value))
-        for key, label in ((self.Ok, tr("common.ok")), (self.Yes, tr("common.yes")), (self.No, tr("common.no"))):
-            button = self.buttons.button(QDialogButtonBox.StandardButton(key.value))
-            if button:
-                button.setText(label)
-
-    def _clicked(self, button):
-        self._button = button
-
-    def clickedButton(self):
-        return self._button
-
     @classmethod
     def warning(cls, parent, title, text):
-        box = cls(parent)
+        box = cls(parent, warning=True)
         box.setWindowTitle(title)
         box.setText(text)
-        style = box.theme.current
-        size = style.metric("control_height")
-        box.icon_label.setPixmap(box.theme.icons.icon(IconName.WARNING, style.colors["error"]).pixmap(size, size))
-        box.icon_label.show()
         box.exec()
         box.deleteLater()
 
     @classmethod
-    def question(cls, parent, title, text):
-        box = cls(parent)
-        box.setWindowTitle(title)
+    def confirm_overwrite(cls, parent, path):
+        prompt = tr("alert.overwrite_body").format(path=path)
+        return cls.question(parent, MessageAction.OVERWRITE, prompt) == cls.Yes
+
+    @classmethod
+    def question(cls, parent, action: Confirmation, text):
+        box = cls(parent, action=action)
         box.setText(text)
-        box.setStandardButtons(cls.Yes | cls.No)
-        no = box.buttons.button(QDialogButtonBox.No)
-        no.setDefault(True)
-        no.setFocus()
         result = box.exec()
         box.deleteLater()
         return cls.Yes if result == QDialog.Accepted else cls.No
@@ -1207,6 +1275,7 @@ class CdwColorDialog(StyledWidgetMixin, QColorDialog):
 class CdwFileDialog(StyledWidgetMixin, QFileDialog):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self._confirm_overwrite = False
         self.setOption(QFileDialog.DontUseNativeDialog, True)
         self._details = self.findChild(QTreeView, "treeView")
         if self._details is not None:
@@ -1253,8 +1322,16 @@ class CdwFileDialog(StyledWidgetMixin, QFileDialog):
     def getSaveFileName(cls, parent=None, caption="", directory="", filter="", *, confirm_overwrite=True):
         dialog = cls(parent, caption, directory, filter)
         dialog.setAcceptMode(QFileDialog.AcceptSave)
-        dialog.setOption(QFileDialog.DontConfirmOverwrite, not confirm_overwrite)
+        dialog.setOption(QFileDialog.DontConfirmOverwrite, True)
+        dialog._confirm_overwrite = confirm_overwrite
         return dialog._pick_file()
+
+    def accept(self):
+        if self._confirm_overwrite:
+            paths = self.selectedFiles()
+            if paths and QFileInfo(paths[0]).isFile() and not CdwMessageBox.confirm_overwrite(self, paths[0]):
+                return
+        super().accept()
 
     def _pick_file(self):
         try:

@@ -67,17 +67,41 @@ class MetadataRepository:
             return [SqlPreset.read(json.loads(r[0])) for r in connection.execute(
                 "SELECT definition FROM sql_presets ORDER BY name")]
 
-    def delete_sql_preset(self, identifier):
+    @staticmethod
+    def _preset_references(connection, identifier):
+        rows = connection.execute("""
+            SELECT 'task', t.name FROM workspace_tasks t
+            WHERE EXISTS (SELECT 1 FROM json_each(t.definition, '$.plan.sources') s
+                          WHERE json_extract(s.value, '$.preset_id')=?)
+            UNION ALL
+            SELECT 'sql', p.name FROM sql_presets p
+            WHERE EXISTS (SELECT 1 FROM json_each(p.definition, '$.sources') s
+                          WHERE json_extract(s.value, '$.preset_id')=?)
+            ORDER BY 2 COLLATE NOCASE""", (identifier, identifier))
+        return tuple((kind, name) for kind, name in rows)
+
+    def preset_references(self, identifier):
+        with self.database.connect() as connection:
+            return self._preset_references(connection, identifier)
+
+    @contextmanager
+    def removing_preset(self, identifier):
+        """Hold the reference check and definition removal until any requested DROP succeeds."""
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            for name, data in connection.execute("SELECT name,definition FROM sql_presets"):
-                if any(src["preset_id"] == identifier for src in json.loads(data)["sources"]):
-                    raise CdwError(ErrorCode.PRESET_CONFLICT, tr("sqlpreset.required").format(name=name))
-            connection.execute("DELETE FROM sql_presets WHERE id=?", (identifier,))
+            refs = self._preset_references(connection, identifier)
+            if refs:
+                names = ", ".join(name for _, name in refs)
+                raise CdwError(ErrorCode.PRESET_CONFLICT, tr("sqlpreset.required").format(name=names))
+            if not connection.execute("DELETE FROM presets WHERE id=?", (identifier,)).rowcount:
+                if not connection.execute("DELETE FROM sql_presets WHERE id=?", (identifier,)).rowcount:
+                    raise CdwError(ErrorCode.NOT_FOUND, identifier)
+            yield
 
     def save_sql_preset(self, preset):
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            self.database.require_sources(connection, preset.sources, allow_sql=True)
             if connection.execute("SELECT 1 FROM presets WHERE id=? OR name=? COLLATE NOCASE OR table_name=?",
                                   (preset.id, preset.name, preset.table_name)).fetchone():
                 raise CdwError(ErrorCode.PRESET_CONFLICT)

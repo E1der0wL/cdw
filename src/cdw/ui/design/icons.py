@@ -137,16 +137,22 @@ class SvgIconEngine(QIconEngine):
 
     INVALID_SVG = tr('icons.invalid_asset')
 
-    def __init__(self, data: bytes, rotation: int = 0) -> None:
+    def __init__(self, data: bytes, rotation: int = 0, *, centered=False) -> None:
         super().__init__()
         self._data = data
         self._rotation = rotation
+        self._centered = centered
         self._renderer = QSvgRenderer(QByteArray(data))
         if not self._renderer.isValid():
             raise ValueError(SvgIconEngine.INVALID_SVG.format(name="SVG"))
+        if centered:
+            view = self._renderer.viewBoxF()
+            ink = self._renderer.boundsOnElement("")
+            offset = view.center() - ink.center()
+            self._offset = (offset.x() / view.width(), offset.y() / view.height())
 
     def clone(self):
-        return SvgIconEngine(self._data, self._rotation)
+        return SvgIconEngine(self._data, self._rotation, centered=self._centered)
 
     def isNull(self):
         return False
@@ -157,6 +163,8 @@ class SvgIconEngine(QIconEngine):
         painter.translate(center)
         painter.rotate(self._rotation)
         painter.translate(-center)
+        if self._centered:
+            painter.translate(rect.width() * self._offset[0], rect.height() * self._offset[1])
         self._renderer.render(painter, QRectF(rect))
         painter.restore()
 
@@ -189,18 +197,19 @@ class IconProvider:
         extent = style.metric("nav_icon" if name == IconName.CLOSE else metric)
         return QSize(extent, extent)
 
-    def icon(self, name: IconName, color: str, variant: IconVariant = IconVariant.OUTLINE, *, rotation: int = 0) -> QIcon:
+    def icon(self, name: IconName, color: str, variant: IconVariant = IconVariant.OUTLINE, *,
+             rotation: int = 0, centered=False) -> QIcon:
         name, variant = IconName(name), IconVariant(variant)
         parsed_color = QColor(color)
         if not parsed_color.isValid():
             raise ValueError(tr('icons.invalid_color').format(color=color))
         normalized = parsed_color.name()
-        key = name, normalized, variant, rotation % 360
+        key = name, normalized, variant, rotation % 360, centered
         if key not in self._cache:
             if len(self._cache) >= IconProvider.ICON_CACHE_SIZE:
                 self._cache.clear()
             data = svg_source(name, variant).replace(IconProvider.SOURCE_COLOR, normalized.encode("ascii"))
-            self._cache[key] = QIcon(SvgIconEngine(data, rotation))
+            self._cache[key] = QIcon(SvgIconEngine(data, rotation, centered=centered))
         return QIcon(self._cache[key])
 
     def clear(self):

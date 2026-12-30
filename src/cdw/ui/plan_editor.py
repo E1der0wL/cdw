@@ -436,7 +436,7 @@ class PlanEditor(CdwWidget):
                 self.configure(kind, index)
 
     def _confirm_switch(self, prompt):
-        if not self.has_unapplied_changes or CdwMessageBox.question(self, tr("plan.steps"), prompt) == CdwMessageBox.Yes:
+        if not self.has_unapplied_changes or CdwMessageBox.question(self, CdwMessageBox.Action.DISCARD, prompt) == CdwMessageBox.Yes:
             return True
         if self._editing:
             self.step_table.selectRow(self._editing.index)

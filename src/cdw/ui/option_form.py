@@ -1,21 +1,9 @@
 """Flat, sectioned option forms using CDW's standard underlined fields."""
-from qtpy.QtCore import QEvent, Qt
-from qtpy.QtWidgets import QApplication, QSizePolicy
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QSizePolicy
 
 from cdw.ui.design.spec import TextRole
-from cdw.ui.widgets import CdwButton, CdwDialogButtonBox, CdwFormLayout, CdwLabel, CdwSectionHeading
-
-
-class OptionButtons(CdwDialogButtonBox):
-    """Keep the primary action on the right on every desktop platform."""
-
-    def __init__(self, parent, cancel, *, theme):
-        super().__init__(parent, theme=theme)
-        self.setProperty("cdwOptions", True)
-        self.ensurePolished()
-        # Qt caches the platform order before the stylesheet selector is set.
-        QApplication.sendEvent(self, QEvent(QEvent.StyleChange))
-        self.addButton(CdwButton(cancel, theme=theme), self.ButtonRole.RejectRole)
+from cdw.ui.widgets import CdwFormLayout, CdwLabel, CdwSectionHeading
 
 
 class OptionHeading(CdwSectionHeading):

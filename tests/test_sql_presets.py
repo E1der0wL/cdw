@@ -66,9 +66,9 @@ def test_restart_join_nested_sources_and_file(tmp_path):
         data = service.query_workspace(nested.id, "SELECT n, txt FROM source.nested").result.rows
         assert data and all(row == (1, "FROM unused") for row in data)
         with pytest.raises(CdwError):
-            service.sql_presets.remove(saved.id)
-        service.sql_presets.remove(nested.id)
-        service.sql_presets.remove(saved.id)
+            service.delete_preset(saved.id)
+        service.delete_preset(nested.id)
+        service.delete_preset(saved.id)
         assert service.query_workspace(None, "from source.combined").result.rows
     finally:
         service.close()

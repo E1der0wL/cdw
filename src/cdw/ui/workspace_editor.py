@@ -94,7 +94,8 @@ class EmbeddedEditor(CdwWidget):
     def confirm_discard(self):
         if self._state() == self._initial:
             return True
-        return CdwMessageBox.question(self, self.windowTitle(), tr("editor.discard")) == CdwMessageBox.Yes
+        prompt = tr("editor.discard").format(name=self.name_edit.text().strip() or self.windowTitle())
+        return CdwMessageBox.question(self, CdwMessageBox.Action.DISCARD, prompt) == CdwMessageBox.Yes
 
     def _back(self):
         if self.confirm_discard():

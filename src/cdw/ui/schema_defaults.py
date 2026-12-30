@@ -37,6 +37,7 @@ class DefaultCell(CdwWidget):
     def __init__(self, parent, dtype, column, *, locked, theme):
         super().__init__(parent, theme=theme)
         self.locked = locked
+        self.allow_auto = True
         row = CdwHBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
         self.kind = CdwComboBox(self, theme=theme)
         self.kind.setMinimumContentsLength(0)
@@ -76,7 +77,7 @@ class DefaultCell(CdwWidget):
 
     def set_unique(self, unique):
         self._unique = unique
-        self.kind.model().item(self.kind.findData(DefaultKind.AUTO)).setEnabled(self._integer and not unique)
+        self.kind.model().item(self.kind.findData(DefaultKind.AUTO)).setEnabled(self.allow_auto and self._integer and not unique)
 
     def _sync(self):
         self.value.setVisible(self.kind.currentData() == DefaultKind.FIXED)
@@ -87,6 +88,7 @@ class DefaultCell(CdwWidget):
         dialog = SequenceDialog(self, *self.sequence, locked=self.locked)
         if dialog.exec():
             self.sequence = dialog.values
+            self.changed.emit()
         dialog.deleteLater()
 
     def values(self):

@@ -14,7 +14,6 @@ from cdw.ui.formatting import EMPTY_VALUE, format_time
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, DialogSize, LayoutRole, TextRole
 from cdw.ui.task_editor import TaskEditor
-from cdw.ui.schema_editor import SchemaEditor
 from cdw.ui.workspace_editor import EditablePage
 from cdw.ui.database_dialogs import TaskSourceDialog
 from cdw.ui.widgets import (
@@ -61,7 +60,7 @@ class TasksPage(EditablePage):
         "title": tr('pages.tasks.title'), "subtitle": tr('tasks.page.subtitle'),
         "section": tr('ui.pages.tasks.text.section'), "new": tr('ui.pages.tasks.text.new'), "edit": tr('common.edit'), "delete": tr('common.delete'), "refresh": tr('ui.pages.tasks.text.refresh'),
         "empty": tr('tasks.page.empty'),
-        "count": tr('ui.pages.tasks.text.count'), "seconds": tr('ui.pages.tasks.text.seconds'), "delete_title": tr('ui.pages.tasks.text.delete_title'),
+        "count": tr('ui.pages.tasks.text.count'), "seconds": tr('ui.pages.tasks.text.seconds'),
         "delete_question": tr('ui.pages.tasks.text.delete_question'), "error": tr('ui.pages.tasks.text.error'),
         "run": tr("tasks.page.run"), "run_hint": tr("tasks.page.run_hint"), "running": tr("tasks.page.running"),
     }
@@ -69,10 +68,10 @@ class TasksPage(EditablePage):
     SPEC = PageSpec(PageId.TASKS, TEXT["title"], TEXT["title"], TEXT["subtitle"], IconName.TASKS)
     tasksChanged = Signal()
 
-    def __init__(self, service: TaskService, parent=None, *, controller=None, schema_sources=None, theme=None):
+    def __init__(self, service: TaskService, parent=None, *, controller=None, open_schema=None, theme=None):
         self.service = service
         self.controller = controller
-        self.schema_sources = schema_sources
+        self.open_schema = open_schema
         self._tasks = []
         self._latest = {}
         self._busy = False
@@ -215,7 +214,7 @@ class TasksPage(EditablePage):
 
     def _open_task(self, task=None):
         if not self._busy and self.editor is None:
-            create = self._create_schema if self.schema_sources else None
+            create = self._create_schema if self.open_schema else None
             self.open_editor(TaskEditor(self.service, task, theme=self.theme, create_schema=create))
 
     def _create_schema(self):
@@ -224,20 +223,27 @@ class TasksPage(EditablePage):
             return
         task.data_editor.inspect_timer.stop()
         columns = task.data_editor.output_columns()
-        editor = SchemaEditor(self.controller, self.schema_sources, theme=self.theme, plan_columns=columns)
-        editor.error_requested.connect(self.error_requested)
-        self.open_editor(editor)
-        editor.start_new(task.destination.loaded)
+
+        def finish(prop):
+            self._schema_tab = None
+            if self.editor is task:
+                if prop:
+                    task.destination.select_saved(prop.path_edit.text(), prop.original.name)
+                    self.controller.context()
+                self.navigate_requested.emit(PageId.TASKS)
+                task.destination.table_combo.setFocus()
+
+        if getattr(self, "_schema_tab", None):
+            self._schema_tab.activate_requested.emit()
+        else:
+            self._schema_tab = self.open_schema(task.destination.loaded, plan_columns=columns, on_finish=finish)
+        if self._schema_tab:
+            self.navigate_requested.emit(PageId.SQL)
 
     def editor_closed(self, editor, saved):
-        if isinstance(editor, SchemaEditor):
-            target = self.editor.destination
-            if saved:
-                target.select_saved(editor.path_edit.text(), editor.original.name)
-                self.log_requested.emit(tr("schema.saved").format(name=editor.original.name))
-                self.controller.context()
-            target.table_combo.setFocus()
-            return
+        if getattr(self, "_schema_tab", None):
+            self._schema_tab.on_finish = None
+            self._schema_tab = None
         self.table.setFocus()
         if saved:
             self.refresh()
@@ -251,7 +257,8 @@ class TasksPage(EditablePage):
         task = self.selected_task
         if self._busy or task is None:
             return
-        if CdwMessageBox.question(self, TasksPage.TEXT["delete_title"], TasksPage.TEXT["delete_question"].format(name=task.name)) != CdwMessageBox.Yes:
+        prompt = self.TEXT["delete_question"].format(name=task.name)
+        if CdwMessageBox.question(self, CdwMessageBox.Action.DELETE_TASK, prompt) != CdwMessageBox.Yes:
             return
         try:
             self.service.delete_task(task.id)

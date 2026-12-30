@@ -55,7 +55,7 @@ def test_data_schema_create_import_reopen_update(application, window, tmp_path, 
     query(application, window, "SELECT 1 AS id, 'one' AS tag, 10 AS val")
     data = window.page(PageId.SQL)
     data.schema_action.trigger()
-    page = data.editor
+    page = data.properties
     monkeypatch.setattr(CdwFileDialog, "getSaveFileName", lambda *a, **k: (str(path), ""))
     page.create_button.click()
     idle(application, window)
@@ -79,16 +79,15 @@ def test_data_schema_create_import_reopen_update(application, window, tmp_path, 
     table = next(t for t in data.schema_tree.tables if t.storage_key == str(path))
     data.schema_tree.schema_requested.emit(table)
     idle(application, window)
-    page = data.editor
+    page = data.properties
     assert page.original.keys == definition(match=KeyMatch.ANY).keys
     assert page.original.indexes == ("val",)
     assert page.table_combo.currentData() == "items"
-    page.table_combo.setCurrentIndex(0)
-    assert page.grid.rowCount() == 1 and not page.grid.checked(3)
-    page.table_combo.setCurrentIndex(1)
+    assert not page.table_combo.isEnabled() and data.result_tabs.count() == 2
     idle(application, window)
     assert page.grid.checked(3) == ("id", "tag")
-    assert not page.add_button.isVisible()
+    assert page.add_button.isVisible()
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.Yes)
     assert not hasattr(page, "mode_combo")
     page.grid.item(2, 4).setCheckState(Qt.Unchecked)
     page.save_button.click()
@@ -100,7 +99,7 @@ def test_schema_editors_keep_independent_drafts_and_guard_discard(application, w
     data = window.page(PageId.SQL)
     data.sql_editor.setPlainText("SELECT 42")
     data.schema_action.trigger()
-    draft = data.editor
+    draft = data.properties
     draft.name_edit.setText("unsaved")
     window.show_page(PageId.TASKS)
     tasks = window.page(PageId.TASKS)
@@ -109,20 +108,22 @@ def test_schema_editors_keep_independent_drafts_and_guard_discard(application, w
     task.tabs.setCurrentIndex(1)
     task.action_combo.setCurrentIndex(1)
     task.destination.create_button.click()
-    tasks.editor.load_file(str(tmp_path / "nested.duckdb"), create=True)
+    nested = data.properties
+    nested.load_file(str(tmp_path / "nested.duckdb"), create=True)
     idle(application, window)
     assert not draft.path_edit.text()
-    tasks.editor.name_edit.setText("nested")
+    nested.name_edit.setText("nested")
     monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.No)
-    tasks.editor.back_button.click()
-    assert tasks.editor.name_edit.text() == "nested"
+    data.results.close_result_tab(data.result_tabs.currentIndex())
+    assert nested.name_edit.text() == "nested"
     assert not window.close()
-    tasks.editor.reject()
+    assert data.properties is nested
+    data.result_tabs.remove_properties(nested)
     assert task.destination.table_combo.currentData() is None
     task.reject()
     window.show_page(PageId.SQL)
-    assert data.editor is draft and draft.name_edit.text() == "unsaved"
-    draft.reject()
+    assert data.properties is draft and draft.name_edit.text() == "unsaved"
+    data.result_tabs.remove_properties(draft)
     assert data.sql_editor.toPlainText() == "SELECT 42"
 
 
@@ -137,7 +138,7 @@ def test_schema_imports_live_catalog_without_query(application, window, tmp_path
     idle(application, window)
     data = window.page(PageId.SQL)
     data.schema_action.trigger()
-    page = data.editor
+    page = data.properties
     target = tmp_path / "target.duckdb"
     page.load_file(str(target), create=True)
     idle(application, window)
@@ -192,7 +193,7 @@ def test_schema_import_before_picking_destination(application, window, tmp_path,
     idle(application, window)
     data = window.page(PageId.SQL)
     data.schema_action.trigger()
-    page = data.editor
+    page = data.properties
     assert not page.path_edit.text() and not page.save_button.isEnabled()
     assert page.import_button.isEnabled() and data.result_tabs.current_pane() is None
     monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
@@ -245,7 +246,7 @@ def test_schema_import_distinguishes_native_tables_in_different_schemas(service,
 def test_schema_cells_use_centered_mouse_targets(application, window, tmp_path):
     data = window.page(PageId.SQL)
     data.schema_action.trigger()
-    page = data.editor
+    page = data.properties
     page.load_file(str(tmp_path / "center.duckdb"), create=True)
     idle(application, window)
     grid = page.grid
@@ -257,7 +258,7 @@ def test_schema_cells_use_centered_mouse_targets(application, window, tmp_path):
     grid.setCurrentCell(0, 3)
     QTest.keyClick(grid, Qt.Key_Space)
     assert not grid.checked(3) and not grid.checked(2)
-    page.reject()
+    data.result_tabs.remove_properties(page)
 
 
 def test_standalone_cell_buttons_center_and_keep_exclusivity(application, window):
@@ -656,7 +657,7 @@ def test_compound_primary_key_and_fixed_match_key(service, tmp_path):
 def test_schema_keeps_headers_and_scrollbars_inside_the_rounded_frame(application, window):
     page = window.page(PageId.SQL)
     page.schema_action.trigger()
-    editor = page.editor
+    editor = page.properties
     grid = editor.grid
     style = window.theme.current
     radius = style.metric("radius")
@@ -683,14 +684,14 @@ def test_schema_keeps_headers_and_scrollbars_inside_the_rounded_frame(applicatio
     window.resize(960, 680)
     check_frame()
     assert grid.horizontalScrollBar().isVisible()
-    editor.reject()
+    page.result_tabs.remove_properties(editor)
 
 
 def test_schema_toolbars_and_cell_backgrounds(application, window):
     window.resize(1350, 800)
     data = window.page(PageId.SQL)
     data.schema_action.trigger()
-    editor = data.editor
+    editor = data.properties
     grid = editor.grid
     columns = (Column("id", "BIGINT", default_kind=DefaultKind.AUTO),
                Column("tag", "VARCHAR"), Column("state", "VARCHAR"))
@@ -698,10 +699,11 @@ def test_schema_toolbars_and_cell_backgrounds(application, window):
     editor.name_edit.setFocus()
     QTest.mouseMove(editor.name_edit, editor.name_edit.rect().center())
     idle(application, window)
-    assert editor.toolbar.x() == editor.tools.x() == grid.x()
-    assert editor.toolbar.width() == editor.tools.width() == grid.width()
-    assert editor.back_button.x() == editor.tools.heading.x()
-    assert editor.save_button.geometry().right() == editor.match_combo.geometry().right()
+    assert editor.toolbar.x() == grid.x()
+    assert editor.toolbar.width() == grid.width()
+    assert editor.actions.isVisible() and not data.database_button.isVisible()
+    assert editor.actions.isAncestorOf(editor.save_button)
+    assert not grid.horizontalScrollBar().isVisible()
 
     def check_rows():
         grid.clearSelection()
@@ -729,13 +731,13 @@ def test_schema_toolbars_and_cell_backgrounds(application, window):
     check_rows()
     grid.load(columns, locked=True)
     check_rows()
-    editor.reject()
+    data.result_tabs.remove_properties(editor)
 
 
 def test_schema_grid_default_options_and_primary_key(application, window, tmp_path, monkeypatch):
     data = window.page(PageId.SQL)
     data.schema_action.trigger()
-    editor = data.editor
+    editor = data.properties
     path = str(tmp_path / "grid.duckdb")
     editor.load_file(path, create=True)
     idle(application, window)
@@ -774,10 +776,92 @@ def test_schema_grid_default_options_and_primary_key(application, window, tmp_pa
     assert data.editor is None
     data.open_schema(path, "items")
     idle(application, window)
-    grid = data.editor.grid
+    grid = data.properties.grid
     assert grid.columns() == (Column("id", "BIGINT", primary_key=True, default_kind=DefaultKind.AUTO,
                                      start=10, increment=5),
                               Column("tag", "VARCHAR", default_kind=DefaultKind.FIXED, default_value="RUN"))
     assert not grid.cellWidget(0, grid.DEFAULT).kind.isEnabled()
     assert not grid.item(0, grid.PRIMARY).flags() & Qt.ItemIsUserCheckable
-    data.editor.back_button.click()
+    data.results.close_result_tab(data.result_tabs.currentIndex())
+
+
+def test_properties_tabs_isolate_sql_history_and_stage_schema(application, window, tmp_path, monkeypatch):
+    page = window.page(PageId.SQL)
+    service = window.service
+    query(application, window, "SELECT 42 AS id")
+    pane = page.result_tabs.current_pane()
+    page.results.toolbar.find_button.click()
+    assert page.results.find_bar.isVisible()
+    path = service.create_database(tmp_path / "properties.duckdb")
+    editor = page.open_schema(path)
+    idle(application, window)
+    assert not page.sql_editor.toPlainText() and not page.save_sql_button.isVisible()
+    assert not page.sql_editor.placeholderText()
+    assert page.result_tabs.current_pane() is None and page.result_tabs.last_data() is pane
+    assert page.sql_editor.catalog.ddl and page.results.find_bar.isHidden()
+    assert "ALTER TABLE" in page.sql_editor.catalog.complete("AL", 2)[1]
+    sql = "CREATE TABLE jobs (id INT PRIMARY KEY, queue VARCHAR DEFAULT 'a,b')"
+    page.sql_editor.setPlainText(sql)
+    page.run_query()
+    assert editor.dirty and editor.grid.rowCount() == 2 and not service.schema_tables(path)
+    page.undo_button.click()
+    assert not editor.dirty and editor.grid.rowCount() == 1
+    page.redo_button.click()
+    assert editor.grid.rowCount() == 2
+    page.result_tabs.setCurrentWidget(pane)
+    assert page.sql_editor.toPlainText() == "SELECT 42 AS id" and page.save_sql_button.isVisible()
+    assert not page.sql_editor.catalog.ddl and page.database_button.isVisible()
+    page.result_tabs.setCurrentWidget(editor)
+    assert page.sql_editor.toPlainText() == sql and not page.database_button.isVisible()
+    editor.save_button.click()
+    idle(application, window)
+    assert not editor.dirty and service.table_schema(path, "jobs").primary_key == ("id",)
+    assert page.open_schema(path, "jobs") is editor and page.result_tabs.count() == 2
+    for sql in ("ALTER TABLE jobs ADD COLUMN host VARCHAR", "CREATE INDEX host_idx ON jobs(host)"):
+        page.sql_editor.setPlainText(sql)
+        page.run_query()
+    assert editor.grid.rowCount() == 3 and len(service.table_schema(path, "jobs").columns) == 2
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.No)
+    editor.save_button.click()
+    assert editor.dirty and len(service.table_schema(path, "jobs").columns) == 2
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.Yes)
+    editor.save_button.click()
+    idle(application, window)
+    assert service.table_schema(path, "jobs").indexes == ("host",)
+    assert not editor.dirty and not editor.save_button.isEnabled()
+    page._open_table(page.schema_tree.currentItem())
+    idle(application, window)
+    result = page.result_tabs.current_pane()
+    assert result.snapshot.main_table == "jobs"
+    page.results.properties_requested.emit(result.snapshot.editable_file, result.snapshot.main_table)
+    assert page.properties is editor
+    page.results.close_result_tab(page.result_tabs.indexOf(result))
+    idle(application, window)
+    assert page.properties is editor
+    page.detach_database()
+    idle(application, window)
+    assert page.result_tabs.count() == 1 and page.result_tabs.current_pane() is pane
+
+
+def test_properties_ddl_preserves_data_and_rejects_stale_edits(service, tmp_path):
+    path = service.create_database(tmp_path / "changes.duckdb")
+    old = service.save_schema(path, TableSchema("items", (Column("id", "INTEGER"), Column("tag", "VARCHAR"))))
+    upload(service, Destination(path, "items"), "SELECT 7 AS id, 'one' AS tag")
+    def stage(sql, schema=old):
+        return service.stage_schema_sql(sql, "items", lambda: schema, existing=True)[0]
+
+    for invalid in ("DROP TABLE items", "DELETE FROM items", "SELECT 1", "CREATE TABLE items (id INTEGER)",
+                    "ALTER TABLE other ADD host VARCHAR", "ALTER TABLE items ADD id INTEGER",
+                    "ALTER TABLE items DROP tag; DROP TABLE items", "ALTER TABLE items ADD k INTEGER PRIMARY KEY"):
+        with pytest.raises(CdwError):
+            stage(invalid)
+    draft = stage("ALTER TABLE main.items ADD COLUMN amount INTEGER DEFAULT 5 NOT NULL")
+    saved = service.save_schema(path, draft, old)
+    assert rows(path) == [(7, "one", 5)]
+    with pytest.raises(CdwError):
+        service.save_schema(path, old, old)
+    with pytest.raises(CdwError):
+        service.save_schema(path, stage("ALTER TABLE items ADD bad INTEGER NOT NULL", saved), saved)
+    assert service.table_schema(path, "items") == saved
+    service.save_schema(path, stage("ALTER TABLE items DROP COLUMN tag", saved), saved)
+    assert rows(path) == [(7, 5)]
