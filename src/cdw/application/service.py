@@ -167,6 +167,9 @@ class ApplicationService:
     def create_database(self, path):
         return self._store.create_database(path, (self.config.metadata_database,))
 
+    def schema_destination(self, path):
+        return self._store.schema_destination(path)
+
     def schema_tables(self, path):
         return self._store.schema_tables(path)
 

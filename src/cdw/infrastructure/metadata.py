@@ -4,6 +4,7 @@ from cdw.i18n import tr
 
 import json
 import sqlite3
+from pathlib import Path
 from contextlib import contextmanager, suppress
 from dataclasses import asdict
 from hashlib import sha256
@@ -79,6 +80,25 @@ class MetadataRepository:
                           WHERE json_extract(s.value, '$.preset_id')=?)
             ORDER BY 2 COLLATE NOCASE""", (identifier, identifier))
         return tuple((kind, name) for kind, name in rows)
+
+    def table_references(self, path, table):
+        """Find file sources and collection destinations for the rename confirmation."""
+        with self.database.connect() as connection:
+            rows = connection.execute("""
+                WITH refs(kind, name, source) AS (
+                    SELECT 'task', t.name, s.value FROM workspace_tasks t, json_each(t.definition, '$.plan.sources') s
+                    UNION ALL
+                    SELECT 'task', t.name, json_extract(t.definition, '$.plan.destination') FROM workspace_tasks t
+                    UNION ALL
+                    SELECT 'sql', p.name, s.value FROM sql_presets p, json_each(p.definition, '$.sources') s
+                )
+                SELECT DISTINCT kind, name, json_extract(source, '$.path') FROM refs
+                WHERE json_extract(source, '$.table') = ? COLLATE NOCASE
+                  AND coalesce(json_extract(source, '$.schema'), 'main') = 'main' COLLATE NOCASE
+                ORDER BY name COLLATE NOCASE""", (table,))
+            target = Path(path).resolve()
+            return tuple(dict.fromkeys((kind, name) for kind, name, file in rows
+                                       if file and Path(file).resolve() == target))
 
     def preset_references(self, identifier):
         with self.database.connect() as connection:

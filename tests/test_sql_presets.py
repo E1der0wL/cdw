@@ -12,7 +12,7 @@ from cdw.domain.sql_presets import SqlPreset, SqlSource
 from cdw.infrastructure.sql_presets import resolve_query
 from cdw.ui.pages.base import PageId
 from cdw.ui.sql_presets import BatchDialog, SqlPresetDialog
-from cdw.ui.widgets import CdwMenu
+from cdw.ui.widgets import CdwCommandMenu
 from helpers import make_preset
 from test_parameters import template
 from test_result_workflow_ui import application, idle, modal, window
@@ -157,7 +157,7 @@ def test_collect_sql_only_and_context_edit(application, window, monkeypatch):
     item = tree.preset_items[first.id]
     item.setSelected(True)
     tree.preset_items[second.id].setSelected(True)
-    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])
+    monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, pos: menu.actions()[0])
     tree._file_menu(tree.visualItemRect(item).center())
     assert tree.selectedItems() == [item]
     assert page.sql_editor.toPlainText() == first.sql

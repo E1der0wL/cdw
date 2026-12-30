@@ -12,6 +12,7 @@ from cdw.infrastructure.duckdb_mutations import IDENTIFIER
 _TABLE = rf'(?:(?:"main"|main)\s*\.\s*)?(?P<table>{IDENTIFIER})'
 _CREATE = re.compile(rf'CREATE\s+TABLE\s+{_TABLE}\s*\((?P<cols>.+)\)', re.I | re.S)
 _ALTER = re.compile(rf'ALTER\s+TABLE\s+{_TABLE}\s+(?P<verb>ADD|DROP)\s+(?:COLUMN\s+)?(?P<column>.+)', re.I | re.S)
+_RENAME = re.compile(rf'ALTER\s+TABLE\s+{_TABLE}\s+RENAME\s+TO\s+(?P<name>{IDENTIFIER})', re.I)
 _INDEX = re.compile(rf'CREATE\s+INDEX\s+{IDENTIFIER}\s+ON\s+{_TABLE}\s*\(\s*(?P<column>{IDENTIFIER})\s*\)', re.I)
 _COLUMN = re.compile(
     rf"(?P<name>{IDENTIFIER})\s+(?P<dtype>DECIMAL\(\d+,\s*\d+\)|TIMESTAMP WITH TIME ZONE|\w+)(?P<list>\[\])?"
@@ -65,7 +66,7 @@ def _columns(text):
 
 def parse_schema_sql(sql, name, current, *, existing):
     text = sql.strip().removesuffix(";").strip()
-    create, alter, index = (pattern.fullmatch(text) for pattern in (_CREATE, _ALTER, _INDEX))
+    create, alter, index, rename = (pattern.fullmatch(text) for pattern in (_CREATE, _ALTER, _INDEX, _RENAME))
     # DuckDB applies NOT NULL separately after adding the column. Validate both
     # clauses below and never execute the supplied SQL.
     check = text
@@ -77,7 +78,7 @@ def parse_schema_sql(sql, name, current, *, existing):
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
     if len(statements) != 1 or statements[0].type.name not in ("ALTER", "CREATE"):
         _invalid()
-    match = create or alter or index
+    match = create or alter or index or rename
     if not match:
         _invalid()
     target = _name(match["table"])
@@ -86,6 +87,8 @@ def parse_schema_sql(sql, name, current, *, existing):
     if create:
         return TableSchema(name or target, tuple(_columns(match["cols"]))), False
     schema = current()
+    if rename:
+        return replace(schema, name=_name(rename["name"])), False
     if alter and alter["verb"].upper() == "ADD":
         column = _column(alter["column"])
         if existing and column.primary_key:

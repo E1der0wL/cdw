@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from qtpy.QtCore import QSignalBlocker, Signal
+from qtpy.QtCore import Signal
 
 from cdw.domain.contracts import CdwError, KeyMatch, StorageMode, UniqueKey
 from cdw.domain.schema import Column, TableSchema
@@ -30,8 +30,8 @@ class SchemaSources:
 class SchemaEditor(CdwWidget):
     error_requested = Signal(object)
     pendingChanged = Signal()
-    open_requested = Signal(str, str)
     saved = Signal(object)
+    renamed = Signal(str, str, str)
     activate_requested = Signal()
     closed = Signal()
     target_key = None
@@ -87,29 +87,22 @@ class SchemaEditor(CdwWidget):
         self.open_button = self.path_edit.action_button
         self.path_edit.setReadOnly(True)
         self.path_edit.setPlaceholderText(tr("schema.destination"))
-        row.addWidget(self.path_edit, 4)
+        row.addWidget(self.path_edit, 5)
         row.addWidget(self.create_button)
         row.addWidget(self.refresh_button)
-        self.target_divider = ToolDivider(theme=self.theme)
-        row.addWidget(self.target_divider)
+        row.addWidget(ToolDivider(theme=self.theme))
         self.open_button.clicked.connect(lambda: self._browse(False))
         self.create_button.clicked.connect(lambda: self._browse(True))
-        self.refresh_button.clicked.connect(lambda: self.load_file(self.path_edit.text(), self.table_combo.currentData()))
-        self.refresh_button.setEnabled(False)
+        self.refresh_button.clicked.connect(lambda: self.load_file(self.path_edit.text(), self.original.name))
 
-        self.table_combo = ToolbarComboBox(theme=self.theme)
-        self.table_combo.setMinimumContentsLength(4)
-        self.table_combo.addItem(tr("schema.new_table"), None)
-        self.table_combo.setEnabled(False)
         self.name_edit = ToolbarLineEdit(theme=self.theme)
+        self.name_edit.setAccessibleName(tr("schema.name"))
         self.name_edit.setPlaceholderText(tr("schema.name"))
         self.save_button = CdwButton(tr("schema.apply"), icon=IconName.CHECK,
                                      variant=ButtonVariant.PRIMARY, theme=self.theme)
         self.save_button.setEnabled(False)
-        row.addWidget(self.table_combo, 2)
         row.addWidget(self.name_edit, 3)
         self.save_button.clicked.connect(self._save)
-        self.table_combo.currentIndexChanged.connect(self._select_table)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -241,27 +234,14 @@ class SchemaEditor(CdwWidget):
 
     def load_file(self, path, selected=None, *, create=False):
         if self.original and not self.confirm_discard():
-            self._restore_selection()
             return
 
         def work():
-            file = self.service.create_database(path) if create else path
-            tables = self.service.schema_tables(file)
-            schema = None
-            if selected and selected in dict(tables):
-                schema = self.service.table_schema(file, selected, allow_unmanaged=True)
-            return file, tables, schema
+            if selected:
+                return path, self.service.table_schema(path, selected, allow_unmanaged=True)
+            destination = self.service.create_database(path) if create else self.service.schema_destination(path)
+            return destination, None
         self._submit(Operation.SCHEMA_SAVE if create else Operation.SCHEMA_LOAD, work)
-
-    def _restore_selection(self):
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.setCurrentIndex(self.table_combo.findData(self.original.name) if self.original else 0)
-
-    def _select_table(self):
-        name = self.table_combo.currentData()
-        self._restore_selection()
-        if name:
-            self.open_requested.emit(self.path_edit.text(), name)
 
     def _completed(self, operation, value):
         if operation != self._pending:
@@ -274,34 +254,22 @@ class SchemaEditor(CdwWidget):
             if initial:
                 self._loaded()
             return
-        path, tables, schema = value
-        if operation == Operation.SCHEMA_SAVE and schema:
-            with QSignalBlocker(self.table_combo):
-                self.table_combo.clear()
-                self.table_combo.addItem(schema.name, schema.name)
-            self._show_definition(schema)
-            self.saved.emit(self)
-            return
+        path, schema = value
         self.path_edit.setText(str(path))
-        self.refresh_button.setEnabled(True)
-        self.table_combo.setEnabled(True)
-        self.table_combo.blockSignals(True)
-        self.table_combo.clear()
-        self.table_combo.addItem(tr("schema.new_table"), None)
-        for name, managed in tables:
-            self.table_combo.addItem(name if managed else f"{name} ({tr('schema.manage')})", name)
-        self.table_combo.setCurrentIndex(self.table_combo.findData(schema.name) if schema else 0)
-        self.table_combo.blockSignals(False)
-        # Choosing a destination for a new table must not replace the draft.
-        if schema is not None or self.original is not None:
-            self._show_definition(schema)
-        else:
+        if schema is None:
+            # Choosing a destination for a new table must not replace the draft.
             self.pendingChanged.emit()
+            return
+        previous = self.original
+        self._show_definition(schema)
+        if operation == Operation.SCHEMA_SAVE:
+            if previous and previous.name != schema.name:
+                self.renamed.emit(str(path), previous.name, schema.name)
+            self.saved.emit(self)
 
     def _failed(self, operation, _error):
         if operation == self._pending:
             self._pending = None
-            self._restore_selection()
             if self.original is None:
                 self.target_key = None
 
@@ -311,10 +279,7 @@ class SchemaEditor(CdwWidget):
         self.target_key = (Path(self.path_edit.text()).resolve(), schema.name.casefold()) if schema else None
         self.open_button.setVisible(schema is None)
         self.create_button.setVisible(schema is None)
-        self.target_divider.setVisible(schema is None)
-        self.table_combo.setVisible(schema is None)
-        self.table_combo.setEnabled(schema is None and bool(self.path_edit.text()))
-        self.name_edit.setVisible(schema is None)
+        self.refresh_button.setVisible(schema is not None)
         self.name_edit.setText(schema.name if schema else "")
         self._imported_name = ""
         self.import_button.setVisible(schema is None)
@@ -430,6 +395,14 @@ class SchemaEditor(CdwWidget):
     def _confirm_changes(self, schema):
         previous = self.original
         lines = [tr("schema.change_target").format(path=self.path_edit.text(), table=previous.name)]
+        if previous.name != schema.name:
+            lines.append(tr("schema.change_name").format(old=previous.name, new=schema.name))
+            refs = self.service.metadata.table_references(self.path_edit.text(), previous.name)
+            for kind, label in (("task", tr("pages.tasks.title")), ("sql", tr("sqlpreset.title"))):
+                names = [name for group, name in refs if group == kind]
+                if names:
+                    lines.append(f"{label} · {', '.join(names)}")
+            lines.append(tr("schema.rename_references"))
         old, new = [c.name for c in previous.columns], [c.name for c in schema.columns]
         added, dropped = [n for n in new if n not in old], [n for n in old if n not in new]
         if added:
@@ -456,13 +429,13 @@ class SchemaEditor(CdwWidget):
         path = self.path_edit.text()
         try:
             schema = self._definition()
+            if previous and not self._confirm_changes(schema):
+                return
         except CdwError as exc:
             self.error_requested.emit(exc)
-            return
-        if previous and not self._confirm_changes(schema):
             return
 
         def work():
             saved = self.service.save_schema(path, schema, previous)
-            return path, None, saved
+            return path, saved
         self._submit(Operation.SCHEMA_SAVE, work)

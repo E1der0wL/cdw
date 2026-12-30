@@ -24,7 +24,7 @@ from cdw.ui.pages.base import PageId
 from cdw.ui.plan_step import KINDS, StepDialog
 from cdw.ui.schedule_dialog import ScheduleDialog
 from cdw.ui.task_editor import TaskEditor
-from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwMenu, CdwMessageBox
+from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwCommandMenu, CdwMessageBox
 from cdw.i18n import tr
 from helpers import make_preset
 from test_result_workflow_ui import application, idle, query, window
@@ -757,7 +757,7 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     assert not tree.linked_items and page.selected_preset_id == preset.id
     page.db_menu_button.click()
     menu = page.db_menu
-    assert [action.text() for action in menu.actions()] == ["DB 연결", "DB 연결 해제", "스키마 만들기"]
+    assert [action.text() for action in menu.actions()] == ["DB 연결", "DB 연결 해제", "새 테이블"]
     assert [action.isEnabled() for action in menu.actions()] == [True, False, True]
     QTest.keyClick(menu, Qt.Key_Escape)
     path = sources[0].path
@@ -779,7 +779,7 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     idle(application, window)
     assert page.result_tabs.current_pane().source_model.rowCount() == 2
     assert page.sql_editor.toPlainText() == "SELECT 42"
-    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[1])
+    monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, pos: menu.actions()[1])
     tree.customContextMenuRequested.emit(tree.visualItemRect(people).center())
     assert ".main.people;" in page.sql_editor.toPlainText()
     page.sql_editor.undo()
@@ -826,6 +826,41 @@ def test_same_named_tables_remain_distinct_and_keep_manual_sql(application, wind
     assert len(tree.linked_items) == 1 and page.sql_editor.toPlainText() == "SELECT 42"
 
 
+def test_catalog_context_refresh_reads_metadata_without_collecting(application, window, tmp_path, monkeypatch):
+    page = window.page(PageId.SQL)
+    tree, service = page.schema_tree, window.service
+    preset = service.save_preset(make_preset(service.config))
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    service.save_preset(replace(preset, name="Renamed preset"))
+    page.sql_editor.setPlainText("SELECT 42")
+
+    def refresh(menu, pos):
+        assert menu.property("cdwCommandMenu")
+        commands = [a for a in menu.actions() if not a.isSeparator()]
+        assert all(not a.icon().isNull() for a in commands)
+        return next(a for a in commands if a.text() == tr("common.refresh"))
+
+    monkeypatch.setattr(CdwCommandMenu, "exec", refresh)
+    monkeypatch.setattr(service, "collect", lambda *a, **kw: pytest.fail("Refresh ran the preset"))
+    tree._file_menu(tree.visualItemRect(tree.preset_items[preset.id]).center())
+    idle(application, window)
+    assert tree.preset_items[preset.id].text(1) == "Renamed preset"
+    assert page.selected_preset_id == preset.id and not tree.collected
+
+    path = service.create_database(tmp_path / "menu.duckdb")
+    service.save_schema(path, TableSchema("jobs", (Column("id", "BIGINT"),)))
+    window.controller.attach_database(path)
+    idle(application, window)
+    service.save_schema(path, TableSchema("added", (Column("status", "VARCHAR"),)))
+    item = tree.groups[path].child(0)
+    tree._file_menu(tree.visualItemRect(item).center())
+    idle(application, window)
+    assert tree.groups[path].childCount() == 2
+    assert tree.currentItem().text(1) == "jobs" and tree.selected_file() == path
+    assert page.sql_editor.toPlainText() == "SELECT 42" and page.result_tabs.count() == 0
+
+
 def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(application, window, tmp_path, monkeypatch):
     page = window.page(PageId.SQL)
     tree = page.schema_tree
@@ -870,7 +905,7 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     def choose(menu, pos):
         return next(action for action in menu.actions() if action.text() == selected)
 
-    monkeypatch.setattr(CdwMenu, "exec", choose)
+    monkeypatch.setattr(CdwCommandMenu, "exec", choose)
     selected = tr("schema.new_table")
     tree.customContextMenuRequested.emit(tree.visualItemRect(second).center())
     idle(application, window)

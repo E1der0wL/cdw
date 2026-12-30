@@ -13,13 +13,14 @@ from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot, Staged
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
 from cdw.ui.database_dialogs import SaveDatabaseDialog
+from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.formatting import EMPTY_VALUE, format_time
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
 from cdw.ui.sheet_actions import SheetActions
 from cdw.ui.sheet_find import SheetFindBar
-from cdw.ui.widgets import CdwMenu, CdwTreeWidget, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwCommandMenu, CdwMenu, CdwTreeWidget, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import WorkspaceToolbar
 
 
@@ -97,45 +98,44 @@ class CatalogTree(CdwTreeWidget):
         saved = preset_id in self.sql_presets
         name = item.data(0, Qt.UserRole)
         path = item.data(0, self.FILE_ROLE)
-        if not (preset_id or name or path):
-            return
         self.clearSelection()
         self.setCurrentItem(item)
         item.setSelected(True)
-        if preset_id or name:
-            menu = CdwMenu(self, theme=self.theme)
-            actions = {}
-            if saved:
-                actions[menu.addAction(tr("sqlpreset.edit"))] = self.edit_sql_requested.emit
-            if name:
-                actions[menu.addAction(tr("data.open_table"))] = lambda: self.open_requested.emit(item)
-                actions[menu.addAction(tr("data.open_sql"))] = lambda: self.sql_requested.emit(item)
-                table = next(t for t in self.tables if t.name == name)
-                menu.addSeparator()
-                label = tr("schema.edit") if self.can_edit_schema(table) else tr("schema.new")
-                actions[menu.addAction(label)] = lambda: self.schema_requested.emit(table)
-            if preset_id:
-                if actions:
-                    menu.addSeparator()
-                actions[menu.addAction(tr("preset.delete"))] = self.delete_preset_requested.emit
-            callback = actions.get(menu.exec(self.viewport().mapToGlobal(pos)))
-            menu.deleteLater()
-            if callback:
-                callback()
-            return
-        menu = CdwMenu(self, theme=self.theme)
-        create = menu.addAction(tr("schema.new_table"))
-        create.setEnabled(not self.linked_files[path])
-        refresh = menu.addAction(tr("common.refresh"))
-        detach = menu.addAction(tr("dbfile.detach"))
-        action = menu.exec(self.viewport().mapToGlobal(pos))
-        if action is create:
-            self.new_table_requested.emit(path)
-        elif action is refresh:
-            self.refresh_requested.emit()
-        elif action is detach:
-            self.detach_requested.emit()
+        menu = CdwCommandMenu(self, theme=self.theme)
+        commands = {}
+
+        def add(label, icon, callback):
+            action = menu.add_command(label, icon)
+            commands[action] = callback
+            return action
+
+        if path:
+            create = add(tr("schema.new_table"), IconName.ADD, lambda: self.new_table_requested.emit(path))
+            create.setEnabled(not self.linked_files[path])
+        if saved:
+            add(tr("sqlpreset.edit"), IconName.EDIT, self.edit_sql_requested.emit)
+        if name:
+            add(tr("data.open_table"), IconName.TABLE, lambda: self.open_requested.emit(item))
+            add(tr("data.open_sql"), IconName.TERMINAL, lambda: self.sql_requested.emit(item))
+            menu.addSeparator()
+            table = next(t for t in self.tables if t.name == name)
+            if self.can_edit_schema(table):
+                add(tr("schema.edit"), IconName.SETTINGS, lambda: self.schema_requested.emit(table))
+            else:
+                add(tr("schema.new"), IconName.DATABASE_ADD, lambda: self.schema_requested.emit(table))
+
+        add(tr("common.refresh"), IconName.REFRESH, self.refresh_requested.emit)
+        if path:
+            menu.addSeparator()
+            add(tr("dbfile.detach"), IconName.CLOSE, self.detach_requested.emit)
+        elif preset_id:
+            menu.addSeparator()
+            add(tr("preset.delete"), IconName.DELETE, self.delete_preset_requested.emit)
+
+        choice = menu.exec(self.viewport().mapToGlobal(pos))
         menu.deleteLater()
+        if choice in commands and choice.isEnabled():
+            commands[choice]()
 
     def _build_groups(self):
         self.groups.clear()

@@ -83,7 +83,7 @@ class SqlPage(EditablePage):
         self.db_menu_button.clicked.connect(self.db_menu.open_below)
         self.attach_action = self.db_menu.add_command(tr("dbfile.attach"), IconName.DATABASE, self.attach_database)
         self.detach_action = self.db_menu.add_command(tr("dbfile.detach"), IconName.CLOSE, self.detach_database)
-        self.schema_action = self.db_menu.add_command(tr("schema.new"), IconName.DATABASE_ADD,
+        self.schema_action = self.db_menu.add_command(tr("schema.new_table"), IconName.DATABASE_ADD,
                                                       lambda: self.open_schema())
         self.new_button = PaneIconButton(theme=self.theme, label=SqlPage.TEXT["new"], icon=IconName.ADD)
         self.new_button.setObjectName("new_preset")
@@ -294,8 +294,8 @@ class SqlPage(EditablePage):
                 return tab
         editor = SchemaEditor(self.controller, self.schema_sources, theme=self.theme, plan_columns=plan_columns)
         editor.error_requested.connect(self.error_requested)
-        editor.open_requested.connect(self.open_schema)
         editor.activate_requested.connect(lambda: self.result_tabs.setCurrentWidget(editor))
+        editor.renamed.connect(self.result_tabs.rename_table)
         editor.saved.connect(self._schema_saved)
         editor.pendingChanged.connect(self._sync_catalog)
         editor.on_finish = on_finish
@@ -499,10 +499,13 @@ class SqlPage(EditablePage):
             self.workspace_presets.remove()
 
     def refresh_tables(self) -> None:
+        if self.controller.busy:
+            return
         path = self.schema_tree.selected_file()
         if path:
             self.controller.refresh_database(path)
         else:
+            self.workspace_presets.refresh()
             self.controller.context()
 
     def copy_result(self, format):

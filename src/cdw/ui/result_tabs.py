@@ -176,7 +176,9 @@ class QueryResultsTabs(CdwTabWidget):
 
         def modified():
             indicator = " *" if pane.dirty else ""
-            self.setTabText(self.indexOf(pane), label + indicator)
+            index = self.indexOf(pane)
+            if index >= 0:
+                self.setTabText(index, self.tabBar().tabData(index) + indicator)
             self.pendingChanged.emit()
         pane.source_model.pendingChanged.connect(modified)
         self._add_close(index, pane)
@@ -198,6 +200,16 @@ class QueryResultsTabs(CdwTabWidget):
 
     def file_panes(self, path):
         return [p for p in self.data_panes() if p.snapshot.editable_file == path]
+
+    def rename_table(self, path, previous, name):
+        for pane in self.file_panes(path):
+            if pane.snapshot.main_table != previous:
+                continue
+            pane.snapshot = pane.snapshot.renamed(name)
+            index = self.indexOf(pane)
+            label = self._available_label(name)
+            self.tabBar().setTabData(index, label)
+            self.setTabText(index, label + (" *" if pane.dirty else ""))
 
     def detach_database(self, path):
         for pane in self.file_panes(path):

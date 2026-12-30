@@ -393,7 +393,7 @@ def test_compact_actions_and_foldable_sections_are_limited_to_sidebars(applicati
     QTest.mouseClick(data.db_menu, Qt.LeftButton, pos=data.db_menu.actionGeometry(schema_action).center())
     schema = data.properties
     assert schema.actions.isVisible() and schema.grid.verticalHeader().isVisible()
-    fields = (schema.name_edit, schema.path_edit, schema.table_combo, schema.match_combo)
+    fields = (schema.name_edit, schema.path_edit, schema.match_combo)
     assert all(field.property("cdwOutlined") for field in fields)
     assert len({field.height() for field in fields}) == 1
     assert schema.name_edit.height() < schema.save_button.height()

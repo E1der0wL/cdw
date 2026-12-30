@@ -1229,18 +1229,19 @@ class CdwMenu(StyledWidgetMixin, QMenu):
         self._bind_theme(theme)
 
 
-class CdwHeaderMenu(CdwMenu):
-    """Right-align grouped commands and overflow menus with their header button."""
+class CdwCommandMenu(CdwMenu):
+    """Framed menu with theme-aware icons for each command."""
 
-    def __init__(self, button, *, theme):
-        super().__init__(button, theme=theme)
-        self.setProperty("cdwHeaderMenu", True)
+    def __init__(self, parent, *, theme):
+        super().__init__(parent, theme=theme)
+        self.setProperty("cdwCommandMenu", True)
         self._icons = {}
         self.theme.changed.connect(self._refresh_icons)
 
-    def add_command(self, label, icon, callback):
+    def add_command(self, label, icon, callback=None):
         action = self.addAction(label)
-        action.triggered.connect(callback)
+        if callback is not None:
+            action.triggered.connect(callback)
         self._icons[action] = icon
         action.enabledChanged.connect(self._refresh_icons)
         self._refresh_icons()
@@ -1251,6 +1252,10 @@ class CdwHeaderMenu(CdwMenu):
         for action, icon in self._icons.items():
             color = colors["text" if action.isEnabled() else "header_disabled"]
             action.setIcon(self.theme.icons.icon(icon, color))
+
+
+class CdwHeaderMenu(CdwCommandMenu):
+    """Right-align grouped commands and overflow menus with their header button."""
 
     def open_below(self):
         button = self.parentWidget()

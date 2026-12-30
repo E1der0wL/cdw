@@ -77,6 +77,11 @@ class DatabaseFiles:
         with self._open(path, writing=True, protected=protected) as (_, _, destination):
             return str(destination)
 
+    def schema_destination(self, path):
+        """Validate an existing DuckDB file without enumerating its tables."""
+        with self._open(path) as (_, _, destination):
+            return str(destination)
+
     def schema_tables(self, path):
         with self._open(path) as (db, catalog, _):
             return registered_tables(db, catalog)

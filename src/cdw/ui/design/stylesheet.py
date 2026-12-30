@@ -146,7 +146,8 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QToolTip, QToolTip[cdwSurface="popup"] {{ background: {tooltip_bg}; color: {tooltip_text}; border: none; border-radius: {popup_radius}px; padding: {padding_y}px; }}
 QMenu {{ background: {surface}; color: {text}; border: none; border-radius: {popup_radius}px; }}
-QMenu[cdwHeaderMenu="true"] {{ border: {border_width}px solid {control_outline}; padding: {header_gap}px; }}
+QMenu[cdwCommandMenu="true"] {{ border: {border_width}px solid {control_outline}; padding: {header_gap}px; }}
+QMenu[cdwCommandMenu="true"]::separator {{ height: {border_width}px; background: {border}; margin: {header_gap}px; }}
 QMenu::item:selected {{ background: {selection}; color: {selection_text}; }}
 QMenu::item:disabled {{ color: {disabled_text}; background: {disabled_bg}; }}
 QTreeWidget::item:disabled {{ color: {disabled_text}; }}

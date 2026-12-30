@@ -257,18 +257,30 @@ def define_table(db, catalog, schema, previous):
         sequence_id = _create_table(db, catalog, table, columns, schema.primary_key)
     else:
         sequence_id = previous.sequence_id
-        current = read_schema(db, catalog, schema.name, allow_unmanaged=True)
-        if current != previous or schema.name != previous.name:
+        current = read_schema(db, catalog, previous.name, allow_unmanaged=True)
+        if current != previous:
             raise _invalid()
-        comment = _comment(db, catalog, schema.name)[0] or ""
+        rename = schema.name != current.name
+        if rename and db.execute("""SELECT 1 FROM information_schema.tables
+                WHERE table_catalog=? AND table_schema=? AND lower(table_name)=?""",
+                [catalog, MAIN_SCHEMA, schema.name]).fetchone():
+            raise CdwError(ErrorCode.STORAGE_FAILED, tr("schema.exists"))
+        comment = _comment(db, catalog, current.name)[0] or ""
         if current.revision:
             comment = comment.rpartition("\n")[0]
-            reuse_indexes = (current.keys.unique_columns == schema.keys.unique_columns
+            # DuckDB requires dependent indexes to be dropped before a rename.
+            reuse_indexes = (not rename and current.keys.unique_columns == schema.keys.unique_columns
                              and current.keys.key_match == schema.keys.key_match
                              and current.indexes == schema.indexes)
             if not reuse_indexes:
                 for idx, _, _ in _indexes(current):
                     db.execute(f"DROP INDEX {qualified(catalog, MAIN_SCHEMA, idx)}")
+        if rename:
+            source = qualified(catalog, MAIN_SCHEMA, current.name)
+            try:
+                db.execute(f"ALTER TABLE {source} RENAME TO {ident(schema.name)}")
+            except duckdb.DependencyException as exc:
+                raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.rename_dependency")) from exc
         if schema.columns != current.columns:
             _alter_columns(db, table, current, schema)
         for c in schema.columns:

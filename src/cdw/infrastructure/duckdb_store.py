@@ -14,7 +14,7 @@ from cdw.domain.parsing import ColumnUnit
 from cdw.domain.workspace import CopyFormat, DEFAULT_EXPORT_DELIMITER, ExportFormat, QuerySnapshot, WorkspaceSource, WorkspaceTable
 from cdw.i18n import tr
 from cdw.infrastructure.database_files import DatabaseFiles
-from cdw.infrastructure.duckdb_mutations import execute_change
+from cdw.infrastructure.duckdb_mutations import _target, execute_change
 from cdw.infrastructure.duckdb_queries import QueryExecutor, ResultSelection, SnapshotStore
 from cdw.infrastructure.duckdb_session import DuckDBSession, MAIN_SCHEMA, qualified, quote_literal, quote_identifier
 from cdw.infrastructure.duckdb_writer import CollectionWriter
@@ -134,6 +134,9 @@ class DuckDBStore:
     def create_database(self, path, protected):
         return self._files.create_database(path, protected)
 
+    def schema_destination(self, path):
+        return self._files.schema_destination(path)
+
     def schema_tables(self, path):
         return self._files.schema_tables(path)
 
@@ -141,7 +144,17 @@ class DuckDBStore:
         return self._files.table_schema(path, name, allow_unmanaged=allow_unmanaged)
 
     def save_schema(self, path, schema, previous, protected):
-        return self._files.save_schema(path, schema, previous, protected)
+        catalog = self._session.linked_catalog(Path(path).resolve())
+        old = None
+        if catalog and previous and previous.name != schema.name:
+            old = _target(self._session.engine, (catalog, MAIN_SCHEMA, previous.name))
+        saved = self._files.save_schema(path, schema, previous, protected)
+        if catalog:
+            if old:
+                self._session.record_change(catalog, MAIN_SCHEMA, old.name, dropped=True)
+                self._snapshots.rename_table(old, saved)
+            self._session.record_change(catalog, MAIN_SCHEMA, saved.name)
+        return saved
 
     def read_arrow(self, path, schema, name):
         return self._files.read_arrow(path, schema, name)

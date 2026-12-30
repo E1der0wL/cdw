@@ -12,7 +12,7 @@ from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.ui.pages.base import PageId
 from cdw.ui.preset_delete import CatalogDeleteDialog
 from cdw.ui.option_form import OptionLabel
-from cdw.ui.widgets import CdwMenu
+from cdw.ui.widgets import CdwCommandMenu
 from test_result_workflow_ui import application, idle, modal, window
 from test_sql_presets import command, run, save
 
@@ -98,7 +98,7 @@ def test_trash_combined_and_preset_only(application, window, monkeypatch, sql):
     page.refresh_presets(p.id)
     idle(application, window)
     item = tree.preset_items[p.id]
-    monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[-1])
+    monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, pos: menu.actions()[-1])
 
     def only(d):
         assert d.also is None and d.delete_preset and d.table is None

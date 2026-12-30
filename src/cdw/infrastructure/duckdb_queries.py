@@ -198,6 +198,17 @@ class SnapshotStore:
             for name in (output, source):
                 db.execute(f"DROP TABLE IF EXISTS {name}")
 
+    def rename_table(self, old, schema):
+        # DuckDB assigns a new table OID on ALTER. Rebind only snapshots of
+        # the original object, never another table that reused its name.
+        target = _target(self._session.engine, (old.catalog, old.schema, schema.name))
+        columns = tuple(c.name for c in schema.columns)
+        for key, state in self._snapshots.items():
+            if state.target == old:
+                snapshot = state.snapshot.renamed(schema.name)
+                self._snapshots[key] = replace(state, snapshot=snapshot, target=target,
+                                               complete=state.complete and tuple(snapshot.result.columns) == columns)
+
     def detach_database(self, path):
         # Old tabs must not write into a newly attached file with the same path and table IDs.
         for key, state in self._snapshots.items():

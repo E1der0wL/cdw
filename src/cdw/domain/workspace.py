@@ -2,7 +2,7 @@
 
 from cdw.i18n import tr
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from cdw.domain.sheets import Grid
 
 from cdw.domain.contracts import QueryResult, StorageMode, StorageTarget
+from cdw.domain.sql_names import quote_identifier
 
 DEFAULT_EXPORT_DELIMITER = ","
 INVALID_DELIMITER = tr('domain.workspace.invalid_delimiter')
@@ -42,6 +43,10 @@ class QuerySnapshot:
     editable_file: str = ""
     sheet: bool = False
     main_table: str = ""
+
+    def renamed(self, name):
+        prefix, _, _ = self.editable_table.rpartition(".")
+        return replace(self, title=name, main_table=name, editable_table=f"{prefix}.{quote_identifier(name)}")
 
 
 @dataclass(frozen=True, slots=True)

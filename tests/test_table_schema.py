@@ -59,7 +59,9 @@ def test_data_schema_create_import_reopen_update(application, window, tmp_path, 
     monkeypatch.setattr(CdwFileDialog, "getSaveFileName", lambda *a, **k: (str(path), ""))
     page.create_button.click()
     idle(application, window)
-    assert path.exists() and page.table_combo.count() == 1
+    assert path.exists() and not hasattr(page, "table_combo")
+    assert page.name_edit.isVisible() and page.create_button.isVisible()
+    assert page.refresh_button.isHidden()
     page.name_edit.setText("items")
     monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[1])
     page.import_button.click()
@@ -82,8 +84,11 @@ def test_data_schema_create_import_reopen_update(application, window, tmp_path, 
     page = data.properties
     assert page.original.keys == definition(match=KeyMatch.ANY).keys
     assert page.original.indexes == ("val",)
-    assert page.table_combo.currentData() == "items"
-    assert not page.table_combo.isEnabled() and data.result_tabs.count() == 2
+    assert page.original.name == "items" and data.result_tabs.count() == 2
+    assert page.refresh_button.isVisible() and page.name_edit.isVisible()
+    assert page.name_edit.text() == "items" and not page.name_edit.isReadOnly()
+    assert page.create_button.isHidden()
+    page.refresh_button.click()
     idle(application, window)
     assert page.grid.checked(3) == ("id", "tag")
     assert page.add_button.isVisible()
@@ -212,7 +217,8 @@ def test_schema_import_before_picking_destination(application, window, tmp_path,
     monkeypatch.setattr(CdwFileDialog, picker, lambda *a, **k: (str(target), ""))
     button.click()
     idle(application, window)
-    assert page.save_button.isEnabled() and page.table_combo.currentData() is None
+    assert page.save_button.isEnabled() and page.original is None
+    assert page.path_edit.text() == str(target)
     assert page.name_edit.text() == "copy_items" and page.grid.columns() == draft
     assert page.match_combo.currentData() == KeyMatch.ANY
     assert page.grid.checked(3) == original.keys.unique_columns and page.grid.checked(4) == ("amount",)
@@ -865,3 +871,74 @@ def test_properties_ddl_preserves_data_and_rejects_stale_edits(service, tmp_path
     assert service.table_schema(path, "items") == saved
     service.save_schema(path, stage("ALTER TABLE items DROP COLUMN tag", saved), saved)
     assert rows(path) == [(7, 5)]
+
+
+def test_properties_rename_follows_open_data_and_warns_about_references(application, window, tmp_path, monkeypatch):
+    from test_sql_presets import save
+
+    page, service = window.page(PageId.SQL), window.service
+    path = service.create_database(tmp_path / "rename.duckdb")
+    original = service.save_schema(path, definition())
+    upload(service, Destination(path, "items"), "SELECT 7::BIGINT id, 'one' tag, 4 val")
+    source = PlanSource("src", path=path, schema="main", table="items")
+    service.tasks.save_task(save_task(TaskPlan((source,), destination=Destination(path, "items"))))
+    window.controller.attach_database(path)
+    idle(application, window)
+    table = next(t for t in page.schema_tree.tables if t.storage_key == path)
+    save(service, f"SELECT * FROM {table.name}", "report")
+    page._open_table(page.schema_tree.linked_items[table.name])
+    idle(application, window)
+    pane = page.result_tabs.current_pane()
+    prop = page.open_schema(path, "items")
+    idle(application, window)
+    assert prop.name_edit.isVisible() and not prop.name_edit.isReadOnly()
+    assert prop.path_edit.isReadOnly() and prop.create_button.isHidden()
+    prop.name_edit.setText("history")
+    page.undo_button.click()
+    assert prop.name_edit.text() == "items" and not prop.dirty
+    page.redo_button.click()
+    assert prop.name_edit.text() == "history" and prop.dirty
+    assert service.table_schema(path, "items") == original
+    prompts = []
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: prompts.append(a[-1]) or CdwMessageBox.No)
+    prop.save_button.click()
+    assert all(value in prompts[0] for value in ("items", "history", "Stats", "report"))
+    assert prop.dirty and service.schema_tables(path) == [("items", True)]
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *a: CdwMessageBox.Yes)
+    prop.save_button.click()
+    idle(application, window)
+    saved = service.table_schema(path, "history")
+    assert saved.indexes == original.indexes and saved.keys == original.keys
+    assert not prop.dirty and page.open_schema(path, "history") is prop
+    assert page.result_tabs.tabText(page.result_tabs.indexOf(pane)) == "history"
+    assert pane.snapshot.main_table == "history" and pane.snapshot.result.rows[0][0] == 7
+    assert [t.display_name for t in page.schema_tree.tables if t.storage_key == path] == ["history"]
+    staged = service.run_editor_sql(None, f"UPDATE {pane.snapshot.editable_table} SET val=9",
+                                    active=(pane.snapshot.id, pane.source_model.grid))
+    assert staged.snapshot.id == pane.snapshot.id and staged.grid.cell(0, 2) == 9
+    assert service.metadata.table_references(path, "history") == ()
+    assert service.metadata.table_references(path, "items") == (("sql", "report"), ("task", "Stats"))
+
+
+def test_schema_rename_checks_conflicts_and_rolls_back_failed_alter(service, tmp_path):
+    path = service.create_database(tmp_path / "collision.duckdb")
+    old = service.save_schema(path, definition())
+    other = service.save_schema(path, TableSchema("taken", (Column("n", "INTEGER"),)))
+    upload(service, Destination(path, "items"), "SELECT 1::BIGINT id, 'one' tag, 4 val")
+    with pytest.raises(CdwError):
+        service.save_schema(path, replace(old, name="taken"), old)
+    assert service.table_schema(path, "taken") == other
+    draft, index = service.stage_schema_sql("ALTER TABLE main.items RENAME TO archived;", "items",
+                                            lambda: old, existing=True)
+    assert draft.name == "archived" and not index
+    bad = replace(draft, columns=(*draft.columns, Column("bad", "INTEGER", required=True)))
+    with pytest.raises(CdwError):
+        service.save_schema(path, bad, old)
+    assert service.table_schema(path, "items") == old
+    assert rows(path) == [(1, "one", 4)]
+    assert service.schema_tables(path) == [("items", True), ("taken", True)]
+    service.save_schema(path, draft, old)
+    with pytest.raises(CdwError):
+        service.save_schema(path, draft, old)
+    with duckdb.connect(path, read_only=True) as db:
+        assert db.execute("FROM archived").fetchall() == [(1, "one", 4)]
