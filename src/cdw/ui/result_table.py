@@ -19,8 +19,9 @@ from cdw.domain.filtering import (
 from cdw.ui.context_menu import Command, show_menu
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
-from cdw.ui.filter_values import GroupedValues, ValueIndex, VirtualValues
+from cdw.ui.filter_values import GroupedValues, TemporalIndex, ValueIndex, VirtualValues
 from cdw.ui.models import ResultTableModel
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.workspace_toolbar import ToolDivider, ToolbarLineEdit
 from cdw.ui.widgets import (
     CdwButton, CdwIconButton, CdwComboBox, CdwPopup, CdwCheckBox, CdwHBoxLayout,
@@ -36,7 +37,6 @@ TEXT = {
     "date": "YYYY-MM-DD", "datetime": "YYYY-MM-DD HH:MM:SS", "time": "HH:MM:SS", "number": tr('ui.result_table.text.number'),
     "text": tr('ui.result_table.text.text'), "regex": tr('ui.result_table.text.regex'),
     "tip": tr('ui.result_table.text.tip'),
-    "year": tr('ui.result_table.text.year'), "month": tr('ui.result_table.text.month'), "day": tr('ui.result_table.text.day'),
 }
 
 
@@ -55,15 +55,17 @@ class ViewChoices:
     result: QueryResult
     column: int
     values: tuple
-    index: ValueIndex | None
+    index: ValueIndex | TemporalIndex | None
 
 
 def column_choices(result, column):
     values = (result.cell(i, column) for i in range(len(result.rows)))
     kind = result.kinds[column]
     values = distinct_values(values, kind)
-    limit = 10000 if kind in (ColumnKind.DATE, ColumnKind.DATETIME) else ColumnFilterPopup.TREE_VALUE_LIMIT
-    index = ValueIndex.build(values) if len(values) > limit else None
+    if kind in ColumnFilterPopup.TEMPORAL_KINDS:
+        index = TemporalIndex.build(values, kind)
+    else:
+        index = ValueIndex.build(values) if len(values) > ColumnFilterPopup.TREE_VALUE_LIMIT else None
     return ViewChoices(result, column, values, index)
 
 
@@ -668,8 +670,8 @@ class ColumnFilterPopup(CdwPopup):
             label = (ColumnFilterPopup.TEMPORAL_OPERATOR_LABELS.get(operator, ColumnFilterPopup.OPERATOR_LABELS[operator])
                      if self.kind in ColumnFilterPopup.TEMPORAL_KINDS else ColumnFilterPopup.OPERATOR_LABELS[operator])
             self.operator_combo.addItem(label, operator.value)
-        self.lower_edit = CdwLineEdit(theme=self.theme)
-        self.upper_edit = CdwLineEdit(theme=self.theme)
+        self.lower_edit = TemporalEdit(kind=self.kind, theme=self.theme)
+        self.upper_edit = TemporalEdit(kind=self.kind, theme=self.theme)
         self.boolean_combo = CdwComboBox(theme=self.theme)
         self.boolean_combo.setMinimumContentsLength(4)
         for label, value in ColumnFilterPopup.BOOLEAN_CHOICES:
@@ -717,11 +719,11 @@ class ColumnFilterPopup(CdwPopup):
         batch.addStretch()
         content.addLayout(batch)
         selected = self.initial_filter.selected_keys
-        if choices.index:
+        if isinstance(choices.index, ValueIndex):
             self.values_tree = VirtualValues(self.values, selected, self.theme, choices.index)
             self.values_tree.model().dataChanged.connect(self._update_counts)
         else:
-            self.values_tree = GroupedValues(self.values, self.kind, selected, TEXT, self.theme)
+            self.values_tree = GroupedValues(self.values, selected, choices.index, self.theme)
             self.value_items = self.values_tree.value_items
             # Checking a date group can change thousands of descendants at once.
             self._sync_timer = QTimer(self, singleShot=True)
@@ -775,8 +777,13 @@ class ColumnFilterPopup(CdwPopup):
         style = self.theme.current
         self.layout().activate()
         height = style.metric("filter_popup_height") if self.selection_button.isChecked() else self.sizeHint().height()
+        width = style.metric("filter_popup_width")
+        if self.kind in self.TEMPORAL_KINDS:
+            width += style.metric("field_button_width")
+            if self.selection_button.isChecked():
+                height += style.metric("filter_values_height")
         screen = self.screen().availableGeometry()
-        self.resize(min(style.metric("filter_popup_width"), screen.width()), min(height, screen.height()))
+        self.resize(min(width, screen.width()), min(height, screen.height()))
         if self.isVisible():
             self.move(max(screen.left(), min(self.x(), screen.right() + 1 - self.width())),
                       max(screen.top(), min(self.y(), screen.bottom() + 1 - self.height())))

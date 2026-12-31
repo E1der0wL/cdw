@@ -133,6 +133,26 @@ def test_prefix_spacing_is_explicit_and_survives_editing(application, window):
         dialog.reject()
 
 
+def test_default_picker_switches_between_time_path_and_text(application, window):
+    dialog = ParameterEdit(Parameter("clock", kind="time", default="10:11:12.345678+09:00"), window)
+    dialog.show()
+    try:
+        field = dialog.default
+        assert field.action_button.isVisible()
+        field.action_button.click()
+        picker = application.activePopupWidget()
+        assert picker.calendar is None
+        picker.clock[0].setCurrentIndex(13)
+        picker.apply_button.click()
+        assert field.text() == "13:11:12.345678+09:00"
+        dialog.kind.setCurrentIndex(dialog.kind.findData("file"))
+        assert field.action_button.isVisible() and field.kind == "file"
+        dialog.kind.setCurrentIndex(dialog.kind.findData("text"))
+        assert field.action_button.isHidden() and not field.textMargins().right()
+    finally:
+        dialog.reject()
+
+
 def test_mapping_default_follows_row_changes(application, window):
     param = Parameter("mode", kind="mapping", options=(("전체", "-a"), ("실행", "-u all -r")),
                       default="-u all -r")

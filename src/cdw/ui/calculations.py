@@ -18,6 +18,7 @@ from cdw.ui.design.spec import LayoutRole
 from cdw.ui.option_form import OptionValue
 from cdw.ui.query_assist import AssistedQueryEditor
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.widgets import (
     CdwCheckBox, CdwComboBox, CdwDoubleSpinBox, CdwHBoxLayout, CdwLineEdit, CdwPlainTextEdit, CdwWidget,
 )
@@ -160,7 +161,7 @@ class CalculationFields:
         self.python.setPlainText("def calculate(row):\n    return ")
         self.formula = CdwLineEdit(theme=theme)
         self.formula.setPlaceholderText(tr("sheet.example"))
-        self.fixed = CdwLineEdit(theme=theme)
+        self.fixed = TemporalEdit(theme=theme)
         self.env = CdwLineEdit(theme=theme)
         self.env.setPlaceholderText(tr("calc.variable"))
         self.info = combo(INFO)
@@ -274,6 +275,11 @@ class CalculationFields:
         self.amount.valueChanged.connect(self._preview_date)
         self.unit.currentIndexChanged.connect(self._preview_date)
         self.dtype.currentTextChanged.connect(self._preview_date)
+        for field in (self.fixed, self.condition.yes.literal, self.condition.no.literal):
+            self.dtype.currentTextChanged.connect(field.set_dtype)
+            field.set_dtype(self.selected_type())
+        self.condition.column.currentTextChanged.connect(self._condition_type)
+        self._condition_type()
         self.preview.theme.changed.connect(self._preview_date)
         self._sync()
         if spec:
@@ -315,6 +321,10 @@ class CalculationFields:
             if selected in self.columns:
                 self.source.setCurrentText(selected)
         self._source_changed()
+        self._condition_type()
+
+    def _condition_type(self):
+        self.condition.operand.literal.set_dtype(self.types.get(self.condition.column.currentText(), ""))
 
     def _source_editable(self):
         # Before the first preview, the available names may only contain earlier calculations.

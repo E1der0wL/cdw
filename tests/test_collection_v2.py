@@ -19,7 +19,7 @@ from cdw.domain.contracts import (
     CdwError, CommandMode, CommandSpec, ErrorCode, ExecutionPolicy, OutputFormat,
     Preset, QueryPolicy, StorageMode, StorageTarget,
 )
-from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
+from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ListSpec, ParseSpec
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.unit_rules import UnitRules
 from cdw.domain.value_mappings import ValueMapping
@@ -52,6 +52,29 @@ def test_delimited_output_has_the_requested_shape(raw, parsing, delimiter, colum
     frame = OutputParser().parse(raw.encode("utf-8"), preset)
     assert tuple(frame.columns) == columns
     assert tuple(frame.iter_rows()) == rows
+
+
+def test_whitespace_header_keeps_the_rest_of_the_line_in_the_last_column():
+    raw = "\r\n name   status   tags \r\n alpha ready\t  red  green blue  \r\n beta pending   yellow\n"
+    policy = ParseSpec(delimiter_mode=DelimiterMode.WHITESPACE, default_rules=True)
+    frame = OutputParser().parse(raw.encode(), collection_preset(raw, parsing=policy))
+    assert frame.columns == ["name", "status", "tags"]
+    assert frame.rows() == [("alpha", "ready", "red  green blue"), ("beta", "pending", "yellow")]
+    policy = replace(policy, column_types={"tags": ListSpec(" ")})
+    frame = OutputParser().parse(raw.encode(), collection_preset(raw, parsing=policy))
+    assert frame["tags"].to_list() == [["red", "green", "blue"], ["yellow"]]
+
+
+@pytest.mark.parametrize("raw, options", [
+    ("name tags\nmissing\n", {}),
+    ("name tags\nalpha a b\n", {"column_mode": ColumnCountMode.FIXED, "column_count": 2}),
+    ("alpha a\nbeta a b\n", {"has_header": False}),
+])
+def test_whitespace_still_checks_missing_fields_and_strict_widths(raw, options):
+    policy = ParseSpec(delimiter_mode=DelimiterMode.WHITESPACE, **options)
+    with pytest.raises(CdwError) as failure:
+        OutputParser().parse(raw.encode(), collection_preset(raw, parsing=policy))
+    assert failure.value.code is ErrorCode.PARSE_FAILED
 
 
 def test_string_policy_preserves_identifiers_and_date_text():

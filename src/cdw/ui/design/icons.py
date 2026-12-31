@@ -20,6 +20,7 @@ class IconName(StrEnum):
     DATABASE_ADD = "database-add"
     MEMORY = "cpu-chip"
     SCHEDULE = "calendar-days"
+    CLOCK = "clock"
     TASKS = "queue-list"
     SETTINGS = "cog-6-tooth"
     PROFILE = "user-circle"
@@ -90,6 +91,7 @@ WINDOW_PATHS = {
 
 # Original CDW paths use the same 24-unit grid as the bundled icons.
 WORKSPACE_PATHS = {
+    IconName.CLOCK: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
     IconName.COPY: "M8 8h12v13H8zM4 16V3h12v2",
     IconName.CUT: ("M9 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
                    "M8.5 8.5 21 20M8.5 15.5 21 4"),

@@ -10,6 +10,7 @@ from cdw.i18n import tr
 from cdw.ui.calculations import CalculationFields
 from cdw.ui.option_form import OptionForm
 from cdw.ui.row_editor import RowEditor
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwWidget
 
@@ -79,8 +80,9 @@ def field_value(widget):
 
 class FieldRows(RowEditor):
     """An ordered list of typed tuples, without delimiter-based parsing."""
-    def __init__(self, theme, choices, values, *, title, headers, batch=False):
+    def __init__(self, theme, choices, values, *, title, headers, batch=False, value_schema=None):
         super().__init__(theme=theme, title=title, headers=headers, batch=batch)
+        self.value_schema = value_schema
         self.choices = choices
         for row in values or [()]:
             self.add(row)
@@ -95,7 +97,11 @@ class FieldRows(RowEditor):
         for index, choices in enumerate(self.choices):
             value = values[index] if index < len(values) else None
             if isinstance(choices, str):
-                field = CdwLineEdit(value or "", theme=self.theme)
+                if self.value_schema is not None:
+                    field = TemporalEdit(value or "", theme=self.theme)
+                    field.bind_column(widgets[0], self.value_schema)
+                else:
+                    field = CdwLineEdit(value or "", theme=self.theme)
                 field.setPlaceholderText(choices)
             else:
                 field = combo(self.theme, choices, value)
@@ -190,15 +196,20 @@ class StepForm(CdwWidget):
         self._fixed_rows = self.form.rowCount()
         self._rebuild()
 
-    def _field(self, key, label, options=None, *, multi=False, headers=()):
+    def _field(self, key, label, options=None, *, multi=False, headers=(), value_schema=None):
         saved = self.initial.get(key)
+        if not hasattr(value_schema, "get"):
+            value_schema = None
         if multi:
             field = UniqueColumns(saved or (), theme=self.theme, title=label, all_when_empty=self.kind == "join")
             field.set_columns(options)
         elif headers:
-            field = FieldRows(self.theme, options, saved, title=label, headers=headers)
+            field = FieldRows(self.theme, options, saved, title=label, headers=headers, value_schema=value_schema)
         elif options is not None:
             field = combo(self.theme, options, saved)
+        elif value_schema is not None:
+            field = TemporalEdit(str(saved or ""), theme=self.theme)
+            field.bind_column(self.fields["column"], value_schema, element=self.kind == "list")
         else:
             field = CdwLineEdit(str(saved or ""), theme=self.theme)
         self.fields[key] = field
@@ -285,7 +296,7 @@ class StepForm(CdwWidget):
     def _build_filter(self, schema):
         cols = tuple(schema)
         self._field("any", tr("plan.condition"), {False: tr("plan.all_cond"), True: tr("plan.any_cond")})
-        self._field("conditions", tr("plan.filter"), [cols, OPS, tr("plan.value")],
+        self._field("conditions", tr("plan.filter"), [cols, OPS, tr("plan.value")], value_schema=schema,
             headers=(tr("sheet.name"), tr("plan.condition"), tr("plan.value")))
 
     def _build_sort(self, schema):
@@ -319,7 +330,7 @@ class StepForm(CdwWidget):
             column.setPlaceholderText(tr("list.no_column"))
             column.setEnabled(False)
         operation = self._field("operation", tr("list.method"), LIST_OPERATIONS)
-        self._field("value", tr("plan.value"))
+        self._field("value", tr("plan.value"), value_schema=schema)
         self._field("piece", tr("plan.piece")).setPlaceholderText("1")
         self._field("separator", tr("list.separator")).setPlaceholderText(tr("list.join_hint"))
         self._field("label", tr("plan.output"))
@@ -343,8 +354,8 @@ class StepForm(CdwWidget):
         cols = tuple(schema)
         self._field("column", tr("plan.axes"), cols)
         if self.kind == "replace":
-            self._field("old", tr("plan.before"))
-        self._field("value", tr("plan.after"))
+            self._field("old", tr("plan.before"), value_schema=schema)
+        self._field("value", tr("plan.after"), value_schema=schema)
 
     def _build_calculate(self, schema):
         self.calculation = CalculationFields(self.form, schema, self.theme, self.initial.get("calculation"),

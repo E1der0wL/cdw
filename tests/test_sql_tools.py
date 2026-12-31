@@ -55,6 +55,22 @@ def test_composite_and_using_sql(choose_db):
         assert choose_db.sql(join_sql("jobs", step)).columns == ["site_a"]
 
 
+def test_filter_value_picker_follows_selected_column(application, window):
+    dialog = StepDialog("filter", {"jobs": {"name": "VARCHAR", "start": "TIMESTAMP", "day": "DATE"}},
+                        dict(input="jobs", name="selected"), window)
+    dialog.show()
+    try:
+        column, _, field = dialog.fields["conditions"].rows[0]
+        assert field.action_button.isHidden()
+        for name, kind in (("start", "datetime"), ("day", "date")):
+            column.setCurrentIndex(column.findData(name))
+            assert field.kind == kind and not field.action_button.isHidden()
+        column.setCurrentIndex(column.findData("name"))
+        assert field.action_button.isHidden()
+    finally:
+        dialog.reject()
+
+
 def test_join_inputs_defaults_and_one_tab_submission(application, window):
     dialog = StepDialog("join", {"jobs": {"id": "BIGINT", "dept": "VARCHAR"},
                                  "owners": {"id": "BIGINT", "dept": "VARCHAR", "team": "VARCHAR"}},

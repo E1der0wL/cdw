@@ -90,6 +90,11 @@ QPlainTextEdit[cdwInlinePreview="true"] {{ background: transparent; border: none
     padding: {padding_y}px {field_text_inset}px; }}
 QDialogButtonBox[cdwOptions="true"] {{ button-layout: 1; }}
 QTableView, QTreeView {{ outline: none; }}
+QCalendarWidget QWidget#qt_calendar_navigationbar {{ background: {surface}; }}
+QCalendarWidget QToolButton {{ color: {text}; background: {surface}; border: none; padding: {padding_y}px; }}
+QCalendarWidget QToolButton:hover {{ background: {selection}; }}
+QCalendarWidget QTableView {{ border: none; padding: 0; selection-background-color: {selection};
+    selection-color: {selection_text}; }}
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {table_grid}; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView[cdwManaged="true"] {{ border: none; border-radius: 0; padding: 0; }}

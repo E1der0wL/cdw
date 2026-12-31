@@ -6,6 +6,7 @@ from cdw.domain.calculations import CalculationSchema, operation_kind
 from cdw.ui.calculations import CalculationDialog
 from cdw.ui.design.spec import DialogSize
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.widgets import CdwComboBox, CdwLineEdit
 
 
@@ -57,6 +58,11 @@ class SheetPrompts:
                     widget.setInsertPolicy(CdwComboBox.NoInsert)
                 widget.addItems(choices)
                 widget.setCurrentText(default)
+            elif title == "fill":
+                selection = self.pane.view.selectionModel().selection()
+                kinds = {self.pane.proxy.kind(col) for span in selection
+                         for col in range(span.left(), span.right() + 1)}
+                widget = TemporalEdit(default, kind=next(iter(kinds)) if len(kinds) == 1 else None, theme=self.theme)
             else:
                 widget = CdwLineEdit(theme=self.theme)
                 widget.setText(default)

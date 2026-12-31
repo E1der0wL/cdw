@@ -9,6 +9,7 @@ from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.schedule_presentation import SchedulePresentation
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.widgets import (
     CdwButton, CdwComboBox, CdwDialog, CdwDialogButtonBox, CdwDoubleSpinBox,
     CdwFormLayout, CdwHBoxLayout, CdwLabel, CdwLineEdit, CdwDialogScrollArea,
@@ -82,9 +83,9 @@ class ScheduleDialog(CdwDialog):
         self.interval_unit.setCurrentIndex(1)
         period.addWidget(self.interval_spin, 1)
         period.addWidget(self.interval_unit)
-        self.anchor_edit = CdwLineEdit(theme=self.theme)
-        self.once_edit = CdwLineEdit(theme=self.theme)
-        self.clock_edit = CdwLineEdit(self.DEFAULT_WALL_TIME, theme=self.theme)
+        self.anchor_edit = TemporalEdit(kind="datetime", theme=self.theme)
+        self.once_edit = TemporalEdit(kind="datetime", theme=self.theme)
+        self.clock_edit = TemporalEdit(self.DEFAULT_WALL_TIME, kind="time", theme=self.theme)
         self.anchor_edit.setObjectName("schedule_anchor")
         self.once_edit.setObjectName("schedule_once")
         self.clock_edit.setObjectName("schedule_clock")

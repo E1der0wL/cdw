@@ -848,10 +848,11 @@ class CdwSidebarSplitterHandle(CdwSectionSplitterHandle):
     def paintEvent(self, event):
         painter = QPainter(self)
         style = self.theme.current
-        middle = self.rect().center().x()
-        painter.fillRect(self.rect(), style.colors["page_background"])
-        painter.fillRect(QRect(0, 0, middle, self.height()), style.colors["sidebar"])
-        _paint_divider(painter, self.rect(), Qt.Vertical, style, padding_metric="zero", active=self.isEnabled() and self.underMouse())
+        # Keep the entire resize target on the navigation side of the page margin.
+        painter.fillRect(self.rect(), style.colors["sidebar"])
+        width = style.metric("border")
+        color = "accent" if self.isEnabled() and self.underMouse() else "border"
+        painter.fillRect(self.width() - width, 0, width, self.height(), style.colors[color])
         painter.end()
 
 

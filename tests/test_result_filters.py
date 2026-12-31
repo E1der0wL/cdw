@@ -1,12 +1,12 @@
 """Public filtering contracts and actual header/popup interactions."""
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import os
 from pathlib import Path
 
 import pytest
-from qtpy.QtCore import Qt
+from qtpy.QtCore import QDate, Qt
 from qtpy.QtGui import QColor, QFontDatabase, QFontMetrics
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
@@ -22,6 +22,7 @@ from cdw.domain.filtering import (
 from cdw.ui.design.manager import ThemeManager
 from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import ResultTablePane
+from cdw.ui.temporal import TemporalPicker
 
 
 @pytest.fixture(scope="module")
@@ -320,6 +321,73 @@ def test_date_tree_year_month_day_selection_and_timestamps(pane_factory):
     year.setCheckState(0, Qt.Checked)
     QTest.mouseClick(popup.apply_button, Qt.LeftButton)
     assert pane.row_indices() == (1, 2, 3)
+
+
+@pytest.mark.parametrize("dtype, start, step, labels", [
+    ("DATE", date(2026, 1, 1), timedelta(days=1), ("2026년", "01월", "01일")),
+    ("TIME", datetime(2026, 1, 1, 9), timedelta(seconds=1), ("09시", "00분", "00초")),
+    ("TIMESTAMP", datetime(2026, 1, 1, 9), timedelta(seconds=1),
+     ("2026년", "01월", "01일", "09시", "00분", "00초")),
+])
+def test_large_temporal_filters_keep_lazy_tree_and_selection(pane_factory, dtype, start, step, labels):
+    data = [start + i * step for i in range(10001)]
+    if dtype == "TIME":
+        data = [stamp.time() for stamp in data]
+    pane = pane_factory([(value,) for value in data], types=(dtype,))
+    popup = pane.open_filter(0)
+    root = popup.values_tree.topLevelItem(0)
+    assert root.childCount() == 0
+    popup.select_all.click()
+    item = root
+    for label in labels:
+        assert item.text(0) == label
+        if label != labels[-1]:
+            item.setExpanded(True)
+            item = item.child(0)
+    item.setCheckState(0, Qt.Checked)
+    assert root.checkState(0) == Qt.PartiallyChecked
+    popup.apply_button.click()
+    assert pane.row_indices() == (0,)
+
+
+def test_search_in_a_temporal_branch_only_checks_matches(pane_factory):
+    values = ["2026-01-02 12:45:01", "2026-01-02 12:45:02", "2026-01-02 13:00:00", None]
+    pane = pane_factory([(v,) for v in values], types=("TIMESTAMP",))
+    popup = pane.open_filter(0)
+    popup.select_all.click()
+    popup.search_edit.setText("12:45")
+    popup.values_tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+    popup.search_edit.clear()
+    assert popup.values_tree.counts() == (2, 4, 2)
+    popup.apply_button.click()
+    assert pane.row_indices() == (0, 1)
+
+
+@pytest.mark.parametrize("dtype, expected", [
+    ("DATE", "2028-02-29"), ("TIME", "15:04:05"), ("TIMESTAMP", "2028-02-29 15:04:05"),
+])
+def test_temporal_pickers_in_both_range_fields(application, pane_factory, dtype, expected):
+    pane = pane_factory([(expected,)], types=(dtype,))
+    popup = pane.open_filter(0)
+    popup.operator_combo.setCurrentIndex(popup.operator_combo.findData("between"))
+    application.processEvents()
+    for edit in (popup.lower_edit, popup.upper_edit):
+        assert edit.action_button.isVisible()
+        assert edit.action_button.geometry().right() == edit.rect().right()
+        QTest.mouseClick(edit.action_button, Qt.LeftButton)
+        picker = application.activePopupWidget()
+        assert isinstance(picker, TemporalPicker)
+        if picker.calendar:
+            picker.calendar.setSelectedDate(QDate(2028, 2, 29))
+        for box, n in zip(picker.clock, (15, 4, 5)):
+            box.setCurrentIndex(n)
+        QTest.mouseClick(picker.apply_button, Qt.LeftButton)
+        assert popup.isVisible() and edit.text() == expected
+    popup.lower_edit.action_button.click()
+    QTest.keyClick(application.activePopupWidget(), Qt.Key_Escape)
+    assert popup.lower_edit.text() == expected and popup.isVisible()
+    popup.apply_button.click()
+    assert not popup.isVisible() and pane.row_indices() == (0,)
 
 
 def test_empty_result_keeps_schema_and_keyboard_sort_controls(application, pane_factory):

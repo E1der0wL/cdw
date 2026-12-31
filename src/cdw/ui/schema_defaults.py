@@ -7,6 +7,7 @@ from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, DialogSize, LayoutRole
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwIconButton, CdwLineEdit, CdwWidget
 
 
@@ -45,7 +46,7 @@ class DefaultCell(CdwWidget):
         for kind, label in ((DefaultKind.NONE, tr("schema.none")), (DefaultKind.FIXED, tr("schema.fixed")),
                             (DefaultKind.CURRENT_TIME, tr("schema.current_time")), (DefaultKind.AUTO, tr("schema.auto"))):
             self.kind.addItem(label, kind)
-        self.value = CdwLineEdit(self, theme=theme)
+        self.value = TemporalEdit(parent=self, theme=theme)
         self.value.setAccessibleName(tr("schema.fixed"))
         self.value.setPlaceholderText(tr("schema.default"))
         self.options = CdwIconButton(tr("schema.auto_options"), self, icon=IconName.MORE,
@@ -71,6 +72,7 @@ class DefaultCell(CdwWidget):
 
     def _types(self, text):
         dtype = text.strip().upper()
+        self.value.set_dtype(dtype)
         self.kind.model().item(self.kind.findData(DefaultKind.CURRENT_TIME)).setEnabled(dtype in TIME_TYPES)
         self._integer = dtype in AUTO_TYPES
         self.set_unique(getattr(self, "_unique", False))

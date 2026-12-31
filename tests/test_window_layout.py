@@ -117,6 +117,8 @@ def test_pages_apply_outer_margin_once(application, window):
         window.show_page(key)
         page = window.page(key)
         application.processEvents()
+        # A page transition briefly paints the previous page at a sliding offset.
+        wait_for(lambda: not window.pages.transition.running)
         margin = window.theme.current.metric("page_margin")
         assert page.page_layout.contentsMargins() == QMargins(margin, margin, margin, margin)
         assert page.overview.geometry() == page.rect().adjusted(margin, margin, -margin, -margin)
@@ -125,6 +127,14 @@ def test_pages_apply_outer_margin_once(application, window):
         image = page.grab().toImage()
         colors = window.theme.current.colors
         y = margin + 16
+        shell = window.shell_splitter
+        frame = shell.grab().toImage()
+        left = shell.handle(1).geometry().right() + 1
+        assert frame.pixelColor(left - 1, y).name() in (colors["border"], colors["accent"])
+        for start, direction in ((left, 1), (frame.width() - 1, -1)):
+            assert all(frame.pixelColor(start + direction * x, y).name() == colors["page_background"]
+                       for x in range(margin)), (key, start)
+            assert frame.pixelColor(start + direction * margin, y).name() == colors["border"]
         assert image.pixelColor(margin - 1, y).name() == colors["page_background"]
         assert image.pixelColor(margin, y).name() == colors["border"]
         assert image.pixelColor(margin + 1, y).name() == colors["window"]

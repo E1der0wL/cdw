@@ -10,6 +10,7 @@ from qtpy.QtGui import QColor, QTextLayout
 from qtpy.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from cdw.ui.models import ResultTableModel
+from cdw.ui.temporal import PICKERS, TemporalEdit
 from cdw.ui.widgets import CdwLineEdit
 
 
@@ -19,7 +20,9 @@ class TextCellEditor(QStyledItemDelegate):
     modified = Signal()
 
     def createEditor(self, parent, option, index):
-        editor = CdwLineEdit(parent)
+        model = index.model()
+        kind = model.kind(index.column()) if hasattr(model, "kind") else None
+        editor = TemporalEdit(parent=parent, kind=kind) if kind in PICKERS else CdwLineEdit(parent)
         editor.setMaxLength(2_147_483_647)
         editor.setMinimumHeight(0)
         alignment = index.data(Qt.TextAlignmentRole)

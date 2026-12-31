@@ -114,9 +114,18 @@ class OutputParser:
     @staticmethod
     def _rows(text, preset):
         if preset.parsing.delimiter_mode is DelimiterMode.WHITESPACE:
+            policy = preset.parsing
+            use_header_width = policy.has_header and policy.column_mode is ColumnCountMode.DYNAMIC
+            splits = -1
             for number, line in enumerate(io.StringIO(text, newline=None), 1):
-                if row := line.split():
-                    yield number, row
+                row = line.rstrip().split(None, splits)
+                if not row:
+                    continue
+                if use_header_width and splits == -1:
+                    # The first nonblank line defines the fields. Keep the final
+                    # field intact, including any whitespace inside its value.
+                    splits = len(row) - 1
+                yield number, row
         else:
             reader = csv.reader(io.StringIO(text, newline=""), delimiter=preset.csv_delimiter, strict=True)
             for row in reader:

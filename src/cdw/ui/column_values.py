@@ -7,6 +7,7 @@ from cdw.i18n import tr
 from cdw.ui.design.spec import LayoutRole
 from cdw.ui.result_table import ColumnFilterPopup
 from cdw.ui.row_editor import RowEditor
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwLineEdit, CdwWidget
 
 
@@ -68,7 +69,7 @@ class ValueField(CdwWidget):
         if nullable:
             self.kind.addItem("NULL", "null")
         self.column = column_picker(columns, theme)
-        self.literal = CdwLineEdit(theme=theme)
+        self.literal = CdwLineEdit(theme=theme) if part else TemporalEdit(theme=theme)
         self.literal.setPlaceholderText(tr("args.text") if part else tr("calc.value"))
         if not part:
             self.row.addWidget(self.kind)

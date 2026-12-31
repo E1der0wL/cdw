@@ -14,6 +14,7 @@ from cdw.ui.option_form import OptionForm, OptionHeading, OptionLabel, OptionVal
 from cdw.ui.sql_tools.form import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
 from cdw.ui.result_actions import ResultActionDialog
+from cdw.ui.temporal import PICKERS, TemporalEdit, TemporalPicker, configure_picker
 from cdw.ui.widgets import (
     CdwCheckBox, CdwComboBox, CdwFormLayout, CdwLineEdit, CdwPathEdit, CdwPlainTextEdit,
     CdwDialogScrollArea, CdwVBoxLayout, CdwWidget,
@@ -63,6 +64,24 @@ class _OptionRows(FieldRows):
         return self.rows[index - 1][1].text() if index > 0 else ""
 
 
+class _DefaultEdit(CdwPathEdit):
+    def set_kind(self, kind):
+        self.set_path_kind(kind if kind in ("file", "directory") else None)
+        self.temporal_kind = kind if kind in PICKERS else None
+        if self.temporal_kind:
+            configure_picker(self, kind)
+        else:
+            self.action_button.set_icon(IconName.FOLDER)
+            self.action_button.setAccessibleName(tr("common.choose"))
+            self.action_button.setToolTip(tr("common.choose"))
+
+    def _browse(self):
+        if self.temporal_kind:
+            TemporalPicker(self, self.temporal_kind).open_at_field()
+        else:
+            super()._browse()
+
+
 class ParameterEdit(ResultActionDialog):
     def __init__(self, parameter, parent, *, option="", existing=()):
         super().__init__(tr("args.edit") if parameter else tr("args.add"), parent, theme=parent.theme)
@@ -82,7 +101,7 @@ class ParameterEdit(ResultActionDialog):
         self.kind.setCurrentIndex(self.kind.findData(parameter.kind))
         self.required = CdwCheckBox(theme=self.theme)
         self.required.setChecked(parameter.required)
-        self.default = CdwPathEdit(parameter.default, kind=None, caption=tr("args.default"), theme=self.theme)
+        self.default = _DefaultEdit(parameter.default, kind=None, caption=tr("args.default"), theme=self.theme)
         self.initial = CdwCheckBox(theme=self.theme)
         self.initial.setChecked(parameter.default == "true")
         self.mapping_default = CdwComboBox(theme=self.theme)
@@ -113,7 +132,7 @@ class ParameterEdit(ResultActionDialog):
         self.form.setRowVisible(self.mapping_default, mapping)
         self.form.setRowVisible(self.required, not check)
         self.form.setRowVisible(self.options, mapping)
-        self.default.set_path_kind(kind if kind in ("file", "directory") else None)
+        self.default.set_kind(kind)
         self.default.setPlaceholderText(HINTS.get(kind, ""))
 
     def _submit(self):
@@ -323,6 +342,9 @@ class ParameterFields(CdwWidget):
                 widget.setChecked(value == "true")
             elif p.kind in ("file", "directory"):
                 widget = CdwPathEdit(value, kind=p.kind, caption=p.title, theme=theme)
+            elif p.kind in PICKERS:
+                widget = TemporalEdit(value, kind=p.kind, theme=theme)
+                widget.setPlaceholderText(HINTS[p.kind])
             else:
                 widget = CdwLineEdit(value, theme=theme)
                 widget.setPlaceholderText(HINTS.get(p.kind, LABELS[p.kind] if p.kind != "text" else ""))

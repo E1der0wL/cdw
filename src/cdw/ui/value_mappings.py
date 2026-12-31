@@ -6,6 +6,7 @@ from cdw.domain.value_mappings import ValueMapping, normalize_mappings
 from cdw.i18n import tr
 from cdw.ui.preset_inputs import COLUMN_TYPE_LABELS
 from cdw.ui.row_editor import EditableRows
+from cdw.ui.temporal import TemporalEdit
 from cdw.ui.widgets import CdwComboBox, CdwLineEdit
 
 
@@ -75,7 +76,8 @@ class ValueMappingTable(EditableRows):
         action.addItem(tr("units.custom_value"), "auto")
         for kind, label in COLUMN_TYPE_LABELS.items():
             action.addItem(label, kind)
-        target = CdwLineEdit(theme=self.theme)
+        target = TemporalEdit(theme=self.theme)
+        action.currentIndexChanged.connect(lambda: target.set_kind(action.currentData()))
         target.setEnabled(False)
         action.currentIndexChanged.connect(lambda: target.setEnabled(action.currentData() not in ("null", "zero")))
         for position, field in enumerate((scope, column, source, action, target)):
