@@ -121,11 +121,17 @@ class DatabaseFiles:
         with self._open(path) as (db, catalog, _):
             return table_stamp(db, qualified(catalog, MAIN_SCHEMA, name))
 
+    @contextmanager
+    def edit_source(self, origin, protected):
+        with self._open(origin.path, writing=True, existing=True, protected=protected) as (db, catalog, _):
+            self._require_readable(db, catalog, origin.schema, origin.table, origin.table_id)
+            yield db, catalog
+
     def collect(self, target, sql, parameters, protected, revision=None, *, upload=None, refresh=None, validate_only=False):
         with self._open(target.path, writing=True, existing=True, protected=protected) as (db, catalog, destination):
             with transaction(db):
                 collect_rows(db, catalog, target, sql, parameters, revision, upload=upload, validate_only=validate_only)
-                result = refresh(db) if refresh else str(destination)
+                result = refresh(db, catalog) if refresh else str(destination)
             if not validate_only and self.session.linked_catalog(destination):
                 self.session.record_change(catalog, MAIN_SCHEMA, target.table)
             return result
@@ -141,10 +147,14 @@ class DatabaseFiles:
             db.unregister(alias)
 
     @staticmethod
-    def _require_readable(db, catalog, schema, name, table_id=""):
+    def _require_readable(db, catalog, schema, name, table_id="", *, views=False):
         row = db.execute("""SELECT comment FROM duckdb_tables()
             WHERE database_name=? AND schema_name=? AND table_name=? AND NOT internal AND NOT temporary
             AND schema_name NOT IN (?, ?)""", [catalog, schema, name, INTERNAL_SCHEMA, RESULT_SCHEMA]).fetchone()
+        if row is None and views and not table_id:
+            row = db.execute("""SELECT NULL FROM duckdb_views()
+                WHERE database_name=? AND schema_name=? AND view_name=? AND NOT internal AND NOT temporary
+                AND schema_name NOT IN (?, ?)""", [catalog, schema, name, INTERNAL_SCHEMA, RESULT_SCHEMA]).fetchone()
         if row is None:
             raise CdwError(ErrorCode.NOT_FOUND, str(name))
         identity = catalog_id(row[0]) if schema == MAIN_SCHEMA else ""
@@ -166,7 +176,7 @@ class DatabaseFiles:
 
     def read_arrow(self, path, schema, name, table_id=""):
         with self._open(path) as (db, catalog, _):
-            self._require_readable(db, catalog, schema, name, table_id)
+            self._require_readable(db, catalog, schema, name, table_id, views=True)
             return db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}").fetch_arrow_table()
 
     def write(self, path, name, mode, sql, parameters, protected, keys=None):

@@ -79,7 +79,10 @@ def test_live_editor_completes_diagnoses_and_detaches_without_querying(applicati
     window.controller.attach_database(path)
     idle(application, window)
     editor = page.sql_editor
-    table = page.schema_tree.tables[0].name
+    assert not editor.catalog.tables
+    page.collect()
+    idle(application, window)
+    table = page.table_tree.tables[0].name
     editor.clear()
     editor.setFocus()
     popup = editor.completer.popup()
@@ -102,8 +105,8 @@ def test_live_editor_completes_diagnoses_and_detaches_without_querying(applicati
     assert not page.sql_panel.diagnostic.text() and not editor.extraSelections()
     window.controller.detach_database(str(path))
     idle(application, window)
-    assert not editor.catalog.tables and not page.result_tabs.count()
-    assert editor.catalog.complete("SELECT * FROM jo", 16)[1] == []
+    assert editor.catalog.tables and page.result_tabs.count() == 1
+    assert editor.catalog.complete("SELECT * FROM jo", 16)[1]
 
 
 def test_workspace_completion_distinguishes_sheet_and_original(application, window):

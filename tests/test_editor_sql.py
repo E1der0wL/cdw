@@ -113,7 +113,9 @@ def test_editor_combines_sheet_edits_and_dml_then_uploads_once(application, wind
     idle(application, window)
     table = service.workspace_tables()[0].name
     page = window.page(PageId.SQL)
-    pane = query(application, window, f"SELECT * FROM {table}")
+    page.collect()
+    idle(application, window)
+    pane = page.result_tabs.current_pane()
     model = pane.source_model
     pane.sheet_actions.change(lambda g: g.fill([0], [1], "manual"))
 
@@ -232,16 +234,16 @@ def test_closed_table_edits_are_shared_with_panel_sql_and_undo(application, wind
     assert not page.save_sql_button.isEnabled() and not page.sql_editor.catalog.tables
     page.collect()
     idle(application, window)
-    tabs, tree = page.result_tabs, page.schema_tree
+    tabs, tree = page.result_tabs, page.table_tree
     pane = tabs.current_pane()
     before = pane.source_model.grid[0][0]
-    assert pane.source == preset.qualified_table and tree.TEMP_GROUP not in tree.groups
+    assert pane.source == preset.qualified_table and tree.topLevelItemCount() == 1
     pane.sheet_actions.change(lambda g: g.fill([0], [0], "changed"))
     tabs.closeRequested.emit(0)
     assert tabs.count() == 0 and tabs.table(preset.qualified_table) is pane
     result = query(application, window, "SELECT hostname FROM memory.source.nodes WHERE hostname='changed'")
     assert result.current_result().rows[0] == ("changed",)
-    assert result.label == "nodes_2" and tree.temporary_items[result.label].parent() is tree.groups[tree.TEMP_GROUP]
+    assert result.label == "nodes_2" and tree.temporary_items[result.label].parent() is None
     assert not page.save_sql_button.isEnabled()
     tabs.closeRequested.emit(0)
     page.sql_editor.setPlainText("SELECT * FROM nodes")
@@ -252,7 +254,10 @@ def test_closed_table_edits_are_shared_with_panel_sql_and_undo(application, wind
     assert tabs.count() == 1 and tabs.current_pane() is pane
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
     page.collect()
-    assert not window.controller.busy and tabs.current_pane() is pane
+    idle(application, window)
+    assert tabs.current_pane().label == "nodes_3"
+    assert pane.dirty and pane.source_model.grid[0][0] == "changed"
+    tabs.setCurrentWidget(pane)
     page.undo_button.click()
     assert pane.source_model.grid[0][0] == before
     page.sql_editor.setPlainText("SELECT * FROM nodes_2")

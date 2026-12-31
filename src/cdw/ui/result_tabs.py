@@ -125,6 +125,7 @@ class QueryResultsTabs(CdwTabWidget):
     closeRequested = Signal(int)
     pendingChanged = Signal()
     added = Signal(object)
+    renameRequested = Signal(str)
 
     def new_sheet(self, result=None, title=""):
         name = f"sheet_{title}" if title else "sheet"
@@ -165,32 +166,44 @@ class QueryResultsTabs(CdwTabWidget):
 
     def rename_sheet(self, index):
         pane = self.widget(index)
-        if not isinstance(pane, ResultTab) or pane.source:
+        if not isinstance(pane, ResultTab):
             return
+        if pane.source:
+            self.renameRequested.emit(pane.source)
+            return
+        self.request_name(pane.label, lambda name: self.set_label(pane, name))
+
+    def request_name(self, original, accept):
         dialog = ResultActionDialog(tr("sheet.tab_name"), self, theme=self.theme, compact_form=True)
-        edit = CdwLineEdit(self.tabBar().tabData(index), theme=self.theme)
+        edit = CdwLineEdit(original, theme=self.theme)
         edit.selectAll()
         dialog.form.addRow(tr("sheet.name"), edit)
 
         def apply():
             name = edit.text().strip()
-            used = {n.casefold() for n in self._used_names(pane)}
+            used = {n.casefold() for n in self._used_names() if n != original}
             if not valid_name(name):
                 dialog.feedback.setText(tr("sql.invalid_name"))
                 return
             if name in used:
                 dialog.feedback.setText(tr("sheet.tab_used"))
                 return
-            pane.label = name
-            self.tabBar().setTabData(index, name)
-            self.setTabText(index, name.replace("&", "&&") + (" *" if pane.dirty else ""))
-            self.pendingChanged.emit()
+            if name != original:
+                accept(name)
             dialog.accept()
 
         dialog.finish(tr("plan.apply"), apply)
         edit.setFocus()
         dialog.exec()
         dialog.deleteLater()
+
+    def set_label(self, pane, name):
+        pane.label = name
+        index = self.indexOf(pane)
+        if index >= 0:
+            self.tabBar().setTabData(index, name)
+            self.setTabText(index, name.replace("&", "&&") + (" *" if pane.dirty else ""))
+        self.pendingChanged.emit()
 
     def _used_names(self, exclude=None):
         for pane in self._tables.values():

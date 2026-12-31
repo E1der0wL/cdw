@@ -235,6 +235,8 @@ class SnapshotStore:
                    f"SELECT row_number() OVER () - 1 AS {ordinal}, * FROM {target.sql}")
         cursor = db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {state.table} ORDER BY {ordinal}")
         result = fetch_result(cursor, started, None, paged=True)
+        if state.snapshot.origin:
+            return replace(state.snapshot, result=result, created_at=utc_now())
         return replace(state.snapshot, result=result, created_at=utc_now(), whole_table=True,
                        executed_sql=f"SELECT * FROM {target.sql};", from_editor=False, sheet_inputs=())
 
@@ -242,10 +244,15 @@ class SnapshotStore:
         state = self._snapshots[snapshot.id]
         self._snapshots[snapshot.id] = replace(state, snapshot=snapshot, complete=True, baseline=None)
 
-    def save_grid(self, snapshot, grid, *, upload=None):
+    def save_grid(self, snapshot, grid, *, upload=None, destination=None):
         started = time.monotonic()
         db = self._session.connection(MEMORY_TARGET, create=False)
         state = self._snapshots.get(snapshot.id)
+        original = state
+        if destination is not None:
+            if not state or not state.complete or state.snapshot.result is not snapshot.result:
+                raise CdwError(ErrorCode.STORAGE_FAILED, tr("upload.stale"))
+            state = replace(state, snapshot=snapshot, target=destination)
         if snapshot.sheet:
             if state and not state.snapshot.sheet:
                 raise CdwError(ErrorCode.INVALID_QUERY, tr("data.invalid"))
@@ -285,7 +292,7 @@ class SnapshotStore:
         if not snapshot.sheet:
             self._session.record_change(*state.target.parts)
         saved = replace(snapshot, result=result, created_at=utc_now())
-        self._snapshots[snapshot.id] = _SnapshotState(saved, table, index, state.target if state else None,
+        self._snapshots[snapshot.id] = _SnapshotState(saved, table, index, original.target if original else None,
                                                       bool(state and state.complete), baseline)
         return saved
 

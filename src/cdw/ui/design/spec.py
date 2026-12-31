@@ -71,6 +71,7 @@ class LayoutRole(StrEnum):
     SECTION_HEADER = "section_header"
     PANE_STACK = "pane_stack"
     PANE_CONTENT = "pane_content"
+    PANE_FOOTER = "pane_footer"
     ROW = "row"
     CONTENT = "content"
     PAGE = "page"
@@ -237,6 +238,7 @@ LAYOUTS = MappingProxyType({
     LayoutRole.FLUSH: LayoutRecipe(("zero",) * 4, "zero"),
     LayoutRole.SECTION_HEADER: LayoutRecipe(("zero",) * 4, "header_gap"),
     LayoutRole.PANE_STACK: LayoutRecipe(("border", "pane_title_top", "border", "padding_x"), "zero"),
+    LayoutRole.PANE_FOOTER: LayoutRecipe(("zero", "zero", "zero", "pane_footer"), "zero"),
     LayoutRole.PANE_CONTENT: LayoutRecipe(("pane_inset_x", "zero") * 2, "gap_small"),
     LayoutRole.FIND_BAR: LayoutRecipe(("tool_padding", "header_padding_y") * 2, "header_gap"),
     LayoutRole.EDITOR_TABS: LayoutRecipe(("border", "zero", "border", "border"), "zero"),
@@ -424,5 +426,6 @@ def resolve_style(preferences: AppearanceSettings, spec: StyleSpec = STYLE_SPEC,
     # The panel frame already reserves one border on each side. Match the
     # toolbar's text origin and center line after rounding for the UI scale.
     metrics["pane_inset_x"] = metrics["padding_x"] - metrics["border"]
+    metrics["pane_footer"] = metrics["padding_x"] - (metrics["splitter_handle"] - 1) // 2
     metrics["pane_title_top"] = (metrics["toolbar_height"] - 1) // 2 - (metrics["header_action"] - 1) // 2
     return ResolvedStyle(preferences, mode, MappingProxyType(colors), MappingProxyType(metrics), spec)

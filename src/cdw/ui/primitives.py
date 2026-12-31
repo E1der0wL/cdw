@@ -153,6 +153,7 @@ class CdwCheckBox(StyledWidgetMixin, QCheckBox):
 class CdwButton(StyledWidgetMixin, QPushButton):
     CONTROL = True
     ICON_METRIC = "icon"
+    _keyboard_focus = False
 
     def __init__(self, text="", parent=None, *, variant=ButtonVariant.SECONDARY, icon=None, icon_rotation=0, theme=None):
         super().__init__(text, parent)
@@ -218,9 +219,26 @@ class CdwButton(StyledWidgetMixin, QPushButton):
     def square_extent(self, style):
         return max(self.minimumHeight(), self.iconSize().height() + 2 * style.metric("border"))
 
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        # QSS uses the hover fill for :focus. Keep Qt focus for editing and
+        # shortcuts, but only draw that fill for keyboard navigation.
+        if not self._keyboard_focus:
+            option.state &= ~QStyle.State_HasFocus
+
     def event(self, event):
+        kind = event.type()
+        if kind == QEvent.FocusIn:
+            if event.reason() not in (Qt.PopupFocusReason, Qt.ActiveWindowFocusReason):
+                self._keyboard_focus = event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason,
+                                                         Qt.ShortcutFocusReason)
+        elif kind == QEvent.MouseButtonPress:
+            # Clicking an already tab-focused button does not send another FocusIn.
+            self._keyboard_focus = False
+        elif kind == QEvent.KeyPress and event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            self._keyboard_focus = True
         result = super().event(event)
-        if event.type() in ICON_EVENTS and hasattr(self, "theme"):
+        if kind in ICON_EVENTS and hasattr(self, "theme"):
             self._refresh_icon()
         return result
 

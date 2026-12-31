@@ -151,7 +151,7 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     page.refresh_presets()
     idle(application, window)
     assert page.sql_editor.toPlainText() == "SELECT 42"
-    page.schema_tree.itemDoubleClicked.emit(page.schema_tree.collected[preset.qualified_table], 1)
+    page.table_tree.itemDoubleClicked.emit(page.table_tree.collected[preset.qualified_table], 1)
     idle(application, window)
     assert page.result_tabs.count() == 1
     assert page.sql_editor.toPlainText() == "SELECT 42"
@@ -162,14 +162,17 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
     window.controller.attach_database(path)
     idle(application, window)
     linked = next(iter(page.schema_tree.linked_items))
+    assert page.schema_tree.selectedItems() == [page.schema_tree.linked_items[linked]]
     assert linked.startswith("db_") and linked.endswith('.main."user names"')
     assert page.sql_editor.toPlainText() == "SELECT 42"
-    page.schema_tree.setCurrentItem(page.schema_tree.collected[preset.qualified_table])
-    page.schema_tree.sql_requested.emit(page.schema_tree.currentItem())
+    page.collect()
+    idle(application, window)
+    page.table_tree.setCurrentItem(page.table_tree.collected[preset.qualified_table])
+    page.table_tree.sql_requested.emit(page.table_tree.currentItem())
     assert page.sql_editor.toPlainText() == expected
 
     def join(dialog):
-        dialog.right.setCurrentText("user names")
+        dialog.right.setCurrentText("user_names")
         mode = dialog.fields["mode"]
         assert mode.currentText() == "기준 데이터 모두 유지 LEFT JOIN"
         for key in ("INNER", "RIGHT", "FULL", "ANTI", "SEMI", "LEFT"):
@@ -178,10 +181,10 @@ def test_workspace_joins_preset_and_attached_file(application, window, monkeypat
         dialog.fields["columns"].toggle("username")
 
     sql = helper(application, window, monkeypatch, "join", join)
-    assert 'JOIN' in sql and linked in sql and "memory.source.jobs" in sql
+    assert 'JOIN' in sql and "memory.source.user_names" in sql and "memory.source.jobs" in sql
     page.query_button.click()
     idle(application, window)
-    assert page.result_tabs.count() == 2, window.log_dialog.log_view.toPlainText()
+    assert page.result_tabs.count() == 3, window.log_dialog.log_view.toPlainText()
     model = page.result_tabs.current_pane().source_model
     assert model.rowCount() == 2 and any(model.index(i, 1).data() == "kim" for i in range(2))
 
@@ -194,14 +197,16 @@ def test_merge_same_named_tables_and_block_writes(application, window, monkeypat
             db.execute(f'CREATE TABLE "same table" AS SELECT {index} AS id')
         window.controller.attach_database(path)
         idle(application, window)
+        page.collect()
+        idle(application, window)
     sql = helper(application, window, monkeypatch, "merge", lambda d: None)
     assert "UNION ALL BY NAME" in sql
-    assert all(table.name in sql for table in page.schema_tree.tables)
+    assert all(table.name in sql for table in page.table_tree.tables)
     page.query_button.click()
     idle(application, window)
     model = page.result_tabs.current_pane().source_model
     assert sorted(model.index(i, 0).data() for i in range(model.rowCount())) == ["0", "1"]
-    target = page.schema_tree.tables[0].name
+    target = page.table_tree.tables[0].name
     for write in ("UPDATE x SET y=1", "DROP TABLE x", "INSERT INTO x VALUES (1)",
                   f"/* comment */ WITH c AS (SELECT 1) DELETE FROM {target}",
                   f"SELECT 1; DELETE FROM {target}"):
@@ -211,5 +216,5 @@ def test_merge_same_named_tables_and_block_writes(application, window, monkeypat
     with pytest.raises(CdwError):
         window.service.workspace_columns(None, f"DELETE FROM {target}")
     page.sql_editor.setPlainText("SELECT 'DELETE FROM x;' AS text")
-    assert page.sql_panel.actions.isEnabled() and page.result_tabs.count() == 1
+    assert page.sql_panel.actions.isEnabled() and page.result_tabs.count() == 3
     assert window.service.workspace_columns(None, "SELECT error('must not run')::VARCHAR AS x") == {"x": "VARCHAR"}

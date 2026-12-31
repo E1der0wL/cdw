@@ -132,9 +132,10 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     assert [window.page(PageId.SQL).result_tabs.tabText(i) for i in range(2)] == ["host_inventory", "host_inventory_2"]
     assert first is not second and first.source_model.rowCount() == second.source_model.rowCount() == 5
     root = window.page(PageId.SQL).schema_tree.topLevelItem(0)
-    assert root.text(0) == "메모리" and root.text(1) == "프리셋"
+    assert root.text(1) == "프리셋"
     assert root.child(0).text(1) == "host_inventory"
-    assert root.child(0).child(0).text(1) == "host_inventory" and root.child(0).child(0).text(2) != "—"
+    assert not root.child(0).childCount()
+    assert window.page(PageId.SQL).table_tree.topLevelItem(0).text(1) == "host_inventory"
 
     # Use the column's real button and popup rather than setting a proxy filter.
     QTest.mouseClick(second.header.viewport(), Qt.LeftButton, pos=second.header.button_rect(1).center())
@@ -214,20 +215,22 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     page.result_tabs.setCurrentWidget(saved)
     capture(application, window, "workspace-result-tabs")
 
-    # Recollection replaces the direct view and keeps independent results and their filters.
+    # Each collection adds a new snapshot. Filtered and edited results stay intact.
     QTest.mouseClick(page.collect_button, Qt.LeftButton)
     idle(application, window)
     tabs = page.result_tabs
-    assert tabs.count() == 3 and tabs.current_pane().source == preset.qualified_table
+    assert tabs.count() == 4 and tabs.current_pane().source == preset.qualified_table + "_4"
+    assert tabs.table(preset.qualified_table) is first
     assert tuple(row[0] for row in second.current_result().rows) == expected
     assert tabs.current_pane().source_model.rowCount() == 5
-    tabs.closeRequested.emit(2)
+    tabs.closeRequested.emit(3)
+    tabs.closeRequested.emit(1)
     close = tabs.tabBar().tabButton(0, QTabBar.RightSide)
     QTest.mouseClick(close, Qt.LeftButton)
     idle(application, window)
     assert tabs.count() == 1 and tabs.current_pane() is saved
     query(application, window, check)
-    assert tabs.tabText(1) == "host_inventory_4"
+    assert tabs.tabText(1) == "host_inventory_5"
 
 
 def test_resize_cursor_clears_over_scrollable_page(application, window):
@@ -276,8 +279,8 @@ def test_catalog_keeps_row_selection_without_cell_focus_and_marks_uncollected(ap
     page.collect()
     idle(application, window)
     collected = tree.preset_items[preset.id]
-    assert collected.isExpanded() and collected.childCount() == 1
-    assert collected.child(0) is tree.currentItem() and collected.child(0).childCount()
+    assert not collected.childCount() and collected is tree.currentItem()
+    assert page.table_tree.currentItem().childCount()
     QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=point)
     assert not collected.isExpanded()
 
@@ -431,15 +434,15 @@ def test_close_retains_table_until_explicit_deletion_and_reuses_lowest_available
     tabs.tabBar().moveTab(1, 0)
     tabs.closeRequested.emit(0)
     page = window.page(PageId.SQL)
-    item = page.schema_tree.temporary_items[middle.label]
-    assert item.parent().text(1) == "임시"
+    item = page.table_tree.temporary_items[middle.label]
+    assert item.parent() is None
     assert tabs.count() == 2 and result() is not None
     page._open_table(item)
     assert tabs.current_pane() is middle
     tabs.closeRequested.emit(tabs.currentIndex())
     del middle
-    page.schema_tree.setCurrentItem(item)
-    modal(application, page.drop_button.click, CatalogDeleteDialog, lambda d: None)
+    page.table_tree.setCurrentItem(item)
+    modal(application, page.delete_table_button.click, CatalogDeleteDialog, lambda d: None)
     idle(application, window)
     application.sendPostedEvents(None, QEvent.DeferredDelete)
     assert result() is None
@@ -547,8 +550,8 @@ def test_unfiltered_copy_skips_mapping_and_failed_release_keeps_tab(application,
             raise CdwError(ErrorCode.STORAGE_FAILED)
 
         patch.setattr(window.service, "release_result", unavailable)
-        page.schema_tree.setCurrentItem(page.schema_tree.temporary_items[pane.label])
-        modal(application, page.drop_button.click, CatalogDeleteDialog, lambda d: None)
+        page.table_tree.setCurrentItem(page.table_tree.temporary_items[pane.label])
+        modal(application, page.delete_table_button.click, CatalogDeleteDialog, lambda d: None)
         idle(application, window)
         assert page.result_tabs.current_pane() is pane
         query(application, window, "SELECT 13 AS n")
@@ -590,17 +593,17 @@ def test_stage_sql_and_drop_table(application, window, monkeypatch):
     root = page.schema_tree.topLevelItem(0)
     page.schema_tree.setCurrentItem(root)
     assert not page.drop_button.isEnabled() and not page.detach_action.isEnabled()
-    page.schema_tree.setCurrentItem(root.child(0).child(0))
-    assert page.drop_button.isEnabled()
-    assert page.drop_button.isVisible()
+    page.table_tree.setCurrentItem(page.table_tree.collected[preset.qualified_table])
+    assert page.delete_table_button.isEnabled() and page.delete_table_button.isVisible()
     def table_only(dialog):
-        assert dialog.table == preset.qualified_table
+        assert dialog.table == preset.table_name
         assert dialog.preset is None
 
-    modal(application, page.drop_button.click, CatalogDeleteDialog, table_only)
+    modal(application, page.delete_table_button.click, CatalogDeleteDialog, table_only)
     idle(application, window)
     assert not confirmations
-    assert not page.schema_tree.tables and page.schema_tree.preset_items[preset.id].text(2) == "미수집"
+    assert not page.table_tree.tables and not page.schema_tree.preset_items[preset.id].childCount()
+    page.schema_tree.setCurrentItem(page.schema_tree.preset_items[preset.id])
     assert window.service.get_preset(preset.id).id == preset.id
     assert page.drop_button.isEnabled()
     modal(application, page.drop_button.click, CatalogDeleteDialog, lambda d: None)
@@ -666,8 +669,9 @@ def test_workspace_shortcuts_for_edits_do_not_capture_sql_undo(application, wind
     page = window.page(PageId.SQL)
     window.controller.attach_database(str(path))
     idle(application, window)
-    page.schema_tree.sql_requested.emit(page.schema_tree.currentItem())
-    pane = query(application, window, page.sql_editor.toPlainText())
+    page.collect()
+    idle(application, window)
+    pane = page.result_tabs.current_pane()
     pane.view.setCurrentIndex(pane.proxy.index(0, 1))
     pane.view.setFocus()
     QTest.keyClick(pane.view, Qt.Key_F2)
@@ -718,7 +722,7 @@ def test_invalid_number_keeps_edits_and_protects_unsaved_tab(application, window
     page.result_tabs.closeRequested.emit(0)
     idle(application, window)
     assert page.result_tabs.count() == 0 and pane.dirty
-    page._open_table(page.schema_tree.temporary_items[pane.label])
+    page._open_table(page.table_tree.temporary_items[pane.label])
     assert page.result_tabs.current_pane() is pane and pane.dirty
     query(application, window, "SELECT * FROM source.host_inventory")
     assert page.result_tabs.tabText(0) == "host_inventory_2 *"

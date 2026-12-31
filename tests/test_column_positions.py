@@ -66,8 +66,9 @@ def test_same_positions_dependencies_hidden_and_storage(service, tmp_path):
         assert db.sql("FROM result ORDER BY JOBID").fetchall() == list(preview.rows)
     service.save_preset(preset)
     assert service.get_preset(base.id).parsing.calculations == specs
-    service.collect(base.id)
-    assert service.query(base.id, "FROM " + base.qualified_table).columns == names
+    output = service.collect(base.id)
+    assert output.table_name == base.table_name + "_2"
+    assert service.query(base.id, "FROM source." + output.table_name).columns == names
 
 
 def test_ordered_projection_and_editable_sql(service):

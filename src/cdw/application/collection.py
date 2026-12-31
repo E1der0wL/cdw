@@ -74,12 +74,13 @@ class CollectionRecovery:
             # History is final. Cleanup must never cause the caller to repeat the command.
             logging.getLogger(__name__).warning("Could not clear receipt %s", run_id)
 
-    def complete(self, result: CollectionResult) -> CollectionResult:
+    def complete(self, result: CollectionResult, *, receipt=True) -> CollectionResult:
         for _ in range(2):
             try:
                 self.journal.finish_run(result.run_id, RunState.SUCCEEDED, result.finished_at,
                                         rows=result.inserted_rows, elapsed=result.elapsed_seconds)
-                self._release(result.run_id)
+                if receipt:
+                    self._release(result.run_id)
                 return result
             except CdwError as exc:
                 if exc.code != ErrorCode.STORAGE_FAILED:
@@ -135,9 +136,16 @@ class CollectionService:
         """Run one captured definition even if the saved preset is edited later."""
         run_id = str(uuid4())
         with self._journal.own_run(run_id):
-            return self._collect(run_id, preset, cancel, on_progress)
+            result, _, _ = self._collect(run_id, preset, cancel, on_progress, publish=True)
+            return result
 
-    def _collect(self, run_id, preset, cancel, on_progress):
+    def capture(self, preset, cancel):
+        """Journal a private input without publishing a workspace table."""
+        run_id = str(uuid4())
+        with self._journal.own_run(run_id):
+            return self._collect(run_id, preset, cancel, None, publish=False)
+
+    def _collect(self, run_id, preset, cancel, on_progress, *, publish):
         cancellation = cancel if cancel is not None else threading.Event()
         started = time.monotonic()
         started_at = utc_now()
@@ -170,8 +178,13 @@ class CollectionService:
                         on_progress(Progress(run_id, RunState.PARSING, message, percent))
                 options.update(cancel=cancellation, command_progress=report)
             frame, units = self._parser.parse_with_units(output.stdout, preset, rules, **options)
-            stage(RunState.SAVING)
-            inserted, total = self._recovery.write(preset, frame, run_id, units)
+            if publish:
+                stage(RunState.SAVING)
+                inserted, total = self._recovery.write(preset, frame, run_id, units)
+            else:
+                if cancellation.is_set():
+                    raise CdwError(ErrorCode.CANCELLED)
+                inserted = total = frame.height
             elapsed = time.monotonic() - started
         except _PendingWrite as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, tr("run.receipt_pending")) from exc
@@ -186,4 +199,5 @@ class CollectionService:
                                      elapsed=time.monotonic() - started,
                                      error_code=ErrorCode.INTERNAL.value, details=str(CdwError(ErrorCode.INTERNAL)))
             raise CdwError(ErrorCode.INTERNAL, str(exc)) from exc
-        return self._recovery.complete(CollectionResult(run_id, inserted, total, elapsed, stderr, utc_now()))
+        result = CollectionResult(run_id, inserted, total, elapsed, stderr, utc_now(), preset.table_name)
+        return self._recovery.complete(result, receipt=publish), frame, units

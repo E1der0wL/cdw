@@ -380,6 +380,7 @@ class CollectionResult:
     elapsed_seconds: float
     stderr: str
     finished_at: str
+    table_name: str = ""
 
 
 @dataclass(frozen=True)

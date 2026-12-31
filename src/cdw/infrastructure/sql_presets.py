@@ -6,7 +6,8 @@ import duckdb
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.sql_names import unique_name
 from cdw.i18n import tr
-from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, transaction, qualified
+from cdw.infrastructure.computing import computing
+from cdw.infrastructure.duckdb_session import DuckDBSession
 from cdw.infrastructure.plan_sql import query_body
 
 
@@ -231,21 +232,15 @@ def task_query(sql, available):
     return tuple(sources), query
 
 
-def materialize(session, name, sql, cancel):
-    """Publish a complete table or leave its previous version untouched."""
-    try:
-        db = session.connection(MEMORY_TARGET, create=False)
-        table = qualified("memory", "source", name)
-        statements = db.extract_statements(sql)
-        if len(statements) != 1 or statements[0].type.name != "SELECT":
-            raise CdwError(ErrorCode.INVALID_QUERY, tr("sqlpreset.select"))
-        with transaction(db):
-            rows = db.execute(f"CREATE OR REPLACE TABLE {table} AS\n{sql}\n").fetchone()[0]
-            if cancel.is_set():
-                raise CdwError(ErrorCode.CANCELLED)
-        session.mark_updated(MEMORY_TARGET, "source", name)
-        return rows
-    except duckdb.InterruptException as exc:
-        raise CdwError(ErrorCode.CANCELLED) from exc
-    except duckdb.Error as exc:
-        raise CdwError(ErrorCode.QUERY_FAILED, str(exc)) from exc
+def evaluate(query, frames, cancel):
+    """Resolve logical aliases only against the private frames of this execution."""
+    with computing(cancel) as db:
+        mapping = {}
+        parsed = json.loads(db.execute("SELECT json_serialize_sql(?)", [query.sql]).fetchone()[0])
+        reserved = set(_cte_names(parsed))
+        for index, source in enumerate(query.sources):
+            alias = _unique_name(f"_input_{index}", reserved)
+            db.register(alias, frames[source.parts])
+            mapping[source.parts] = ("", "", alias)
+        _, sql = bind_select(db, query.sql, query.sources, remap=mapping, parsed=parsed)
+        return db.execute(sql).fetch_arrow_table()

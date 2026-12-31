@@ -31,23 +31,14 @@ def test_delete_checks_both_source_types_and_rolls_back_on_failure(tmp_path, mon
         service.tasks.save_task(task)
         assert set(service.metadata.preset_references(p.id)) == {("task", "Daily"), ("sql", "summary")}
         with pytest.raises(CdwError) as err:
-            service.delete_preset(p.id, p.qualified_table)
+            service.delete_preset(p.id)
         assert err.value.code == ErrorCode.PRESET_CONFLICT
         service.delete_preset(sql.id)
         with pytest.raises(CdwError):
             service.delete_preset(p.id)
         service.tasks.delete_task(task.id)
-        other = command(service, "other")
         with pytest.raises(CdwError):
-            service.delete_preset(other.id, p.qualified_table)
-
-        def fail(*args):
-            raise CdwError(ErrorCode.QUERY_FAILED)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(service._store, "execute_change", fail)
-            with pytest.raises(CdwError):
-                service.delete_preset(p.id, p.qualified_table)
+            service.edit_working(["jobs", "missing"])
         assert service.get_preset(p.id) == p
         assert service.query_workspace(p.id, "from source.jobs").result.rows
         service.delete_preset(p.id)
@@ -72,18 +63,19 @@ def test_kept_table_does_not_inherit_new_preset(application, window, sql):
     page.refresh_presets(new.id)
     idle(application, window)
     tree = page.schema_tree
-    table, = tree.tables
+    table, = page.table_tree.tables
     assert table.preset_id is None and table.name == new.qualified_table
-    assert tree.preset_items[new.id].text(2) == "미수집"
-    assert not tree.collected
+    assert not tree.preset_items[new.id].childCount()
+    assert not tree.tables
     assert service.query_workspace(None, "FROM source.jobs").result.columns[0] == "hostname"
     with pytest.raises(CdwError):
-        service.sql_presets.discover("FROM source.jobs", tree.tables)
+        service.sql_presets.discover("FROM source.jobs", page.table_tree.tables)
     if sql:
         run(service, new)
     else:
         service.collect(new.id)
-    collected, = service.workspace_tables()
+    original, collected = sorted(service.workspace_tables(), key=lambda t: t.display_name)
+    assert not original.preset_id and collected.display_name == "jobs_2"
     assert collected.preset_id == new.id
     assert collected.columns[0][0] == ("answer" if sql else "hostname")
 
@@ -111,8 +103,8 @@ def test_trash_on_preset_preserves_all_tables(application, window, monkeypatch, 
     idle(application, window)
     tree = page.schema_tree
     assert p.id not in tree.preset_items
-    assert p.qualified_table in {t.name for t in tree.tables}
-    assert not any(t.preset_id == p.id for t in tree.tables)
+    assert p.qualified_table in page.table_tree.collected
+    assert not any(t.preset_id == p.id for t in page.table_tree.tables)
     assert service.query_workspace(None, f"FROM {p.qualified_table}").result.rows
     if not sql:
         assert service.query_workspace(None, "from source.another").result.rows
@@ -177,7 +169,7 @@ def test_context_delete_table_keeps_preset(application, window, monkeypatch, sql
         service.collect(preset.id)
     page.refresh_presets(preset.id)
     idle(application, window)
-    tree = page.schema_tree
+    tree = page.table_tree
     item = tree.collected[preset.qualified_table]
     drop, delete = tr("data.drop"), tr("preset.delete")
 
@@ -188,13 +180,14 @@ def test_context_delete_table_keeps_preset(application, window, monkeypatch, sql
         return actions[drop]
 
     def confirm(dialog):
-        assert dialog.table == preset.qualified_table
+        assert dialog.table == preset.table_name
         assert dialog.preset is None and not dialog.findChildren(QCheckBox)
 
     monkeypatch.setattr(CdwCommandMenu, "exec", choose_table)
     modal(application, lambda: tree._file_menu(tree.visualItemRect(item).center()), CatalogDeleteDialog, confirm)
     idle(application, window)
     assert preset.qualified_table not in {t.name for t in service.workspace_tables()}
+    tree = page.schema_tree
     remaining = tree.preset_items[preset.id]
     assert remaining.data(0, Qt.UserRole) is None
     labels = []
@@ -212,7 +205,7 @@ def test_used_preset_disables_definition_only_and_enter_cancels(application, win
     page.refresh_presets(p.id)
     idle(application, window)
     refs = service.metadata.preset_references(p.id)
-    dialog = CatalogDeleteDialog(page, table=None, preset=p.name, path=None, references=refs, collected=True)
+    dialog = CatalogDeleteDialog(page, table=None, preset=p.name, path=None, references=refs)
     dialog.show()
     application.processEvents()
     assert not dialog.submit_button.isEnabled()
@@ -220,13 +213,13 @@ def test_used_preset_disables_definition_only_and_enter_cancels(application, win
     assert not dialog.isVisible() and not dialog.result()
     assert any(label.text() == "summary" for label in dialog.findChildren(QLabel))
     dialog.deleteLater()
-    page.schema_tree.setCurrentItem(page.schema_tree.collected[p.qualified_table])
+    page.table_tree.setCurrentItem(page.table_tree.collected[p.qualified_table])
 
     def table_only(d):
-        assert d.table == p.qualified_table and d.preset is None
+        assert d.table == p.table_name and d.preset is None
         assert not any(label.text() == "summary" for label in d.findChildren(QLabel))
 
-    modal(application, page.drop_button.click, CatalogDeleteDialog, table_only)
+    modal(application, page.delete_table_button.click, CatalogDeleteDialog, table_only)
     idle(application, window)
     assert not service.workspace_tables() and service.get_preset(p.id) == p
 
@@ -250,7 +243,7 @@ def test_file_delete_only_removes_selected_table(application, window, tmp_path, 
     def choose(menu, pos):
         actions = {a.text(): a for a in menu.actions()}
         assert tr("preset.delete") not in actions
-        return actions[tr("data.drop")]
+        return actions[tr("data.drop_file")]
 
     if context_menu:
         monkeypatch.setattr(CdwCommandMenu, "exec", choose)

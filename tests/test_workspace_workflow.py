@@ -43,12 +43,12 @@ def test_old_sheet_never_makes_task_from_reused_preset_name(application, window)
     service.collect(original.id)
     page.refresh_presets(original.id)
     idle(application, window)
-    page._open_table(page.schema_tree.collected[original.qualified_table])
+    page._open_table(page.table_tree.collected[original.qualified_table])
     idle(application, window)
     direct = page.result_tabs.current_pane()
     derived = query(application, window, "SELECT hostname FROM memory.source.jobs")
     assert page.make_task.isEnabled()
-    page.controller.delete_preset(original.id, original.qualified_table, expected=original)
+    page.controller.delete_preset(original.id, expected=original)
     idle(application, window)
     replacement = save(service, "SELECT 42 AS unrelated", "jobs")
     for collected in (False, True):
@@ -64,7 +64,7 @@ def test_old_sheet_never_makes_task_from_reused_preset_name(application, window)
             assert not page.save_sql_button.isEnabled() and not page.create_task_action.isEnabled()
         page.sql_editor.setPlainText("SELECT * FROM jobs")
         assert not page.create_task_action.isEnabled()
-    page._open_table(page.schema_tree.collected[replacement.qualified_table])
+    page._open_table(page.table_tree.collected["memory.source.jobs_2"])
     idle(application, window)
     assert page.make_task.isEnabled()
     assert page.result_tabs.current_pane().snapshot.result.columns == ("unrelated",)
@@ -148,10 +148,8 @@ def test_session_opt_in_safe_restore_and_clear(application, tmp_path, sources):
         p = w.page(PageId.SQL)
         assert not p.session.enabled
         w.page(PageId.SETTINGS).restore_workspace.setChecked(True)
-        w.controller.attach_database(sources[0].path)
-        idle(application, w)
-        table = next(t for t in p.schema_tree.tables if t.display_name == "jobs")
-        tab = query(application, w, "SELECT * FROM " + table.name)
+        tables = _attach_sources(application, w, sources)
+        tab = query(application, w, "SELECT * FROM " + tables["jobs"])
         tab.proxy.sort(2, Qt.DescendingOrder)
         idle(application, w)
         tab.proxy.apply_filter(2, ColumnFilter(FilterOperator.GREATER, "10"))
@@ -195,7 +193,7 @@ def test_restore_preset_requires_user_action_and_does_not_save_arguments(applica
         w.service.collect(preset.id, table_name="my_alias", parameters={"user": "PRIVATE_USER"})
         page.refresh_presets(preset.id)
         idle(application, w)
-        page._open_table(page.schema_tree.collected["memory.source.my_alias"])
+        page._open_table(page.table_tree.collected["memory.source.my_alias"])
         idle(application, w)
         page.session.toggle(True)
         page.session.save()
@@ -221,7 +219,13 @@ def test_restore_preset_requires_user_action_and_does_not_save_arguments(applica
 def _attach_sources(application, w, sources):
     w.controller.attach_database(sources[0].path)
     idle(application, w)
-    return {t.display_name: t.name for t in w.page(PageId.SQL).schema_tree.tables}
+    page = w.page(PageId.SQL)
+    from cdw.domain.sql_presets import SqlSource
+    registry = w.service.sql_presets
+    plan = registry.plan(SqlSource(t.display_name, path=t.storage_key, schema=t.schema_name, table_id=t.table_id)
+                         for t in page.schema_tree.tables)
+    page.tables.refresh(registry.run(plan).tables)
+    return {t.display_name: t.name for t in page.table_tree.tables}
 
 
 def _task_preview(application, w, action, table, rows):
@@ -263,7 +267,7 @@ def test_catalog_open_after_query_keeps_own_task_source(application, window, sou
     tables = _attach_sources(application, window, sources)
     jobs = f"SELECT * FROM {tables['jobs']}"
     a = query(application, window, jobs)
-    p._open_table(p.schema_tree.linked_items[tables["people"]])
+    p._open_table(p.table_tree.collected[tables["people"]])
     idle(application, window)
     assert not p.sql_editor.toPlainText()
     _task_preview(application, window, p.make_task, "people", [(1, "kim"), (2, "lee")])
@@ -352,7 +356,7 @@ def test_unrelated_dml_never_replaces_select_or_other_sheet_draft(application, w
     assert people.snapshot.executed_sql == f"SELECT * FROM {tables['people']}"
 
 
-def test_sql_preset_recollection_keeps_alias_and_draft(application, tmp_path):
+def test_pending_sql_preset_collection_keeps_alias_and_draft(application, tmp_path):
     from cdw.ui.sql_presets import BatchDialog
     from cdw.ui.widgets import CdwButton
     open_window = contextmanager(window.__wrapped__)
@@ -373,10 +377,10 @@ def test_sql_preset_recollection_keeps_alias_and_draft(application, tmp_path):
         pending = tabs.currentWidget()
         assert isinstance(pending, PendingTab)
 
-        def recollect(dialog):
+        def collect(dialog):
             assert dialog.table.text() == "alternate"
 
-        modal(application, pending.findChild(CdwButton).click, BatchDialog, recollect)
+        modal(application, pending.findChild(CdwButton).click, BatchDialog, collect)
         idle(application, w)
         assert tabs.count() == 1
         assert tabs.current_pane().snapshot.title == "alternate"

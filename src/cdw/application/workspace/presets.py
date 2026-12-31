@@ -40,12 +40,13 @@ class PresetService:
     def reinterpret(self, preset: Preset, previous: CollectionPreview, cancel=None) -> CollectionPreview:
         return self._preview.reinterpret(self.metadata.environments.bind(preset), previous, cancel)
 
-    def save_preset(self, preset: Preset) -> Preset:
+    def save_preset(self, preset: Preset, *, reserve_table=True) -> Preset:
         preset = preset_for_registration(preset)
         if preset.storage.mode != StorageMode.MEMORY:
             raise CdwError(ErrorCode.INVALID_PRESET)
         self._parser.load_rules(preset)
-        self.catalog.ensure_owner(preset.table_name, preset.id)
+        if reserve_table:
+            self.catalog.ensure_owner(preset.table_name, preset.id)
         return self.metadata.save_preset(preset)
 
     def preset_references(self, identifier):

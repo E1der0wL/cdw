@@ -165,8 +165,9 @@ def test_visual_columns_in_preset_sheet_and_saved_task(service, tmp_path):
         assert db.execute("FROM logs ORDER BY JOBID").fetchall() == list(expected)
     service.save_preset(preset)
     assert service.get_preset(base.id) == preset
-    service.collect(base.id)
-    assert service.query(base.id, "FROM " + base.qualified_table).rows == expected
+    output = service.collect(base.id)
+    assert output.table_name == base.table_name + "_2"
+    assert service.query(base.id, "FROM source." + output.table_name).rows == expected
 
 
 def test_visual_values_keep_literals_and_handle_nulls():
@@ -612,8 +613,9 @@ def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch)
     with duckdb.connect(str(path), read_only=True) as db:
         assert db.sql("FROM result").columns == list(expected)
     service.save_preset(preset)
-    service.collect(base.id)
-    assert service.query(base.id, "FROM " + base.qualified_table).columns == expected
+    output = service.collect(base.id)
+    assert output.table_name == base.table_name + "_2"
+    assert service.query(base.id, "FROM source." + output.table_name).columns == expected
 
 
 def test_null_check_survives_source_and_schema_changes(application, window):

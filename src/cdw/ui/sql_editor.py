@@ -29,6 +29,7 @@ class SqlEditorPanel(CdwWidget):
         content = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
         self.fold_button = CdwIconButton(tr("plan.fold"), icon=IconName.CHEVRON_DOWN, icon_rotation=180,
                                          variant=ButtonVariant.TOOL, theme=theme)
+        self.fold_button.setFocusPolicy(Qt.TabFocus)
         self.toolbar = AttachedToolbar(tr("plan.sql_title"), theme=theme, fold_button=self.fold_button)
         self.heading = self.toolbar.heading
         content.addWidget(self.toolbar)

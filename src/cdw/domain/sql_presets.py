@@ -23,10 +23,16 @@ class SqlSource:
     parameters: tuple[tuple[str, str], ...] = ()
     extra_arguments: tuple[str, ...] = ()
     table_id: str = ""
+    # A collected file can have a different SQL name from its physical table.
+    workspace_name: str = ""
 
     def __post_init__(self):
         if not self.table or not self.schema or bool(self.path) == bool(self.preset_id):
             raise CdwError(ErrorCode.INVALID_PRESET)
+        if self.workspace_name:
+            check_table(self.workspace_name)
+            if not self.path:
+                raise CdwError(ErrorCode.INVALID_PRESET)
         if self.preset_id:
             check_table(self.table)
             if self.schema != SOURCE_SCHEMA:
@@ -34,6 +40,8 @@ class SqlSource:
 
     @property
     def parts(self):
+        if self.workspace_name:
+            return catalog_name(MEMORY_STORAGE_KEY), SOURCE_SCHEMA, self.workspace_name
         return catalog_name(self.path or MEMORY_STORAGE_KEY), self.schema, self.table
 
     @property

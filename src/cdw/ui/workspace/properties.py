@@ -11,7 +11,8 @@ class WorkspaceProperties:
         self.page = page
         self.tree = page.schema_tree
         self.tabs = page.result_tabs
-        self.sources = SchemaSources(self.tabs.last_data, lambda: self.tree.tables)
+        self.sources = SchemaSources(self.tabs.last_data, lambda: (*self.tree.tables, *page.table_tree.tables))
+        page.table_tree.schema_requested.connect(self.open_table)
         self.tree.schema_requested.connect(self.open_table)
         self.tree.new_table_requested.connect(self.open)
         page.results.schema_requested.connect(lambda: self.open(sheet=True))

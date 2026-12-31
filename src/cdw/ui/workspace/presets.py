@@ -1,5 +1,7 @@
 """Data page actions. SQL editing stays in the page's existing SQL editor."""
 
+from dataclasses import replace
+
 from qtpy.QtCore import Qt
 
 from cdw.domain.contracts import CdwError, ErrorCode, StorageMode
@@ -74,45 +76,46 @@ class WorkspacePresets:
             return
         item = selected[0]
         identifier = item.data(0, self.tree.PRESET_ROLE)
-        table = item.data(0, Qt.UserRole)
-        path = self.tree.selected_file()
-        if (not identifier and not table) or self.tree.linked_files.get(path, False):
+        if not identifier:
+            self._remove_file_table(item)
             return
-        name = item.text(1) if identifier else None
         try:
-            expected = None
-            if identifier:
-                expected = self.tree.sql_presets.get(identifier) or self.page.service.get_preset(identifier)
-                if expected.name != name:
-                    raise CdwError(ErrorCode.EDIT_CONFLICT)
-            refs = self.page.service.preset_references(identifier) if identifier else ()
+            expected = self.tree.sql_presets.get(identifier) or self.page.service.get_preset(identifier)
+            if expected.name != item.text(1):
+                raise CdwError(ErrorCode.EDIT_CONFLICT)
+            refs = self.page.service.preset_references(identifier)
         except CdwError as exc:
             self.page.error_requested.emit(exc)
             return
-        dialog = CatalogDeleteDialog(self.page, table=table, preset=name, path=path, references=refs,
-                                     collected=bool(identifier and item.childCount()))
+        dialog = CatalogDeleteDialog(self.page, table=None, preset=expected.name, path=None, references=refs)
         try:
-            if not dialog.exec():
-                return
-            if identifier:
+            if dialog.exec():
                 self.page.controller.delete_preset(identifier, expected=expected)
-            elif temporary := item.data(0, self.tree.TEMP_ROLE):
-                self.page.controller.release_result(temporary)
-            elif table:
-                source = next((t for t in self.tree.tables if t.name == table), None)
-                if source and path and not self.page.schema_tabs.prepare_close(path, source.display_name):
-                    return
-                if self.page.controller.execute_change(None, f"DROP TABLE {table}"):
-                    self.page.tables.expect_replacement((table,))
+        finally:
+            dialog.deleteLater()
+
+    def _remove_file_table(self, item):
+        path = self.tree.selected_file()
+        name = item.data(0, Qt.UserRole)
+        table = next((t for t in self.tree.tables if t.name == name and t.storage_key == path), None)
+        if not table or self.tree.linked_files.get(path, True):
+            return
+        dialog = CatalogDeleteDialog(self.page, table=name, path=path)
+        try:
+            if dialog.exec() and self.page.schema_tabs.prepare_close(path, table.display_name):
+                self.page.controller.execute_change(None, f"DROP TABLE {table.quoted_name}")
         finally:
             dialog.deleteLater()
 
     def bind_sheet(self, pane):
+        origin = next((t.origin for t in self.page.table_tree.tables if t.name == pane.source), None)
+        if origin:
+            pane.snapshot = replace(pane.snapshot, origin=origin)
         sql = pane.snapshot.executed_sql
         if not sql:
             return
         try:
-            inputs = self.registry.preview_inputs(sql, self.tree.tables)
+            inputs = self.registry.preview_inputs(sql, self.page.table_tree.tables)
         except CdwError:
             # A transient result must not acquire an owner from a later registration.
             return
@@ -135,7 +138,7 @@ class WorkspacePresets:
             return pane.snapshot.executed_sql
         if self.page.result_tabs.currentWidget() is not None:
             return None
-        items = self.tree.selectedItems()
+        items = self.page.table_tree.selectedItems()
         name = items[0].data(0, Qt.UserRole) if len(items) == 1 else None
         return self.page.PREVIEW_SQL.format(table=name) if name else None
 
@@ -146,7 +149,7 @@ class WorkspacePresets:
             self.page.result_tabs.editor_sheets(bindings)
         sheets = self.page.result_tabs.editor_sheets()
         previous = self.editing.sources if from_editor and self.editing else ()
-        return self.tree.tables, sheets, previous
+        return self.page.table_tree.tables, sheets, previous
 
     def preview_inputs(self, sql, *, from_editor=False, references=None):
         # None means unresolved. An empty tuple is a valid source-free SQL preset.

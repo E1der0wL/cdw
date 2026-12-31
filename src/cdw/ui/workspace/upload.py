@@ -57,14 +57,21 @@ class SheetUploader:
         box = CdwMessageBox(self.section, action=CdwMessageBox.Action.REPLACE_CHANGED)
         box.setText(tr("upload.conflict_body").format(name=target.table) + "\n" + target.path)
         inspect = None
-        if snapshot.editable_file == target.path and snapshot.main_table == target.table:
+        if snapshot.upload_file == target.path and snapshot.upload_table == target.table:
             inspect = box.buttons.add_action(tr("upload.open_latest"), box.buttons.ButtonRole.ActionRole,
                                              icon=IconName.REFRESH)
             inspect.clicked.connect(lambda: box.done(2))
         try:
             choice = box.exec()
             if choice == 2 and inspect:
-                self.controller.query(None, f"SELECT * FROM {snapshot.editable_table}")
+                if snapshot.origin:
+                    service = self.controller.service
+                    source = replace(snapshot.origin, workspace_name="")
+                    plan = service.sql_presets.plan((source,))
+                    names = tuple(p.label for p in self.section.result_tabs.retained() if not p.source)
+                    self.controller.collect_many(replace(plan, occupied=names), {})
+                else:
+                    self.controller.query(None, f"SELECT * FROM {snapshot.editable_table}")
             elif choice == QDialog.Accepted:
                 self.submit(snapshot, retry.grid, retry.indices, retry.upload)
             else:

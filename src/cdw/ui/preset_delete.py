@@ -7,7 +7,7 @@ from cdw.ui.widgets import CdwAlertDialog, CdwLabel, CdwWidget
 
 
 class CatalogDeleteDialog(CdwAlertDialog):
-    def __init__(self, parent, *, table, preset, path, references, collected):
+    def __init__(self, parent, *, table=None, preset=None, path=None, references=()):
         action = MessageAction.DELETE_TABLE if table else MessageAction.DELETE_PRESET
         super().__init__(parent, theme=parent.theme, action=action)
         body = CdwWidget(theme=self.theme)
@@ -23,7 +23,7 @@ class CatalogDeleteDialog(CdwAlertDialog):
             self._value(tr("common.preset"), preset)
         if path:
             self._note(tr("data.drop_original"), TextRole.ERROR)
-        elif collected and not references:
+        elif preset and not references:
             self._note(tr("preset.keep_tables"), TextRole.MUTED)
         if references:
             self.form.add_section(tr("preset.in_use"))

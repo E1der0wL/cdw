@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from cdw.domain.sheets import Grid
 
 from cdw.domain.contracts import QueryResult, StorageMode, StorageTarget
+from cdw.domain.sql_presets import SqlSource
 from cdw.domain.sql_names import catalog_name, display_qualified, quote_identifier
 
 DEFAULT_EXPORT_DELIMITER = ","
@@ -48,6 +49,15 @@ class QuerySnapshot:
     from_editor: bool = False
     sheet_inputs: tuple[tuple[str, str], ...] = ()
     source_name: str = ""
+    origin: SqlSource | None = None
+
+    @property
+    def upload_file(self):
+        return self.origin.path if self.origin and self.origin.schema == "main" else self.editable_file
+
+    @property
+    def upload_table(self):
+        return self.origin.table if self.origin and self.origin.schema == "main" else self.main_table
 
     @property
     def editor_sql(self):
@@ -108,6 +118,7 @@ class WorkspaceTable:
     preset_id: str | None = None
     schema_name: str = "main"
     table_id: str = ""
+    origin: SqlSource | None = None
 
     @property
     def parts(self):

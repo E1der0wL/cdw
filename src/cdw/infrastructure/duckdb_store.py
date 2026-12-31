@@ -19,7 +19,6 @@ from cdw.infrastructure.duckdb_mutations import _target, execute_change
 from cdw.infrastructure.duckdb_queries import QueryExecutor, ResultSelection, SnapshotStore
 from cdw.infrastructure.duckdb_session import DuckDBSession, MAIN_SCHEMA, qualified, quote_literal, quote_identifier
 from cdw.infrastructure.duckdb_writer import CollectionWriter
-from cdw.infrastructure.sql_presets import materialize
 from cdw.infrastructure.table_schema import workspace_definition
 from cdw.infrastructure.result_exports import EXPORT_ENCODING, TEXT_DELIMITER, csv_text, html_text, json_text, validate_delimiter
 
@@ -126,8 +125,35 @@ class DuckDBStore:
     def editor_query(self, target, sql, sources, cancel=None, **options):
         return self._queries.editor_query(target, sql, sources, cancel, **options)
 
-    def materialize_sql(self, name, sql, *, cancel):
-        return materialize(self._session, name, sql, cancel)
+    def edit_working(self, names, rename_to):
+        self._writer.edit_working(names, rename_to)
+
+    def publish_tables(self, outputs, *, cancel):
+        self._writer.publish(outputs, cancel)
+
+    def working_arrow(self, table, sheet, *, cancel):
+        from cdw.infrastructure.sheet_store import materialize
+        from cdw.infrastructure.duckdb_session import MEMORY_TARGET
+
+        db = self._session.connection(MEMORY_TARGET)
+        if sheet is None:
+            return db.execute(f"SELECT * FROM {table.quoted_name}").fetch_arrow_table()
+
+        if not sheet.grid.dirty and self._snapshots.state(sheet.snapshot.id):
+            selection = self._snapshots.selection(sheet.snapshot.id, None)
+            return db.execute(selection.sql, selection.parameters).fetch_arrow_table()
+
+        def check():
+            if cancel.is_set():
+                raise CdwError(ErrorCode.CANCELLED)
+
+        name = quote_identifier("_cdw_copy_" + uuid4().hex)
+        ordinal = quote_identifier("_row_" + uuid4().hex)
+        try:
+            materialize(db, name, ordinal, sheet.grid, check_cancel=check)
+            return db.execute(f"SELECT * EXCLUDE ({ordinal}) FROM {name} ORDER BY {ordinal}").fetch_arrow_table()
+        finally:
+            db.execute(f"DROP TABLE IF EXISTS temp.main.{name}")
 
     def source_tables(self, path, *, include_views=False):
         return self._files.source_tables(path, include_views=include_views)
@@ -176,13 +202,24 @@ class DuckDBStore:
         return self._files.table_stamp(path, name)
 
     def upload_sheet(self, snapshot, grid, indices, upload, protected):
+        same = (snapshot.upload_file and snapshot.upload_table == upload.target.table
+                and Path(snapshot.upload_file) == Path(upload.target.path).resolve())
+        origin = snapshot.origin if same else None
+        if origin and origin.table_id:
+            if upload.target.table_id and upload.target.table_id != origin.table_id:
+                raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=origin.table))
+            upload = replace(upload, target=replace(upload.target, table_id=origin.table_id))
         if upload.changes_only:
-            if grid is None or snapshot.sheet:
+            if not same or grid is None or snapshot.sheet:
                 raise CdwError(ErrorCode.INVALID_QUERY, tr("data.read_only"))
+            if origin:
+                with self._files.edit_source(origin, protected) as (db, catalog):
+                    target = _target(db, (catalog, origin.schema, origin.table))
+                    if not target:
+                        raise CdwError(ErrorCode.NOT_FOUND, origin.table)
+                    return self._snapshots.save_grid(snapshot, grid, upload=upload, destination=target)
             return self._snapshots.save_grid(snapshot, grid, upload=upload)
         state = self._snapshots.state(snapshot.id)
-        same = (snapshot.editable_file and snapshot.main_table == upload.target.table
-                and Path(snapshot.editable_file) == Path(upload.target.path).resolve())
         if same:
             if not state or not state.target or state.snapshot.result is not snapshot.result:
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr("upload.stale"))
@@ -193,9 +230,15 @@ class DuckDBStore:
             if grid is not None:
                 temporary = self.stage_grid(grid, indices)
             selection = self._snapshots.selection(temporary or snapshot.id, None if temporary else indices)
-            refresh = (lambda db: self._snapshots.refresh_uploaded(db, state)) if same else None
+            def refresh(db, catalog):
+                current = state
+                if origin:
+                    target = _target(db, (catalog, origin.schema, origin.table))
+                    current = replace(state, snapshot=snapshot, target=target)
+                return self._snapshots.refresh_uploaded(db, current)
+
             result = self._files.collect(upload.target, selection.sql, selection.parameters, protected,
-                                         upload.revision, upload=upload, refresh=refresh)
+                                         upload.revision, upload=upload, refresh=refresh if same else None)
             if same:
                 self._snapshots.accept_upload(result)
             return result

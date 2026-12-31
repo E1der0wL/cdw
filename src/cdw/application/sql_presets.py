@@ -1,7 +1,7 @@
-"""Rebuild a desktop SQL preset from captured command sources and attached catalogs."""
+"""Plan private SQL inputs and publish only explicitly selected results."""
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import AbstractContextManager, ExitStack, nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from threading import Event
 from typing import Protocol
@@ -11,8 +11,8 @@ from cdw.application.workspace.catalog import WorkspaceCatalog
 
 from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, Progress, RunState, preset_for_registration
 from cdw.domain.plans import TaskPlan
-from cdw.domain.sql_names import MEMORY_CATALOG, unique_name
-from cdw.domain.sql_presets import SqlPreset, SqlSource
+from cdw.domain.sql_names import MEMORY_CATALOG, source_table_name, unique_name
+from cdw.domain.sql_presets import SqlPreset, SqlSource, check_table
 from cdw.domain.workspace import EditorSheet, EditorTables
 from cdw.i18n import tr
 
@@ -23,26 +23,20 @@ class CollectionPlan:
     queries: tuple[SqlPreset, ...]
     # Positions in (sources + queries) survive alias edits in the collection dialog.
     selected: tuple[int, ...]
-
-    @staticmethod
-    def _names(sources, queries):
-        return [s.qualified for s in sources] + [q.qualified_table for q in queries]
-
-    @classmethod
-    def for_selection(cls, sources, queries, requested):
-        positions = {name: i for i, name in enumerate(cls._names(sources, queries))}
-        return cls(tuple(sources), tuple(queries), tuple(positions[name] for name in dict.fromkeys(requested)))
+    dependencies: tuple[tuple[int, ...], ...]
+    occupied: tuple[str, ...] = ()
+    working: EditorTables | None = None
+    result_names: tuple[str, ...] = ()
 
     @property
     def outputs(self) -> tuple[str, ...]:
-        names = self._names(self.sources, self.queries)
+        names = [s.qualified for s in self.sources] + [q.qualified_table for q in self.queries]
         return tuple(names[i] for i in self.selected)
 
 
 @dataclass(frozen=True)
 class BatchResult:
     tables: list
-    files: dict
     outputs: tuple[str, ...]
     stderr: tuple[str, ...]
 
@@ -52,6 +46,7 @@ class SqlResolver(Protocol):
     def resolve_inputs(self, references, available): ...
     def query_references(self, sql): ...
     def task_query(self, sql, available): ...
+    def evaluate(self, query, frames, cancel): ...
 
 
 class RenameGuard(Protocol):
@@ -69,15 +64,13 @@ class SqlDefinitions(Protocol):
 class SqlWorkspace(Protocol):
     def can_transform_sql(self, text): ...
     def get_preset(self, preset_id): ...
-    def collect(self, preset_id, cancel, *, parameters, table_name, extra_arguments): ...
+    def capture_input(self, preset, cancel): ...
     def workspace_tables(self): ...
-    def attach_database(self, path): ...
-    def detach_database(self, path): ...
-    def linked_tables(self, path): ...
 
 
 class SqlDependencies(Protocol):
-    def linked_paths(self): ...
+    def read_arrow(self, path, schema, name, table_id): ...
+    def working_arrow(self, table, sheet, *, cancel): ...
     def table_identity(self, path, name): ...
     def source_tables(self, path, *, include_views=False): ...
 
@@ -109,6 +102,8 @@ class SqlPresets:
             if table.storage_mode == StorageMode.FILE:
                 item = SqlSource(table.display_name, path=table.storage_key, schema=table.schema_name,
                                  table_id=table.table_id)
+            elif table.origin:
+                item = table.origin
             elif table.preset_id:
                 item = SqlSource(table.display_name, table.preset_id)
             else:
@@ -148,7 +143,13 @@ class SqlPresets:
         sources = {s.parts: s for s in self._available(tables, (), ())}
         captured = {s.parts: s for s in previous}
         inputs = {}
-        for table in self.resolver.resolve_inputs(refs, catalog.available):
+        # Editing a definition may refer to private inputs which were never published.
+        available = {s.parts: s for s in previous}
+        available.update((t.parts, t) for t in catalog.available)
+        for table in self.resolver.resolve_inputs(refs, tuple(available.values())):
+            if isinstance(table, SqlSource):
+                inputs[table.parts] = table
+                continue
             source = sources.get(table.parts)
             sheet = catalog.sheet_for(table)
             if isinstance(table, EditorSheet) or not source or (sheet and sheet.grid.dirty):
@@ -200,7 +201,6 @@ class SqlPresets:
             if has_files:
                 sources = bind_file_sources(preset.sources, lambda path: self.files.source_tables(path, include_views=True))
                 preset = replace(preset, sources=sources)
-            self.catalog.ensure_owner(preset.table_name, preset.id)
             definitions = self.definitions()
             definitions[preset.id] = preset
             self.plan((SqlSource(preset.table_name, preset.id),), definitions)
@@ -209,128 +209,133 @@ class SqlPresets:
     def plan(self, selections, definitions=None):
         """Deduplicate shared inputs and order derived tables after their dependencies."""
         definitions = self.definitions() if definitions is None else definitions
-        seen, active, sources, queries = {}, set(), [], []
+        active, sources, queries = set(), {}, {}
 
         def visit(item):
             if item.preset_id in active:
                 raise CdwError(ErrorCode.INVALID_PRESET, tr("sqlpreset.cycle").format(name=item.table))
-            if item.parts in seen:
-                if seen[item.parts] != item:
-                    raise CdwError(ErrorCode.PRESET_CONFLICT, item.qualified)
+            if item in sources or item in queries:
                 return
-            seen[item.parts] = item
             query = definitions.get(item.preset_id)
             if query is None:
-                sources.append(item)
+                sources[item] = None
                 return
             active.add(query.id)
             inputs, bound = self.resolver.resolve_query(query.sql, query.sources)
             for child in inputs:
                 visit(child)
             active.remove(query.id)
-            queries.append(replace(query, table_name=item.table, sql=bound))
+            queries[item] = replace(query, table_name=item.table, sql=bound, sources=inputs)
 
-        requested = []
-        for selection in selections:
-            visit(selection)
-            requested.append(selection.qualified)
-        plan = CollectionPlan.for_selection(sources, queries, requested)
+        # Aliases are local to each query. Two presets may use the same alias for
+        # different files or use the same command with different arguments.
+        requested = tuple(dict.fromkeys(selections))
+        for item in requested:
+            visit(item)
+        positions = {item: i for i, item in enumerate((*sources, *queries))}
+        dependencies = tuple(tuple(positions[src] for src in query.sources) for query in queries.values())
+        plan = CollectionPlan(tuple(sources), tuple(queries.values()),
+                              tuple(positions[item] for item in requested), dependencies)
         self.validate(plan)
         return plan
 
     def validate(self, plan):
-        self._owners((*plan.sources, *plan.queries))
+        for name in plan.result_names:
+            check_table(name)
+        if plan.result_names and len(plan.result_names) != len(plan.selected):
+            raise CdwError(ErrorCode.INVALID_PRESET)
 
-    def _owners(self, items):
-        owners = {s.table_name: s.id for s in self.metadata.workspace_sources()}
-        names = set()
-        for item in items:
-            if isinstance(item, SqlPreset):
-                name, owner = item.table_name, item.id
-            elif not item.path:
-                name, owner = item.table, item.preset_id
-            else:
-                continue
-            self.catalog.ensure_owner(name, owner)
-            if name in names or owners.get(name, owner) != owner:
-                raise CdwError(ErrorCode.PRESET_CONFLICT, name)
-            names.add(name)
-
-    def _collect(self, source, cancel):
+    def _capture(self, preset, cancel):
         try:
-            return self.service.collect(source.preset_id, cancel, parameters=dict(source.parameters),
-                                        table_name=source.table, extra_arguments=source.extra_arguments)
+            return self.service.capture_input(preset, cancel)
         except CdwError as exc:
-            raise CdwError(exc.code, f"{source.table} · {exc.details or exc}") from exc
+            raise CdwError(exc.code, f"{preset.table_name} · {exc.details or exc}") from exc
 
-    def run(self, plan, reuse=(), *, cancel=None, progress=None):
-        with ExitStack() as cleanup:
-            result = self._run(plan, reuse, cancel or Event(), progress, cleanup)
-            cleanup.pop_all()
-            return result
+    def _reuse(self, name, workspace, cancel):
+        # An explicit choice identifies one exact table, including in-progress edits.
+        source = next((t for t in workspace.available if t.name == name), None)
+        if source is None or getattr(source, "storage_mode", None) == StorageMode.FILE:
+            raise CdwError(ErrorCode.NOT_FOUND, name)
+        return self.files.working_arrow(source, workspace.sheet_for(source), cancel=cancel)
 
-    def _run(self, plan, reuse, cancel, progress, cleanup):
+    def run(self, plan, reuse=None, *, cancel=None, progress=None):
         self.validate(plan)
-        current = {t.name: t.preset_id for t in self.service.workspace_tables()}
-        commands, files, messages = [], {}, []
-        for item in plan.sources:
-            if item.path:
-                continue
-            if item.qualified in reuse:
-                if current.get(item.qualified) != item.preset_id:
-                    raise CdwError(ErrorCode.NOT_FOUND, item.qualified)
-                continue
-            self.service.get_preset(item.preset_id).bind(dict(item.parameters), item.table,
-                                                         extra_arguments=item.extra_arguments)
-            commands.append(item)
+        reuse = reuse or {}
+        cancel = cancel or Event()
+        frames, units, commands, messages = {}, {}, {}, []
+        inputs = (*plan.sources, *plan.queries)
+        selected = [inputs[i] for i in plan.selected]
+        requested = plan.result_names or tuple(item.table_name if isinstance(item, SqlPreset)
+                                               else item.workspace_name or item.table for item in selected)
+        workspace = plan.working
+        if reuse and workspace is None:
+            workspace = EditorTables(tuple(self.service.workspace_tables()), ())
 
         def check():
             if cancel.is_set():
                 raise CdwError(ErrorCode.CANCELLED)
 
-        total = len(commands) + len(plan.queries)
-
         def report(identifier, message, completed):
-            if progress:
-                percent = completed * 100 // total if total else 100
-                progress(Progress(identifier, RunState.RUNNING, message, percent))
+            if progress and completed < total:
+                progress(Progress(identifier, RunState.RUNNING, message, completed * 100 // total))
 
         check()
-        report("", tr("busy.collect") if commands else tr("busy.query"), 0)
-        existing = set(self.files.linked_paths())
-        attached = set()
-        for item in plan.sources:
-            if item.path:
-                if item.path not in files:
-                    path, readonly = self.service.attach_database(item.path)
-                    if path not in existing:
-                        cleanup.callback(self.service.detach_database, path)
-                    files[path] = readonly
-                    attached.update(t.name for t in self.service.linked_tables(path))
-                if item.table_id and self.files.table_identity(item.path, item.table) != item.table_id:
-                    raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=item.table))
-                if item.qualified not in attached:
-                    raise CdwError(ErrorCode.NOT_FOUND, item.qualified)
+        total = sum(i not in reuse for i in range(len(plan.sources))) + len(plan.queries)
+        report("", tr("busy.collect"), 0)
+        completed = 0
+        for slot, item in enumerate(plan.sources):
+            check()
+            if slot in reuse:
+                frames[slot] = self._reuse(reuse[slot], workspace, cancel)
+            elif item.path:
+                frames[slot] = self.files.read_arrow(item.path, item.schema, item.table, item.table_id)
+                completed += 1
+                report("", item.table, completed)
+            else:
+                commands[slot] = self.service.get_preset(item.preset_id).bind(
+                    dict(item.parameters), item.table, extra_arguments=item.extra_arguments)
         if commands:
             with ThreadPoolExecutor(max_workers=min(self.MAX_WORKERS, len(commands)), thread_name_prefix="cdw-batch") as pool:
-                futures = {pool.submit(self._collect, s, cancel): s for s in commands}
+                futures = {pool.submit(self._capture, preset, cancel): src for src, preset in commands.items()}
                 try:
-                    for index, future in enumerate(as_completed(futures), 1):
-                        result = future.result()
-                        source = futures[future]
+                    for future in as_completed(futures):
+                        slot = futures.pop(future)
+                        source = plan.sources[slot]
+                        result, frames[slot], units[slot] = future.result()
                         if result.stderr:
                             messages.append(f"{source.table}\n{result.stderr}")
-                        report(result.run_id, f"{source.table} ({index}/{len(commands)})", index)
+                        completed += 1
+                        report(result.run_id, source.table, completed)
                 except Exception:
                     for future in futures:
                         future.cancel()
                     cancel.set()
                     raise
-        check()
+        last_use = {slot: i for i, dependencies in enumerate(plan.dependencies, 1) for slot in dependencies}
         for index, query in enumerate(plan.queries, 1):
             check()
-            message = f'{tr("busy.query")} ({index}/{len(plan.queries)})'
-            report(query.id, message, len(commands) + index - 1)
-            self.catalog.materialize(query, cancel)
-            report(query.id, query.table_name, len(commands) + index)
-        return BatchResult(self.service.workspace_tables(), files, plan.outputs, tuple(messages))
+            report(query.id, f'{tr("busy.query")} ({index}/{len(plan.queries)})', completed)
+            dependencies = plan.dependencies[index - 1]
+            local = {src.parts: frames[slot] for src, slot in zip(query.sources, dependencies, strict=True)}
+            frames[len(plan.sources) + index - 1] = self.resolver.evaluate(query, local, cancel)
+            del local
+            for slot in dependencies:
+                if last_use[slot] == index and slot not in plan.selected:
+                    del frames[slot]
+            completed += 1
+            report(query.id, query.table_name, completed)
+        check()
+        with self.catalog.allocate(requested, plan.occupied) as names:
+            outputs = []
+            for name, item, slot in zip(names, selected, plan.selected, strict=True):
+                src = SqlSource(item.table_name, item.id) if isinstance(item, SqlPreset) else item
+                outputs.append((name, src, frames[slot], units.get(slot, ())))
+            self.catalog.publish(outputs, cancel)
+            for name, src, *_ in outputs:
+                if src.preset_id:
+                    recent = replace(src, table=name)
+                    self.recent[recent.parts] = recent
+        result = BatchResult(self.service.workspace_tables(), tuple(map(source_table_name, names)), tuple(messages))
+        if progress:
+            progress(Progress("", RunState.SUCCEEDED, tr("sqlpreset.complete").format(count=len(names)), 100))
+        return result

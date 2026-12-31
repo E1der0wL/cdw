@@ -30,7 +30,6 @@ class CopyPresetDialog(ResultActionDialog):
         self.service = page.service
         tree = page.schema_tree
         names = {name.casefold() for _, name, *_ in tree.presets}
-        names.update(t.display_name for t in tree.tables if t.preset_id)
         suffix = "_copy"
         name = unique_name(original.name[:MAX_NAME_LENGTH - len(suffix)] + suffix, names)
         self.name = CdwLineEdit(name, theme=self.theme)
@@ -66,7 +65,7 @@ class _SourceOptions(ResultActionDialog):
                     continue
                 label = src.path or names.get(src.preset_id, src.preset_id)
                 if src.path or src.preset_id in parent.schema_tree.sql_presets:
-                    self.form.addRow(src.table, OptionValue(label, theme=self.theme))
+                    self.form.addRow(src.workspace_name or src.table, OptionValue(label, theme=self.theme))
                     continue
                 row = CdwWidget(theme=self.theme)
                 line = CdwHBoxLayout(row, theme=self.theme)
@@ -161,56 +160,58 @@ class SqlPresetDialog(_SourceOptions):
 
 
 class SourceOptions(CdwWidget):
-    def __init__(self, service, source, *, current, fixed, theme):
+    def __init__(self, service, source, *, available, fixed, theme):
         super().__init__(theme=theme)
         self.source = source
         layout = CdwVBoxLayout(self, role=LayoutRole.FORM, theme=theme)
         form = OptionForm(theme=theme)
         form.add_section(tr("args.configure"))
         layout.addLayout(form)
-        self.method = None
-        if source.path:
-            form.addRow(tr("dbfile.file"), OptionValue(source.path, theme=theme))
-            form.addRow(tr("ui.preset_dialog.labels.table"), OptionValue(f"{source.schema}.{source.table}", theme=theme))
-            layout.addStretch()
-            return
-        preset = service.get_preset(source.preset_id)
-        reserve = max([6, *(len(p.title) for p in preset.parameters)])
-        add_parameter_row(form, tr("common.preset"), OptionValue(preset.name, theme=theme), reserve=reserve)
-        self.table = (OptionValue if fixed else CdwLineEdit)(source.table, theme=theme)
-        add_parameter_row(form, tr("ui.preset_dialog.labels.table"), self.table, reserve=reserve)
+        self.inputs = None
+        self.fixed = fixed
         self.method = CdwComboBox(theme=theme)
-        self.method.addItem(tr("sqlpreset.fresh"), False)
-        if current:
-            self.method.addItem(tr("sqlpreset.reuse"), True)
-        add_parameter_row(form, tr("sqlpreset.method"), self.method, reserve=reserve)
-        form.setRowVisible(self.method, current)
-        self.inputs = ParameterFields(preset, dict(source.parameters), extra_arguments=source.extra_arguments,
-                                      theme=theme, reserve=reserve)
-        layout.addWidget(self.inputs, 1)
-        self.method.currentIndexChanged.connect(self._sync)
-
-    def _sync(self):
-        self.inputs.setVisible(not self.reuse)
-        self.table.setEnabled(not self.reuse)
+        self.method.addItem(tr("sqlpreset.fresh"), "")
+        preset = None if source.path else service.get_preset(source.preset_id)
+        reserve = max([6, *(len(p.title) for p in preset.parameters)]) if preset else 6
+        if preset:
+            add_parameter_row(form, tr("common.preset"), OptionValue(preset.name, theme=theme), reserve=reserve)
+        else:
+            form.addRow(tr("dbfile.file"), OptionValue(source.path, theme=theme))
+            form.addRow(tr("data.sources"), OptionValue(f"{source.schema}.{source.table}", theme=theme))
+        name = source.workspace_name or unique_name(source.table)
+        self.table = (OptionValue if fixed else CdwLineEdit)(name, theme=theme)
+        add_parameter_row(form, tr("ui.preset_dialog.labels.table"), self.table, reserve=reserve)
+        if fixed and available:
+            for key, label in available:
+                self.method.addItem(tr("data.work_table").format(name=label), key)
+            add_parameter_row(form, tr("sqlpreset.method"), self.method, reserve=reserve)
+        else:
+            self.method.hide()
+        if preset:
+            self.inputs = ParameterFields(preset, dict(source.parameters), extra_arguments=source.extra_arguments,
+                                          theme=theme, reserve=reserve)
+            layout.addWidget(self.inputs, 1)
+            self.method.currentIndexChanged.connect(lambda: self.inputs.setVisible(not self.reuse))
+        else:
+            layout.addStretch()
 
     @property
     def reuse(self):
-        return self.method is not None and self.method.currentData()
+        return self.method.currentData()
 
     @property
     def table_name(self):
-        if self.source.path or self.reuse:
-            return self.source.table
-        return self.table.text().strip() or self.source.table
+        if self.fixed:
+            return self.source.workspace_name or self.source.table
+        return self.table.text().strip() or unique_name(self.source.table)
 
     def value(self):
+        if not self.fixed:
+            check_table(self.table_name)
         if self.source.path or self.reuse:
             return self.source
-        name = self.table_name
-        check_table(name)
-        parameters, extra, _ = self.inputs.bind(name)
-        return replace(self.source, table=name, parameters=tuple(parameters.items()), extra_arguments=extra)
+        parameters, extra, _ = self.inputs.bind(self.source.table)
+        return replace(self.source, parameters=tuple(parameters.items()), extra_arguments=extra)
 
 
 class BatchDialog(ResultActionDialog):
@@ -222,7 +223,7 @@ class BatchDialog(ResultActionDialog):
         self.plan = plan
         self.table = None
         if result:
-            self.table = CdwLineEdit(plan.queries[-1].table_name, theme=self.theme)
+            self.table = CdwLineEdit((plan.result_names or (plan.queries[-1].table_name,))[0], theme=self.theme)
             self.form.addRow(tr("sqlpreset.result"), self.table)
         elif plan.queries:
             names = ", ".join(table.rsplit(".", 1)[-1] for table in plan.outputs)
@@ -251,17 +252,17 @@ class BatchDialog(ResultActionDialog):
         else:
             self.list.hide()
             self.stack.hide()
-        available = {t.name: t.preset_id for t in parent.schema_tree.tables}
-        for source in plan.sources:
-            page = SourceOptions(parent.service, source, current=available.get(source.qualified) == source.preset_id,
-                                 fixed=bool(plan.queries), theme=self.theme)
+        available = [(t.name, t.display_name) for t in parent.table_tree.tables]
+        available.extend((p.label, p.label) for p in parent.result_tabs.retained() if not p.source)
+        for index, source in enumerate(plan.sources):
+            page = SourceOptions(parent.service, source, available=available,
+                                 fixed=index not in plan.selected, theme=self.theme)
             self.pages.append(page)
             self.stack.addWidget(page)
             self.list.addTopLevelItem(QTreeWidgetItem())
-            if page.method is not None:
-                page.method.currentIndexChanged.connect(self._summary)
-                if isinstance(page.table, CdwLineEdit):
-                    page.table.textChanged.connect(self._summary)
+            page.method.currentIndexChanged.connect(self._summary)
+            if isinstance(page.table, CdwLineEdit):
+                page.table.textChanged.connect(self._summary)
         self.list.currentItemChanged.connect(lambda item: self.stack.setCurrentIndex(self.list.indexOfTopLevelItem(item)))
         self.summary = CdwLabel(role=TextRole.MUTED, theme=self.theme)
         if self.pages:
@@ -277,36 +278,20 @@ class BatchDialog(ResultActionDialog):
         page = self.pages[row]
         name = page.table_name
         commands = [Command(tr("sheet.copy"), IconName.COPY, lambda: QApplication.clipboard().setText(name))]
-        if page.method is not None and page.method.count() > 1:
-            method = page.method
-            commands.extend([None, Command(method.itemText(0), IconName.REFRESH, lambda: method.setCurrentIndex(0),
-                                           page.reuse),
-                             Command(method.itemText(1), IconName.TABLE, lambda: method.setCurrentIndex(1),
-                                     not page.reuse)])
         return commands
 
     def _summary(self):
-        files = set()
-        reuse = fresh = 0
+        reuse = 0
         for i, page in enumerate(self.pages):
-            if page.source.path:
-                files.add(page.source.path)
-                detail = f"{Path(page.source.path).name} · {tr('sqlpreset.link')}"
-            else:
-                reuse += int(page.reuse)
-                fresh += int(not page.reuse)
-                detail = f"{tr('common.preset')} · {page.method.currentText()}"
-            name = page.table_name
-            self.list.topLevelItem(i).setText(0, f"{name}\n{detail}")
-        self.summary.setText(tr("sqlpreset.summary").format(fresh=fresh, reuse=reuse, files=len(files)))
+            reuse += bool(page.reuse)
+            detail = Path(page.source.path).name if page.source.path else tr("common.preset")
+            if page.reuse:
+                detail = page.method.currentText()
+            self.list.topLevelItem(i).setText(0, f"{page.table_name}\n{detail}")
+        self.summary.setText(tr("sqlpreset.summary").format(fresh=len(self.pages) - reuse, reuse=reuse))
 
     def _submit(self):
         try:
-            queries = self.plan.queries
-            if self.table:
-                name = self.table.text().strip() or queries[-1].table_name
-                check_table(name)
-                queries = (*queries[:-1], replace(queries[-1], table_name=name))
             sources = []
             for i, page in enumerate(self.pages):
                 try:
@@ -314,9 +299,13 @@ class BatchDialog(ResultActionDialog):
                 except (CdwError, InvalidCommandLine):
                     self.list.setCurrentItem(self.list.topLevelItem(i))
                     raise
-            self.plan = replace(self.plan, sources=tuple(sources), queries=queries)
+            names = [p.table_name for p in self.pages] + [q.table_name for q in self.plan.queries]
+            requested = tuple(names[i] for i in self.plan.selected)
+            if self.table:
+                requested = (self.table.text().strip() or requested[0],)
+            self.plan = replace(self.plan, sources=tuple(sources), result_names=requested)
             self.registry.validate(self.plan)
-            self.reuse = {page.source.qualified for page in self.pages if page.reuse}
+            self.reuse = {slot: p.reuse for slot, p in enumerate(self.pages) if p.reuse}
         except (CdwError, ValueError) as exc:
             self.feedback.setText(getattr(exc, "details", "") or str(exc))
             self.feedback.show()

@@ -177,11 +177,15 @@ def test_toolbar_titles_balance_visible_space_before_divider(application, window
             window.theme.set_preferences(AppearanceSettings(mode=ThemeMode.DARK, ui_scale=scale))
             application.processEvents()
             catalog = page.catalog
-            assert catalog.heading.x() == catalog.width() - catalog.actions.geometry().right() - 1 == padding
-            left = page.collect_button.mapTo(catalog, page.collect_button.rect().topLeft())
-            right = page.collect_options_button.mapTo(catalog, page.collect_options_button.rect().bottomRight())
-            assert left.x() == catalog.width() - right.x() - 1 == catalog.height() - right.y() - 1 == padding
-            assert catalog.actions.y() == padding
+            sidebar = page.sidebar
+            toggle = catalog.toggle.mapTo(sidebar, catalog.toggle.rect().topLeft())
+            actions = catalog.actions.mapTo(sidebar, catalog.actions.rect().topRight())
+            assert toggle.x() == sidebar.width() - actions.x() - 1 == actions.y() == padding
+            left = page.collect_button.mapTo(sidebar, page.collect_button.rect().topLeft())
+            right = page.collect_options_button.mapTo(sidebar, page.collect_options_button.rect().bottomRight())
+            handle = sidebar.panes.handle(1)
+            divider = handle.mapTo(sidebar, handle.rect().center())
+            assert left.x() == sidebar.width() - right.x() - 1 == divider.y() - right.y() - 1 == padding
             for widget in (catalog.heading, catalog.actions):
                 assert widget.mapTo(page, widget.rect().center()).y() == page.sql_panel.toolbar.mapTo(
                     page, page.sql_panel.toolbar.rect().center()).y()
@@ -1410,6 +1414,11 @@ def test_beside_field_buttons_blend_into_the_row(application, window):
                 application.processEvents()
                 assert fill(4) == QColor(window.theme.current.colors["hover"])
                 QTest.mouseMove(view.windowHandle(), field.mapTo(view, field.rect().center()))
+                for reason in (Qt.MouseFocusReason, Qt.OtherFocusReason):
+                    button.setFocus(reason)
+                    application.processEvents()
+                    assert button.hasFocus() and fill(4) == background
+                    field.setFocus()
                 button.setFocus(Qt.TabFocusReason)
                 application.processEvents()
                 assert fill(4) == QColor(window.theme.current.colors["hover"])

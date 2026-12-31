@@ -943,11 +943,11 @@ def test_properties_tabs_isolate_sql_history_and_stage_schema(application, windo
     idle(application, window)
     assert service.table_schema(path, "jobs").indexes == ("host",)
     assert not editor.dirty and not editor.save_button.isEnabled()
-    page._open_table(page.schema_tree.currentItem())
+    page.collect()
     idle(application, window)
     result = page.result_tabs.current_pane()
-    assert result.snapshot.main_table == "jobs"
-    page.results.properties_requested.emit(result.snapshot.editable_file, result.snapshot.main_table)
+    assert result.snapshot.upload_table == "jobs"
+    page.results.properties_requested.emit(result.snapshot.upload_file, result.snapshot.upload_table)
     assert page.properties is editor
     page.results.close_result_tab(page.result_tabs.indexOf(result))
     idle(application, window)
@@ -994,7 +994,7 @@ def test_properties_rename_follows_open_data_and_warns_about_references(applicat
     idle(application, window)
     table = next(t for t in page.schema_tree.tables if t.storage_key == path)
     save(service, f"SELECT * FROM {table.name}", "report")
-    page._open_table(page.schema_tree.linked_items[table.name])
+    page.collect()
     idle(application, window)
     pane = page.result_tabs.current_pane()
     prop = page.open_schema(path, "items")
@@ -1018,11 +1018,11 @@ def test_properties_rename_follows_open_data_and_warns_about_references(applicat
     saved = service.table_schema(path, "history")
     assert saved.indexes == original.indexes and saved.keys == original.keys
     assert not prop.dirty and page.open_schema(path, "history") is prop
-    assert page.result_tabs.tabText(page.result_tabs.indexOf(pane)) == "history"
-    assert pane.snapshot.main_table == "history" and pane.snapshot.result.rows[0][0] == 7
-    assert pane.snapshot.executed_sql.endswith(".main.history;")
+    assert page.result_tabs.tabText(page.result_tabs.indexOf(pane)) == "items"
+    assert pane.snapshot.upload_table == "history" and pane.snapshot.result.rows[0][0] == 7
+    assert pane.snapshot.executed_sql.endswith(".source.items;")
     assert [t.display_name for t in page.schema_tree.tables if t.storage_key == path] == ["history"]
-    staged = service.run_editor_sql(None, "UPDATE history SET val=9", sheets=page.result_tabs.editor_sheets())
+    staged = service.run_editor_sql(None, "UPDATE items SET val=9", sheets=page.result_tabs.sql_tables())
     assert staged.snapshot.id == pane.snapshot.id and staged.grid.cell(0, 2) == 9
     assert service.metadata.table_references(path, "items") == ()
     assert service.metadata.table_references(path, "history") == (("sql", "report"), ("task", "Stats"))

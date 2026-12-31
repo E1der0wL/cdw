@@ -856,10 +856,10 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     page.refresh_presets(preset.id)
     idle(application, window)
     tree = page.schema_tree
-    assert page.catalog.isAncestorOf(tree) and page.catalog.heading.text() == "테이블"
+    assert page.catalog.isAncestorOf(tree) and page.catalog.heading.text() == "원본" and page.table_panel.heading.text() == "테이블"
     assert page.attach_action.text() == "DB 연결"
     assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
-    assert tree.preset_items[preset.id].text(2) == "미수집"
+    assert not tree.preset_items[preset.id].childCount()
     monkeypatch.setattr(CdwFileDialog, "getOpenFileName", lambda *_: ("", ""))
     page.attach_action.trigger()
     assert not tree.linked_items and page.selected_preset_id == preset.id
@@ -879,18 +879,18 @@ def test_table_header_connects_db_and_selects_tables_alongside_presets(applicati
     people = next(i for i in tree.linked_items.values() if i.text(1) == "people")
     tree.setCurrentItem(people)
     assert not page.selected_preset_id
-    assert not page.collect_button.isEnabled() and not page.edit_button.isEnabled()
-    assert page.collect_button.text() == "DB 연결됨"
-    assert page.collect_options_button.isHidden() and not page.collect_options_button.isEnabled()
+    assert page.collect_button.isEnabled() and page.edit_button.isEnabled()
+    assert page.collect_button.text() == "수집" and page.collect_options_button.isEnabled()
     assert page.result_tabs.count() == 0
-    tree.itemDoubleClicked.emit(people, 1)
+    page.collect()
     idle(application, window)
     assert page.result_tabs.current_pane().source_model.rowCount() == 2
     assert not page.sql_editor.toPlainText()
     assert "SELECT 42" in page.drafts.recent
     monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, pos: menu.actions()[1])
-    tree.customContextMenuRequested.emit(tree.visualItemRect(people).center())
-    assert ".main.people;" in page.sql_editor.toPlainText()
+    results = page.table_tree
+    results.customContextMenuRequested.emit(results.visualItemRect(results.currentItem()).center())
+    assert "memory.source.people;" in page.sql_editor.toPlainText()
     page.sql_editor.undo()
     assert not page.sql_editor.toPlainText()
     page.refresh_tables_button.click()
@@ -926,8 +926,9 @@ def test_same_named_tables_remain_distinct_with_independent_sql(application, win
     assert first.parent().text(1) != second.parent().text(1)
     for i, item in enumerate((first, second)):
         tree.setCurrentItem(item)
-        tree.itemDoubleClicked.emit(item, 1)
+        page.collect()
         idle(application, window)
+        assert page.result_tabs.current_pane().label == ("job_hosts", "job_hosts_2")[i]
         assert page.result_tabs.current_pane().current_result().rows == ((i,),)
         assert not page.sql_editor.toPlainText()
     page.detach_action.trigger()
@@ -955,7 +956,7 @@ def test_catalog_context_refresh_reads_metadata_without_collecting(application, 
     tree._file_menu(tree.visualItemRect(tree.preset_items[preset.id]).center())
     idle(application, window)
     assert tree.preset_items[preset.id].text(1) == "renamed_preset"
-    assert page.selected_preset_id == preset.id and not tree.collected
+    assert page.selected_preset_id == preset.id and not page.table_tree.collected
 
     path = service.create_database(tmp_path / "menu.duckdb")
     service.save_schema(path, TableSchema("jobs", (Column("id", "BIGINT"),)))
@@ -993,7 +994,6 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     assert first.child(0).child(0).text(1) == "id"
     first_label = first.child(0).text(1)
     tree.setCurrentItem(root.child(0))
-    tree.itemDoubleClicked.emit(root.child(0), 1)
     idle(application, window)
     assert page.selected_preset_id == preset.id and not page.detach_action.isEnabled()
     assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
@@ -1051,7 +1051,7 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
         idle(application, window)
         assert page.schema_tree.topLevelItemCount() == 1
         assert len(page.schema_tree.linked_items) == 1 and page.schema_tree.currentItem().text(1) == "people"
-        assert page.collect_button.text() == "DB 연결됨" and not page.collect_button.isEnabled()
+        assert page.collect_button.text() == "수집" and page.collect_button.isEnabled()
         assert not page.sql_editor.toPlainText()
     file = page.schema_tree.topLevelItem(0)
     assert file.text(1) == path.name and file.childCount() == 1
@@ -1060,9 +1060,9 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     item = file.child(0)
     page.schema_tree.setCurrentItem(item)
     assert item.text(1) == "people" and page.drop_button.isEnabled()
-    page.schema_tree.itemDoubleClicked.emit(item, 1)
-    idle(application, window)
     sql = page.PREVIEW_SQL.format(table=item.data(0, Qt.UserRole))
+    page.collect()
+    idle(application, window)
     pane = page.result_tabs.current_pane()
     assert pane.proxy.setData(pane.proxy.index(0, 1), "edited")
     changed_id = pane.snapshot.result.rows[0][0]
@@ -1075,10 +1075,9 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
     page.detach_action.trigger()
     idle(application, window)
-    assert page.schema_tree.topLevelItemCount() == 1 and pane.source_model.editable
-    assert page.schema_tree.topLevelItem(0).text(1) == "임시"
-    assert page.schema_tree.temporary_items[pane.label].parent() is page.schema_tree.topLevelItem(0)
-    assert not pane.source and not pane.snapshot.editable_file
+    assert not page.schema_tree.topLevelItemCount() and pane.source_model.editable
+    assert page.table_tree.collected[pane.source].parent() is None
+    assert pane.source == "memory.source.people" and not pane.snapshot.editable_file
     assert pane.proxy.index(0, 1).data() == "edited"
     assert pane.proxy.setData(pane.proxy.index(0, 1), "local")
     with duckdb.connect(str(path)) as db:
@@ -1087,15 +1086,16 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     assert pane.source_model.grid[-1] == (3, "new")
     page.attach_action.trigger()
     idle(application, window)
-    with pytest.raises(CdwError):
-        service.save_edits(pane.snapshot.id, [(0, 1, "stale")])
-    assert ("temp", "main", "people") in page.sql_editor.catalog.tables
-    page._open_sql(page.schema_tree.temporary_items["people"])
-    assert 'temp.main."people"' in page.sql_editor.toPlainText()
+    assert ("memory", "source", "people") in page.sql_editor.catalog.tables
+    page._open_sql(page.table_tree.collected[pane.source])
+    assert "memory.source.people" in page.sql_editor.toPlainText()
     assert page.sql_editor.catalog.diagnose(page.sql_editor.toPlainText()) is None
-    temporary = query(application, window, "SELECT * FROM temp.main.people WHERE id=3")
+    temporary = query(application, window, "SELECT * FROM memory.source.people WHERE id=3")
     assert temporary.source_model.grid[0] == (3, "new")
-    reconnected = query(application, window, sql)
+    page.collect()
+    idle(application, window)
+    reconnected = page.result_tabs.current_pane()
+    assert reconnected.label == "people_3"
     assert reconnected.source_model.editable and reconnected.source_model.grid[0][1] == original
 
 

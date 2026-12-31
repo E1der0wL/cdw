@@ -567,7 +567,7 @@ def test_extra_arguments_without_slots_and_task_source_edits(application, window
 
 
 @pytest.mark.parametrize("with_default", [False, True])
-def test_quick_collect_targets_selected_alias(application, window, with_default):
+def test_quick_collect_ignores_working_table_selection(application, window, with_default):
     service = window.service
     preset = service.save_preset(make_preset(service.config))
     if with_default:
@@ -577,15 +577,14 @@ def test_quick_collect_targets_selected_alias(application, window, with_default)
     page = window.page(PageId.SQL)
     page.refresh_presets(preset.id)
     idle(application, window)
-    page.schema_tree.setCurrentItem(page.schema_tree.collected["memory.source.alternate"])
+    page.table_tree.setCurrentItem(page.table_tree.collected["memory.source.alternate"])
     page.collect_button.click()
     idle(application, window)
     after = {t.display_name: t.updated_at for t in service.workspace_tables()}
-    assert after.keys() == before.keys()
-    assert after["alternate"] != before["alternate"]
-    if with_default:
-        assert after[preset.name] == before[preset.name]
-    assert page.result_tabs.current_pane().source_alias == "alternate"
+    expected = preset.name + ("_2" if with_default else "")
+    assert after.keys() - before.keys() == {expected}
+    assert all(after[k] == v for k, v in before.items())
+    assert page.result_tabs.current_pane().source_alias == expected
 
 
 def test_collect_arguments_into_two_tables(application, window):
@@ -607,7 +606,8 @@ def test_collect_arguments_into_two_tables(application, window):
         assert page.result_tabs.current_pane().current_result().rows[0][0] == "user " + str(i)
     assert {t.display_name: t.preset_id for t in s.workspace_tables()} == {"jobs1": p.id, "jobs2": p.id}
     assert s.query(p.id, "select who from source.jobs1").rows == (("user 1",),)
-    assert page.schema_tree.preset_items[p.id].childCount() == 2
+    assert not page.schema_tree.preset_items[p.id].childCount()
+    assert len(page.table_tree.collected) == 2
 
 
 def test_task_inputs_distinct_and_restored(application, window, tmp_path):

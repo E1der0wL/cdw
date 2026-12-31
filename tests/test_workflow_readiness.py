@@ -34,7 +34,10 @@ def linked(application, window, tmp_path):
     idle(application, window)
     table = next(t for t in app.workspace_tables() if t.display_name == "items")
     sql = f"SELECT * FROM {table.name} ORDER BY id"
-    pane = query(application, window, f"SELECT * FROM {table.name}")
+    page = window.page(PageId.SQL)
+    page.collect()
+    idle(application, window)
+    pane = page.result_tabs.current_pane()
     return pane, sql, SheetUpload(target, schema.revision, 3, changes_only=True)
 
 
@@ -309,7 +312,7 @@ def test_active_sheet_and_current_query_have_distinct_priority(application, wind
     monkeypatch.setattr(StepDialog, "exec", inspect)
     page.tools.configure("sort")
     assert observed == [(pane.source, "items")]
-    page.sql_editor.setPlainText(sql)
+    page.sql_editor.setPlainText(f"SELECT * FROM {pane.source} ORDER BY id")
     page.tools.configure("sort")
     idle(application, window)
     assert observed[-1] == ("current_sql", tr("plan.current_sql"))
@@ -421,7 +424,7 @@ def test_task_actions_require_reusable_inputs(application, window, tmp_path):
     _, _, request = linked(application, window, tmp_path)
     window.controller.context()
     idle(application, window)
-    name = next(t.quoted_name for t in page.schema_tree.tables if t.storage_key == request.target.path)
+    name = next(t.quoted_name for t in page.table_tree.tables if t.origin.path == request.target.path)
     page.sql_editor.setPlainText(f"WITH v AS (SELECT * FROM {name}) SELECT * FROM v")
     assert page.create_task_action.isEnabled()
     page.sql_editor.appendPlainText("JOIN missing ON true")

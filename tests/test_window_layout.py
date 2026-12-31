@@ -216,7 +216,7 @@ def test_data_and_task_share_editor_gutter(application, window):
 
     check(page.workspace_split, page.query_split, page.sql_editor, page.results.toolbar)
     margin = window.theme.current.metric("page_margin")
-    assert page.catalog.mapTo(page, QPoint()) == QPoint(margin, margin)
+    assert page.sidebar.mapTo(page, QPoint()) == QPoint(margin, margin)
     assert page.sql_panel.mapTo(page, QPoint()).y() == margin
     assert page.results.mapTo(page, page.results.rect().bottomRight()) == page.rect().bottomRight() - QPoint(margin, margin)
     for key, kind in ((PageId.SQL, PresetEditor), (PageId.TASKS, TaskEditor)):
@@ -343,6 +343,51 @@ def test_editor_inline_title_and_tab_underline(application, window):
                     assert image.pixelColor(x, y).name() == color
         finally:
             editor.reject()
+
+
+def test_sql_fold_mouse_and_keyboard_highlight(application, window):
+    page = window.page(PageId.SQL)
+    button = page.fold_button
+    wait_for(lambda: not window.pages.transition.running)
+
+    def move_to(widget):
+        QTest.mouseMove(window.windowHandle(), widget.mapTo(window, widget.rect().center()))
+        application.processEvents()
+
+    def fill():
+        image = button.grab().toImage()
+        return image.pixelColor(4, image.height() // 2)
+
+    page.sql_editor.setFocus()
+    move_to(page.sql_panel.heading)
+    normal = fill()
+    move_to(button)
+    assert fill() != normal
+    QTest.mouseClick(button, Qt.LeftButton)
+    move_to(page.sql_panel.heading)
+    assert not button.hasFocus() and fill() == normal
+    assert page.sql_editor.height() == 0
+
+    page.table_tree.setFocus()
+    QTest.keyClick(page.table_tree, Qt.Key_Tab)
+    assert button.hasFocus() and fill() != normal
+    QTest.keyClick(button, Qt.Key_Space)
+    assert page.sql_editor.height() > 0 and fill() != normal
+    move_to(button)
+    QTest.mouseClick(button, Qt.LeftButton)
+    move_to(page.sql_panel.heading)
+    assert fill() == normal
+
+
+def test_refresh_keeps_focus_in_the_selected_panel(application, window):
+    page = window.page(PageId.SQL)
+    for tree in (page.table_tree, page.schema_tree):
+        tree.setFocus()
+        assert tree.hasFocus()
+        page.refresh_tables()
+        assert not page.fold_button.hasFocus()
+        idle(application, window)
+        assert tree.hasFocus()
 
 
 def test_preset_save_edit_refresh_do_not_focus_sql_fold(application, window):
@@ -497,25 +542,21 @@ def test_close_cancels_editor_preview_before_disposing_service(application, wind
     assert cancelled.is_set() and page.editor is None
 
 
-def test_single_catalog_stays_open_and_panel_handle_resizes(application, window):
+def test_catalog_sections_fold_independently_and_panel_handle_resizes(application, window):
     page = window.page(PageId.SQL)
     split = page.workspace_split
     split.setSizes([298, 680])
     application.processEvents()
-    panel = page.catalog
+    panel = page.sidebar
     assert panel.property("cdwSurface") == "sidePanel"
-    outer = panel.layout().contentsMargins()
-    toolbar = page.sql_panel.toolbar
-    assert panel.heading.x() == toolbar.heading.x() == window.theme.current.metric("padding_x")
-    for widget in (panel.heading, panel.actions):
-        assert widget.mapTo(panel, widget.rect().center()).y() == toolbar.rect().center().y()
-    assert outer.bottom() == panel.actions.y() == toolbar.heading.x()
-    for layout in (panel.title_row, panel.content):
-        inner = layout.contentsMargins()
-        assert outer.left() + inner.left() == outer.right() + inner.right() == toolbar.heading.x()
-    assert not hasattr(panel, "toggle")
-    QTest.mouseClick(panel.heading, Qt.LeftButton)
-    assert page.schema_tree.isVisible() and page.collect_button.isVisible()
+    for header, view, other in ((page.catalog, page.schema_tree, page.table_tree),
+                                (page.table_panel, page.table_tree, page.schema_tree)):
+        assert view.isVisible()
+        QTest.mouseClick(header.toggle, Qt.LeftButton)
+        assert not view.isVisible() and other.isVisible()
+        QTest.mouseClick(header.toggle, Qt.LeftButton)
+        assert view.isVisible()
+    assert page.collect_button.isVisible()
     handle = split.handle(1)
     assert handle.x() == panel.width()
     assert page.sql_editor.mapTo(split, page.sql_editor.rect().topLeft()).x() == panel.width() + handle.width()

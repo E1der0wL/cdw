@@ -1,6 +1,7 @@
 """Apply worker results to the workspace on the GUI thread."""
 from qtpy.QtCore import QObject
 
+from cdw.domain.sql_names import source_table_name
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
 from cdw.ui.workspace.upload import UploadRetry
@@ -22,17 +23,15 @@ class WorkspaceOperations(QObject):
             Operation.BATCH: self._batch,
             Operation.COLLECT: self._collect,
             Operation.DELETE_PRESET: self._delete_preset,
+            Operation.EDIT_TABLES: page.tables.edited,
         }
         page.controller.completed.connect(self.completed)
         page.controller.failed.connect(self.failed)
 
     def failed(self, operation, error):
-        self.page.tables.failed(batch=operation == Operation.BATCH)
-        self.page.collection.pending_table = None
+        self.page.tables._reset_selection()
         self.page.sheet_sql.submitted_from = None
         self.closing_properties = ()
-        if operation == Operation.BATCH and self.page.controller.accepting:
-            self.page.controller.context()
 
     def completed(self, operation, value):
         page = self.page
@@ -96,20 +95,18 @@ class WorkspaceOperations(QObject):
 
     def _batch(self, value):
         page = self.page
-        page.schema_tree.linked_files.update(value.files)
-        page.tables.refresh(value.tables)
+        page.tables.refresh(value.tables, outputs_only=True)
         page.log(tr("sqlpreset.complete").format(count=len(value.outputs)))
         for message in value.stderr:
             page.log_details_requested.emit(message)
-        page.schema_tree.reveal_outputs(value.outputs)
+        page.table_tree.reveal_outputs(value.outputs)
 
     def _collect(self, value):
         page = self.page
         result, tables = value
-        page.tables.refresh(tables)
+        page.tables.refresh(tables, outputs_only=True)
         page.log(page.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
-        page.schema_tree.reveal_outputs((page.collection.pending_table,))
-        page.collection.pending_table = None
+        page.table_tree.reveal_outputs((source_table_name(result.table_name),))
         if result.stderr:
             page.log_details_requested.emit(result.stderr)
 

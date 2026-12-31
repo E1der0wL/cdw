@@ -6,6 +6,7 @@ from qtpy.QtCore import Qt
 
 from cdw.domain.contracts import CdwError
 from cdw.domain.filtering import ColumnFilter, FilterOperator, compile_filter
+from cdw.domain.sql_presets import SqlSource
 from cdw.domain.workspace import QuerySnapshot
 from cdw.i18n import tr
 from cdw.ui.controller import Operation
@@ -46,9 +47,13 @@ def _validate_state(state):
     def sizes(values):
         return isinstance(values, list) and all(type(n) is int and 0 <= n < 2**31 for n in values)
 
-    if not (all(sizes(state[k]) for k in ("panel", "split", "catalog"))
+    if not (all(sizes(state[k]) for k in ("panel", "split", "catalog", "sections"))
             and isinstance(state["files"], list) and all(isinstance(s, str) for s in state["files"])
             and isinstance(state["tabs"], list) and isinstance(state["active"], int)):
+        raise ValueError()
+    if not isinstance(state["copies"], list) or not all(
+            isinstance(r, dict) and all(isinstance(r[k], str) for k in ("table", "path", "schema", "id", "name"))
+            for r in state["copies"]):
         raise ValueError()
     for record in state["tabs"] or [state["empty"]]:
         if not (isinstance(record["sql"], str) and sizes([record[k] for k in
@@ -84,7 +89,18 @@ def _read_tables(service, state):
         except (OSError, CdwError, ValueError):
             failures.append(path)
     tables = service.workspace_tables()
-    catalog = {(t.storage_key, t.display_name): t for t in tables if t.schema_name == "main"}
+    # Reconstruct file-backed working copies only for explicitly restored connections.
+    for record in state["copies"]:
+        try:
+            origin = SqlSource(record["table"], path=record["path"], schema=record["schema"],
+                               table_id=record["id"], workspace_name=record["name"])
+            if origin.path not in links:
+                continue
+            batch = service.sql_presets.run(service.sql_presets.plan((origin,)))
+            tables = batch.tables
+        except (OSError, CdwError, ValueError, TypeError, KeyError):
+            failures.append(record["path"])
+    catalog = {t.display_name: t for t in tables if t.origin}
     for i, tab in enumerate(state["tabs"]):
         if not tab.get("file"):
             continue
@@ -95,7 +111,7 @@ def _read_tables(service, state):
                     raise FileNotFoundError(path)
                 loaded[i] = service.table_schema(path, name, allow_unmanaged=True)
             else:
-                table = catalog[path, name]
+                table = catalog[tab["title"]]
                 sql = f"SELECT * FROM {table.name};"
                 if tab["editor"]:
                     snapshot = service.run_editor_sql(None, sql, sheets=())
@@ -137,14 +153,14 @@ class WorkspaceSession:
             record = dict(title=label, key=tab.sheet_key, executed=snapshot.executed_sql,
                           editor=snapshot.from_editor, inputs=snapshot.sheet_inputs, **_view_state(tab))
             # Only an exact, unmodified full-table read can use automatic reconnect.
-            table = next((t for t in self.page.schema_tree.tables
+            table = next((t for t in self.page.table_tree.tables
                           if snapshot.editable_table in (t.name, t.quoted_name)), None)
             direct = not snapshot.from_editor or (table and snapshot.executed_sql.strip().rstrip(";") in
                      (f"SELECT * FROM {table.name}", f"SELECT * FROM {table.quoted_name}"))
             if snapshot.sheet and not snapshot.created_at:
                 record["blank"] = True
-            elif direct and snapshot.whole_table and snapshot.editable_file and snapshot.main_table:
-                record.update(file=snapshot.editable_file, table=snapshot.main_table)
+            elif direct and snapshot.whole_table and table and table.origin:
+                record.update(file=table.origin.path, table=table.origin.table)
             elif direct and snapshot.whole_table and snapshot.editable_table and hasattr(tab, "preset_id"):
                 record.update(preset=tab.preset_id, alias=tab.source_alias)
         elif tab.original:
@@ -166,7 +182,11 @@ class WorkspaceSession:
                 if i == tabs.currentIndex():
                     active = len(records)
                 records.append(record)
-        state = dict(tabs=records, active=active, files=list(page.schema_tree.linked_files),
+        copies = [dict(table=t.origin.table, path=t.origin.path, schema=t.origin.schema,
+                       id=t.origin.table_id, name=t.display_name) for t in page.table_tree.tables
+                  if t.origin and t.origin.path in page.schema_tree.linked_files]
+        state = dict(tabs=records, active=active, files=list(page.schema_tree.linked_files), copies=copies,
+                     sections=page.sidebar.panes.sizes(),
                      empty=None if records else page.sheet_sql.empty.state(), panel=page.workspace_split.sizes(),
                      split=page.query_split.sizes(), catalog=[page.schema_tree.columnWidth(i)
                                                             for i in range(page.schema_tree.columnCount())])
@@ -225,7 +245,8 @@ class WorkspaceSession:
             tabs.setCurrentWidget(active)
         for i, width in enumerate(state["catalog"]):
             page.schema_tree.setColumnWidth(i, width)
-        for splitter, sizes in ((page.workspace_split, state["panel"]), (page.query_split, state["split"])):
+        for splitter, sizes in ((page.workspace_split, state["panel"]), (page.query_split, state["split"]),
+                                (page.sidebar.panes, state["sections"])):
             if len(sizes) == 2 and sum(sizes):
                 splitter.setSizes(sizes)
         page.tables.sync()
@@ -275,8 +296,7 @@ class WorkspaceSession:
         tree = page.schema_tree
         item = tree.preset_items.get(tab.record["preset"])
         if item and not page.controller.busy:
-            tree.clearSelection()
-            tree.setCurrentItem(item)
+            tree.select_only(item)
             page.collect(configure=True, table_name=tab.record["alias"])
             if page.controller.busy:
                 self.resuming = tab
@@ -313,7 +333,7 @@ class WorkspaceSession:
         if not pane:
             return
         if value.whole_table and value.editable_table and not value.editable_file:
-            for table in self.page.schema_tree.tables:
+            for table in self.page.table_tree.tables:
                 if not table.preset_id:
                     continue
                 if value.editable_table in (table.name, table.quoted_name):

@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from qtpy.QtCore import QMimeData, QPointF, QSize, QSignalBlocker, Qt, Signal
+from qtpy.QtCore import QItemSelectionModel, QMimeData, QPointF, QSize, QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QShortcut
 from qtpy.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTreeWidgetItem
 
@@ -26,7 +26,7 @@ from cdw.ui.widgets import CdwMenu, CdwTreeWidget, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import WorkspaceToolbar
 
 
-class CatalogTree(CdwTreeWidget):
+class _Tree(CdwTreeWidget):
     TEXT_ROLE = TextRole.CAPTION
     open_requested = Signal(object)
     sql_requested = Signal(object)
@@ -39,7 +39,6 @@ class CatalogTree(CdwTreeWidget):
     delete_requested = Signal()
     rename_requested = Signal(str)
     TEMP_ROLE = Qt.UserRole + 3
-    TEMP_GROUP = ":temporary:"
     FILE_ROLE = Qt.UserRole + 1
     PRESET_ROLE = Qt.UserRole + 2
     CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
@@ -52,16 +51,6 @@ class CatalogTree(CdwTreeWidget):
 
     def __init__(self, *, theme):
         super().__init__(theme=theme)
-        self.linked_files = {}
-        self.linked_items = {}
-        self.groups = {}
-        self.preset_items = {}
-        self.collected = {}
-        self.temporary_items = {}
-        self.unowned = {}
-        self._working_columns = {}
-        self.presets = ()
-        self.sql_presets = {}
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tables = ()
         self.setHeaderLabels(self.CATALOG_COLUMNS)
@@ -85,59 +74,72 @@ class CatalogTree(CdwTreeWidget):
         self.header().setFixedHeight(self.header().fontMetrics().height() + style.metric("gap_small"))
         self.setIndentation(metrics.height())
         self._row_height = metrics.height() + style.metric("gap_small")
-        for group in self.groups.values():
-            group.setSizeHint(1, QSize(0, self._row_height))
+        for index in range(self.topLevelItemCount()):
+            self.topLevelItem(index).setSizeHint(1, QSize(0, self._row_height))
         padding = 2 * style.metric("padding_y")
         type_width = max(metrics.horizontalAdvance(text) for text in self.CATALOG_TYPE_LABELS)
         time_width = metrics.horizontalAdvance(format_time(datetime.now().isoformat()))
         self.setColumnWidth(0, max(style.metric("catalog_type_width"), type_width + padding))
         self.setColumnWidth(2, max(style.metric("catalog_time_width"), time_width + padding))
 
+    def _fields(self, item, columns):
+        expanded = item.isExpanded()
+        item.takeChildren()
+        for field, dtype in columns:
+            item.addChild(QTreeWidgetItem(["", field, dtype] if self.isColumnHidden(0) else [dtype, field, ""]))
+        item.setExpanded(expanded)
+
+    def select_only(self, item):
+        # Programmatic navigation must not inherit Ctrl/Shift from the previous gesture.
+        self.setCurrentItem(item, 1, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+
+    def _menu_selection(self, pos):
+        item = self.itemAt(pos)
+        if item and not item.isSelected():
+            self.select_only(item)
+        return item
+
+
+class CatalogTree(_Tree):
+    """Only definitions and linked file contents belong in the source panel."""
+    def __init__(self, *, theme):
+        super().__init__(theme=theme)
+        self.linked_files = {}
+        self.linked_items = {}
+        self.groups = {}
+        self.preset_items = {}
+        self.presets = ()
+        self.sql_presets = {}
+        self.setColumnHidden(2, True)
+
     def drawBranches(self, painter, rect, index):
         super().drawBranches(painter, rect, index)
-        item = self.itemFromIndex(index)
-        if item.childCount() or not item.data(0, self.PRESET_ROLE):
+        if not self.preset_id(self.itemFromIndex(index)):
             return
-        # Use the same indentation slot as the disclosure arrow after collection.
         slot = self.indentation()
         center = QPointF(rect.x() + rect.width() - slot / 2, rect.y() + rect.height() / 2)
-        radius = slot / 6
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(self.theme.current.colors["muted"]))
-        painter.drawEllipse(center, radius, radius)
+        painter.drawEllipse(center, slot / 6, slot / 6)
         painter.restore()
 
     def _activate(self, item, column):
-        if item.data(0, Qt.UserRole):
-            self.open_requested.emit(item)
+        if self.preset_id(item):
+            self.edit_preset_requested.emit()
         elif item.childCount():
             item.setExpanded(not item.isExpanded())
 
     def preset_id(self, item):
-        """Only presets and their immediate result tables are collection targets."""
-        if item.data(0, Qt.UserRole):
-            item = item.parent()
-        return item.data(0, self.PRESET_ROLE) if item is not None else None
-
-    def reveal_outputs(self, names):
-        for name in names:
-            if item := self.collected.get(name):
-                item.parent().setExpanded(True)
-                self.groups[None].setExpanded(True)
-        if names and (item := self.collected.get(names[-1])):
-            self.clearSelection()
-            self.setCurrentItem(item)
-            self.scrollToItem(item)
-            self.open_requested.emit(item)
+        return item.data(0, self.PRESET_ROLE) if item else None
 
     def selected_file(self):
-        selected = self.selectedItems()
-        if len(selected) != 1:
+        items = self.selectedItems()
+        if len(items) != 1:
             return None
-        item = selected[0]
-        while item.parent() is not None:
+        item = items[0]
+        while item.parent():
             item = item.parent()
         return item.data(0, self.FILE_ROLE)
 
@@ -146,61 +148,45 @@ class CatalogTree(CdwTreeWidget):
                 and valid_name(table.display_name))
 
     def _file_menu(self, pos):
-        item = self.itemAt(pos)
-        if item is None:
+        item = self._menu_selection(pos)
+        if not item:
             return
-        preset_id = item.data(0, self.PRESET_ROLE)
-        saved = preset_id in self.sql_presets
+        if len(self.selectedItems()) != 1:
+            return
+        preset = self.preset_id(item)
         name = item.data(0, Qt.UserRole)
-        table = next((t for t in self.tables if t.name == name), None) if name else None
+        table = next((t for t in self.tables if t.name == name), None)
         path = item.data(0, self.FILE_ROLE)
-        self.clearSelection()
-        self.setCurrentItem(item)
-        item.setSelected(True)
         commands = []
         if path:
             commands.append(Command(tr("schema.new_table"), IconName.ADD,
                                     lambda: self.new_table_requested.emit(path), not self.linked_files[path]))
-        if preset_id:
-            label = tr("sqlpreset.edit") if saved else tr("preset.edit")
-            commands.append(Command(label, IconName.EDIT, self.edit_preset_requested.emit))
-        temporary = item.data(0, self.TEMP_ROLE)
-        if table or temporary:
-            commands.extend([
-                Command(tr("data.open_table"), IconName.TABLE, lambda: self.open_requested.emit(item)),
-                Command(tr("data.open_sql"), IconName.TERMINAL, lambda: self.sql_requested.emit(item)),
-                None,
-            ])
-            if temporary:
-                commands.append(Command(tr("sheet.tab_name"), IconName.EDIT, lambda: self.rename_requested.emit(name)))
-            elif self.preset_id(item) or self.can_edit_schema(table):
-                commands.append(Command(tr("schema.edit"), IconName.SETTINGS, lambda: self.schema_requested.emit(table)))
-            else:
-                commands.append(Command(tr("schema.new"), IconName.DATABASE_ADD, lambda: self.schema_requested.emit(table)))
-
-        if preset_id:
-            commands.append(Command(tr("preset.copy"), IconName.COPY, self.copy_preset_requested.emit))
+        if preset:
+            label = tr("sqlpreset.edit") if preset in self.sql_presets else tr("preset.edit")
+            commands.extend([Command(label, IconName.EDIT, self.edit_preset_requested.emit),
+                             Command(tr("preset.copy"), IconName.COPY, self.copy_preset_requested.emit)])
+        if table:
+            label = tr("schema.edit") if self.can_edit_schema(table) else tr("schema.new")
+            commands.append(Command(label, IconName.SETTINGS, lambda: self.schema_requested.emit(table)))
         commands.append(Command(tr("common.refresh"), IconName.REFRESH, self.refresh_requested.emit))
         if path:
             commands.extend([None, Command(tr("dbfile.detach"), IconName.CLOSE, self.detach_requested.emit)])
-        elif table or preset_id or temporary:
-            commands.append(None)
-            if table or temporary:
-                writable = bool(temporary) or not self.linked_files.get(table.storage_key, False)
-                commands.append(Command(tr("data.drop"), IconName.DELETE, self.delete_requested.emit, writable))
-            if preset_id:
-                commands.append(Command(tr("preset.delete"), IconName.DELETE, self.delete_requested.emit))
+        elif table:
+            commands.extend([None, Command(tr("data.drop_file"), IconName.DELETE, self.delete_requested.emit,
+                                           not self.linked_files[table.storage_key])])
+        elif preset:
+            commands.extend([None, Command(tr("preset.delete"), IconName.DELETE, self.delete_requested.emit)])
         show_menu(self, self.viewport().mapToGlobal(pos), commands, valid=lambda: self.currentItem() is item)
 
     def _build_groups(self):
         self.groups.clear()
         if self.presets:
-            group = QTreeWidgetItem([self.MEMORY_TYPE, tr("common.preset"), ""])
+            group = QTreeWidgetItem(["", tr("common.preset"), ""])
             group.setSizeHint(1, QSize(0, self._row_height))
             self.addTopLevelItem(group)
             self.groups[None] = group
             for identifier, label, *_ in self.presets:
-                item = QTreeWidgetItem([self._preset_type(identifier), label, tr("data.uncollected")])
+                item = QTreeWidgetItem([self._preset_type(identifier), label, ""])
                 item.setData(0, self.PRESET_ROLE, identifier)
                 group.addChild(item)
                 self.preset_items[identifier] = item
@@ -221,140 +207,127 @@ class CatalogTree(CdwTreeWidget):
     def _preset_type(self, identifier):
         return self.SQL_TYPE if identifier in self.sql_presets else self.COMMAND_TYPE
 
-    def _add_table(self, table):
-        linked = table.storage_key in self.linked_files
-        group = self.groups.get(table.storage_key)
-        name = table.display_name
-        if group is not None and table.schema_name != "main":
-            name = f"{table.schema_name}.{name}"
-        preset = None if linked else self.preset_items.get(table.preset_id)
-        if preset is not None:
-            group = preset
-            preset.setText(2, "")
-        item = QTreeWidgetItem([self.TABLE_TYPE, name, format_time(table.updated_at)])
-        item.setData(0, Qt.UserRole, table.name)
-        item.setData(1, Qt.AccessibleDescriptionRole, f"{table.name}\n{table.storage_key}")
-        for field, dtype in table.columns:
-            item.addChild(QTreeWidgetItem([dtype, field, ""]))
-        if group is None:
-            group = self._temporary_group()
-        group.addChild(item)
-        if linked:
-            self.linked_items[table.name] = item
-        elif preset is not None:
-            self.collected[table.name] = item
-        else:
-            self.unowned[table.name] = item
+    def show_tables(self, tables, *, path=None):
+        current = self.currentItem()
+        key = current.data(0, Qt.UserRole) if current else None
+        selected = self.preset_id(current)
+        group = self.selected_file()
+        expanded = {name for name, item in self.linked_items.items() if item.isExpanded()}
+        collapsed = {k for k, v in self.groups.items() if v.childCount() and not v.isExpanded()}
+        with QSignalBlocker(self):
+            if path is None:
+                self.tables = tuple(tables)
+                self.clear()
+                self.preset_items.clear()
+                self.linked_items.clear()
+                self._build_groups()
+            else:
+                self.tables = tuple(t for t in self.tables if t.storage_key != path) + tuple(tables)
+                for old in self.groups[path].takeChildren():
+                    self.linked_items.pop(old.data(0, Qt.UserRole), None)
+            for table in self.tables:
+                if path is not None and table.storage_key != path:
+                    continue
+                parent = self.groups.get(table.storage_key)
+                if parent is None:
+                    continue
+                label = table.display_name if table.schema_name == "main" else f"{table.schema_name}.{table.display_name}"
+                item = QTreeWidgetItem([self.TABLE_TYPE, label, ""])
+                item.setData(0, Qt.UserRole, table.name)
+                parent.addChild(item)
+                self._fields(item, table.columns)
+                item.setExpanded(table.name in expanded)
+                self.linked_items[table.name] = item
+            for k, item in self.groups.items():
+                item.setExpanded(k not in collapsed)
+            restore = self.linked_items.get(key) or self.preset_items.get(selected) or (self.groups.get(group) if group else None)
+            if restore:
+                self.select_only(restore)
+
+
+class WorkingTree(_Tree):
+    """Flat list of independently editable snapshots, including closed result tabs."""
+    def __init__(self, *, theme):
+        super().__init__(theme=theme)
+        self._working_columns = {}
+        self.collected = {}
+        self.temporary_items = {}
+        self.setColumnHidden(0, True)
+        self.headerItem().setText(2, tr("data.created"))
+
+    def _activate(self, item, column):
+        if item.data(0, Qt.UserRole):
+            self.open_requested.emit(item)
+
+    def _file_menu(self, pos):
+        item = self._menu_selection(pos)
+        if not item or not item.data(0, Qt.UserRole):
+            return
+        commands = []
+        if len(self.selectedItems()) == 1:
+            name = item.data(0, Qt.UserRole)
+            commands.extend([Command(tr("data.open_table"), IconName.TABLE, lambda: self.open_requested.emit(item)),
+                             Command(tr("data.open_sql"), IconName.TERMINAL, lambda: self.sql_requested.emit(item)),
+                             Command(tr("sheet.tab_name"), IconName.EDIT, lambda: self.rename_requested.emit(name))])
+            if name in self.collected:
+                table = next(t for t in self.tables if t.name == name)
+                commands.append(Command(tr("schema.new"), IconName.SETTINGS, lambda: self.schema_requested.emit(table)))
+            commands.append(None)
+        commands.append(Command(tr("data.drop"), IconName.DELETE, self.delete_requested.emit))
+        show_menu(self, self.viewport().mapToGlobal(pos), commands, valid=lambda: item in self.selectedItems())
+
+    def reveal_outputs(self, names):
+        if names and (item := self.collected.get(names[-1])):
+            self.select_only(item)
+            self.scrollToItem(item)
+            self.open_requested.emit(item)
+
+    def show_tables(self, tables):
+        self.tables = tuple(tables)
+        live = {t.name for t in self.tables}
+        with QSignalBlocker(self):
+            for key in self.collected.keys() - live:
+                self._remove(self.collected, key)
+            for table in self.tables:
+                if table.name not in self.collected:
+                    self.collected[table.name] = self._item(table.name, table.display_name, table.updated_at)
+                self._columns(table.name, self.collected[table.name], table.columns)
+
+    def _item(self, name, label, timestamp):
+        item = QTreeWidgetItem(["", label, format_time(timestamp)])
+        item.setSizeHint(1, QSize(0, self._row_height))
+        item.setData(0, Qt.UserRole, name)
+        self.addTopLevelItem(item)
         return item
 
-    def _temporary_group(self):
-        if self.TEMP_GROUP not in self.groups:
-            group = QTreeWidgetItem([self.MEMORY_TYPE, tr("data.temporary"), ""])
-            self.addTopLevelItem(group)
-            self.groups[self.TEMP_GROUP] = group
-            group.setExpanded(True)
-        return self.groups[self.TEMP_GROUP]
+    def _remove(self, items, key):
+        item = items.pop(key)
+        self.takeTopLevelItem(self.indexOfTopLevelItem(item))
+        self._working_columns.pop(key, None)
+
+    def _columns(self, name, item, fields):
+        if self._working_columns.get(name) != fields:
+            self._working_columns[name] = fields
+            self._fields(item, fields)
 
     def sync_working_tables(self, sheets):
-        """Touch only changed branches. Editing a cell must not rebuild the catalog."""
         live = {s.name for s in sheets if not s.source}
         with QSignalBlocker(self):
             for name in self.temporary_items.keys() - live:
-                item = self.temporary_items.pop(name)
-                item.parent().removeChild(item)
-                self._working_columns.pop(name, None)
+                self._remove(self.temporary_items, name)
             for sheet in sheets:
                 name = sheet.source or sheet.name
                 if sheet.source:
-                    item = self.collected.get(name) or self.linked_items.get(name) or self.unowned.get(name)
+                    item = self.collected.get(name)
                     if item is None:
                         continue
                 else:
                     item = self.temporary_items.get(name)
                     if not item:
-                        item = QTreeWidgetItem([self.TABLE_TYPE, name, format_time(sheet.snapshot.created_at)])
-                        item.setData(0, Qt.UserRole, name)
-                        item.setData(0, self.TEMP_ROLE, sheet.snapshot.id)
-                        self._temporary_group().addChild(item)
+                        item = self._item(name, name, sheet.snapshot.created_at)
                         self.temporary_items[name] = item
-                fields = tuple((f.name, f.dtype) for f in sheet.grid.fields)
-                if self._working_columns.get(name) == fields:
-                    continue
-                self._working_columns[name] = fields
-                expanded = item.isExpanded()
-                item.takeChildren()
-                for field in sheet.grid.fields:
-                    item.addChild(QTreeWidgetItem([field.dtype, field.name, ""]))
-                item.setExpanded(expanded)
-            group = self.groups.get(self.TEMP_GROUP)
-            if group and not group.childCount():
-                self.takeTopLevelItem(self.indexOfTopLevelItem(group))
-                del self.groups[self.TEMP_GROUP]
-
-    def _replace_file_tables(self, path, tables):
-        group = self.groups[path]
-        for item in group.takeChildren():
-            self._working_columns.pop(item.data(0, Qt.UserRole), None)
-            self.linked_items.pop(item.data(0, Qt.UserRole))
-        # Keep this file in its original position in the table and schema pickers.
-        start = next((i for i, t in enumerate(self.tables) if t.storage_key == path), len(self.tables))
-        others = tuple(t for t in self.tables if t.storage_key != path)
-        self.tables = others[:start] + tables + others[start:]
-
-    def show_tables(self, tables, *, path=None, sheets=()) -> None:
-        """Refresh one attached branch or the full catalog, keeping the user's place."""
-        selected = self.selectedItems()
-        selected_file = self.selected_file()
-        current = selected[0] if selected else None
-        field = None
-        if current and current.parent() and current.parent().data(0, Qt.UserRole):
-            field, current = current.text(1), current.parent()
-        selected_id = self.preset_id(current) if current else None
-        selected_table = current.data(0, Qt.UserRole) if current else None
-        selected_group = current is not None and current is self.groups.get(None)
-        collapsed_groups = {key for key, group in self.groups.items() if not group.isExpanded() and group.childCount()}
-        collapsed_presets = {key for key, item in self.preset_items.items() if item.childCount() and not item.isExpanded()}
-        expanded = {key for items in (self.linked_items, self.collected, self.temporary_items, self.unowned)
-                    for key, item in items.items() if item.isExpanded()}
-        tables = tuple(tables)
-        with QSignalBlocker(self):
-            if path is None:
-                self.tables = tables
-                self.linked_items.clear()
-                self.preset_items.clear()
-                self.collected.clear()
-                self.temporary_items.clear()
-                self.unowned.clear()
-                self._working_columns.clear()
-                self.clear()
-                self._build_groups()
-            else:
-                self._replace_file_tables(path, tables)
-            restore = self.groups.get(selected_file) if selected_file or selected_group else None
-            for table in tables:
-                item = self._add_table(table)
-                item.setExpanded(table.name in expanded)
-                if table.name == selected_table:
-                    restore = item
-                    if field:
-                        restore = next((item.child(i) for i in range(item.childCount())
-                                        if item.child(i).text(1) == field), item)
-            if path is None and sheets:
-                self.sync_working_tables(sheets)
-                for key, item in self.temporary_items.items():
-                    item.setExpanded(key in expanded)
-                if selected_table in self.temporary_items:
-                    restore = self.temporary_items[selected_table]
-            if path is None and selected_id and restore is None:
-                restore = self.preset_items.get(selected_id)
-            if restore is not None:
-                self.setCurrentItem(restore)
-            if path is None:
-                for identifier, item in self.preset_items.items():
-                    if item.childCount():
-                        item.setExpanded(identifier not in collapsed_presets)
-            for key in self.groups if path is None else (path,):
-                self.groups[key].setExpanded(key not in collapsed_groups)
+                    item.setData(0, self.TEMP_ROLE, sheet.snapshot.id)
+                self._columns(name, item, tuple((f.name, f.dtype) for f in sheet.grid.fields))
 
 
 class QueryResultsSection(CdwWidget):
@@ -494,7 +467,7 @@ class QueryResultsSection(CdwWidget):
         elif rename and choice is rename:
             self.result_tabs.rename_sheet(self.result_tabs.indexOf(pane))
         elif properties and choice is properties:
-            self.properties_requested.emit(snapshot.editable_file, snapshot.main_table)
+            self.properties_requested.emit(snapshot.upload_file, snapshot.upload_table)
         elif choice is schema:
             self.schema_requested.emit()
         elif choice in actions:
@@ -513,13 +486,12 @@ class QueryResultsSection(CdwWidget):
         pane = tabs.currentWidget()
         commands = [self.toolbar.new_button, None]
         if tabs.current_pane():
-            if not pane.source:
-                commands.append(Command(tr("sheet.tab_name"), IconName.EDIT, lambda: tabs.rename_sheet(tabs.indexOf(pane))))
+            commands.append(Command(tr("sheet.tab_name"), IconName.EDIT, lambda: tabs.rename_sheet(tabs.indexOf(pane))))
             commands.append(Command(tr("sheet.copy_sheet"), IconName.COPY, pane.sheet_actions.copy_sheet))
             snapshot = pane.snapshot
-            if snapshot.editable_file and snapshot.main_table:
+            if snapshot.upload_file and snapshot.upload_table:
                 commands.append(Command(tr("schema.properties"), IconName.SETTINGS,
-                                        lambda: self.properties_requested.emit(snapshot.editable_file, snapshot.main_table)))
+                                        lambda: self.properties_requested.emit(snapshot.upload_file, snapshot.upload_table)))
         elif tabs.current_properties():
             commands.append(pane.save_button)
             if not pane.refresh_button.isHidden():
@@ -641,7 +613,7 @@ class QueryResultsSection(CdwWidget):
                         pane.source_model.set_result(value.result)
                         pane.source_model.pendingChanged.emit()
                         break
-                value = value.editable_file
+                value = value.upload_file
             self.log.emit(tr("dbfile.saved").format(path=value))
         elif operation == Operation.EXPORT:
             self.log.emit(self.TEXT["exported"].format(path=value))

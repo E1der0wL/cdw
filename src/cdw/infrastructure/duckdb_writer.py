@@ -51,6 +51,48 @@ class CollectionWriter:
         except duckdb.Error as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
 
+    def edit_working(self, names, rename_to):
+        db = self._session.connection(MEMORY_TARGET)
+        try:
+            with transaction(db):
+                for name in names:
+                    table = qualified("memory", SOURCE_SCHEMA, name)
+                    if rename_to:
+                        db.execute(f"ALTER TABLE {table} RENAME TO {quote_identifier(rename_to)}")
+                    else:
+                        db.execute(f"DROP TABLE {table}")
+            if rename_to:
+                self._session.mark_updated(MEMORY_TARGET, SOURCE_SCHEMA, rename_to)
+        except duckdb.Error as exc:
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
+
+    def publish(self, outputs, cancel):
+        """Publish only requested outputs, atomically and without replacing another snapshot."""
+        db = self._session.connection(MEMORY_TARGET)
+        try:
+            with transaction(db):
+                for name, _, data, units in outputs:
+                    if cancel.is_set():
+                        raise CdwError(ErrorCode.CANCELLED)
+                    table = qualified("memory", SOURCE_SCHEMA, name)
+                    db.register(self.INPUT_RELATION, data)
+                    try:
+                        db.execute(f"CREATE TABLE {table} AS SELECT * FROM {self.INPUT_RELATION}")
+                    finally:
+                        db.unregister(self.INPUT_RELATION)
+                    for unit in units:
+                        if unit.converted and unit.unit:
+                            comment = self.UNIT_PREFIX + json.dumps([unit.category, unit.unit], ensure_ascii=False)
+                            db.execute(f"COMMENT ON COLUMN {table}.{quote_identifier(unit.column)} IS {quote_literal(comment)}")
+                if cancel.is_set():
+                    raise CdwError(ErrorCode.CANCELLED)
+            for name, *_ in outputs:
+                self._session.mark_updated(MEMORY_TARGET, SOURCE_SCHEMA, name)
+        except duckdb.Error as exc:
+            if cancel.is_set():
+                raise CdwError(ErrorCode.CANCELLED) from exc
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
+
     def release_receipt(self, run_id):
         try:
             db = self._session.connection(MEMORY_TARGET, create=False)

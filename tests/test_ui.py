@@ -685,7 +685,7 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
         page = window.page(PageId.SQL)
         assert not page.sql_editor.toPlainText()
         assert page.result_tabs.current_pane().source_model.rowCount() == 5
-        page.schema_tree.sql_requested.emit(page.schema_tree.collected[selected.qualified_table])
+        page.table_tree.sql_requested.emit(page.table_tree.collected[selected.qualified_table])
         assert page.sql_editor.toPlainText() == f"SELECT * FROM memory.source.{selected.table_name};"
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)

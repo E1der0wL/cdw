@@ -233,9 +233,9 @@ class SaveDatabaseDialog(ResultActionDialog):
         dest.mode_combo.currentIndexChanged.connect(self._describe)
         self.finish(tr("dbfile.upload"), self._save)
         self.submit_button.setEnabled(False)
-        if pane and pane.snapshot.editable_file and pane.snapshot.main_table:
-            dest.path_edit.setText(pane.snapshot.editable_file)
-            dest.load(pane.snapshot.main_table)
+        if pane and pane.snapshot.upload_file and pane.snapshot.upload_table:
+            dest.path_edit.setText(pane.snapshot.upload_file)
+            dest.load(pane.snapshot.upload_table)
 
     def _selected(self):
         dest = self.destination
@@ -253,8 +253,8 @@ class SaveDatabaseDialog(ResultActionDialog):
                 return
             self.existing = dest.rows
             snapshot = self.pane.snapshot
-            self.same = (snapshot.editable_file and Path(dest.loaded).resolve() == Path(snapshot.editable_file)
-                         and snapshot.main_table == dest.schema.name)
+            self.same = (snapshot.upload_file and Path(dest.loaded).resolve() == Path(snapshot.upload_file)
+                         and snapshot.upload_table == dest.schema.name)
             grid = self.pane.source_model.grid
             if (self.same and grid.dirty and grid.result().columns == snapshot.result.columns
                     and grid.result().types == snapshot.result.types

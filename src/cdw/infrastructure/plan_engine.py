@@ -1,6 +1,5 @@
 """Run one plan in a private database. Only the selected file action may write externally."""
 from contextlib import contextmanager
-import threading
 import time
 from uuid import uuid4
 
@@ -10,6 +9,7 @@ from cdw.domain.calculations import Calculation, CalculationSchema, runtime_step
 from cdw.infrastructure.calculations import CalculationContext, calculate_table
 from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, KeyPolicy
 from cdw.i18n import tr
+from cdw.infrastructure.computing import check, computing
 from cdw.infrastructure.database_files import DatabaseFiles
 from cdw.infrastructure.duckdb_queries import fetch_result, preview_source, relation_schema
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
@@ -22,11 +22,6 @@ from cdw.infrastructure.plan_sql import execution_steps, repeated_join_keys, req
 from cdw.infrastructure.unique_keys import write_archive_rows
 
 
-def check(cancel):
-    if cancel.is_set():
-        raise CdwError(ErrorCode.CANCELLED)
-
-
 @contextmanager
 def private_files():
     session = DuckDBSession()
@@ -35,33 +30,6 @@ def private_files():
         yield DatabaseFiles(session)
     finally:
         session.close()
-
-
-@contextmanager
-def computing(cancel, database=None):
-    options = dict(DuckDBSession.CONNECTION_OPTIONS, enable_external_access="false",
-                   python_enable_replacements="false", threads="2")
-    db = duckdb.connect(str(database) if database else ":memory:", config=options)
-    done = threading.Event()
-
-    def interrupt():
-        while not done.wait(0.05):
-            if cancel.is_set():
-                db.interrupt()
-
-    watcher = threading.Thread(target=interrupt, daemon=True)
-    watcher.start()
-    try:
-        yield db
-    except ValueError as exc:
-        raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
-    except duckdb.Error as exc:
-        check(cancel)
-        raise CdwError(ErrorCode.QUERY_FAILED, str(exc)) from exc
-    finally:
-        done.set()
-        watcher.join()
-        db.close()
 
 
 def validate_query(db, sql):

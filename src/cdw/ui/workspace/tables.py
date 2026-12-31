@@ -1,18 +1,30 @@
 """Reconcile collected tables, retained grids and SQL completions on the GUI thread."""
-from qtpy.QtCore import QObject
+from dataclasses import replace
+
+from qtpy.QtCore import QObject, Qt
+
+from cdw.domain.contracts import StorageMode
+from cdw.domain.sql_names import source_table_name
+from cdw.i18n import tr
+from cdw.ui.controller import Operation
+from cdw.ui.preset_delete import CatalogDeleteDialog
 
 
 class WorkspaceTables(QObject):
     def __init__(self, page):
         super().__init__(page)
         self.page = page
-        self.tree = page.schema_tree
+        self.tree = page.table_tree
+        self.sources = page.schema_tree
         self.tabs = page.result_tabs
         self._refreshing = False
         self._data_catalog = {}
-        self._replaced = set()
-        self._partial = False
         self._reset_selection()
+        self.tree.delete_requested.connect(self.remove)
+        self.tree.rename_requested.connect(self.rename)
+        self.tabs.renameRequested.connect(self.rename)
+        page.delete_table_button.clicked.connect(self.remove)
+        page.rename_button.clicked.connect(self.rename_selected)
         self.tabs.added.connect(self.sync)
         self.tabs.pendingChanged.connect(self.sync)
 
@@ -21,58 +33,99 @@ class WorkspaceTables(QObject):
         self.attached_path = None
         self.saved_table = None
 
-    def expect_replacement(self, names):
-        self._replaced = set(names)
-        self._partial = False
+    def selection(self):
+        names = [item.data(0, Qt.UserRole) for item in self.tree.selectedItems()]
+        return names if all(names) else []
 
-    def failed(self, *, batch):
-        self._reset_selection()
-        self._partial = batch
-        if not batch:
-            self._replaced.clear()
+    def rename_selected(self):
+        selected = self.selection()
+        if len(selected) == 1:
+            self.rename(selected[0])
 
-    def refresh(self, tables, *, path=None):
+    def rename(self, name):
+        if self.page.controller.busy:
+            return
+        if name in self.tree.collected:
+            label = self.tree.collected[name].text(1)
+            self.tabs.request_name(label, lambda target: self._edit([name], target))
+        elif pane := self.tabs.table(name):
+            self.tabs.request_name(pane.label, lambda target: self.tabs.set_label(pane, target))
+
+    def remove(self):
+        names = self.selection()
+        if not names or self.page.controller.busy:
+            return
+        labels = [item.text(1) for item in self.tree.selectedItems()]
+        dialog = CatalogDeleteDialog(self.page, table="\n".join(labels))
+        try:
+            if dialog.exec():
+                self._edit(names)
+        finally:
+            dialog.deleteLater()
+
+    def _edit(self, names, rename_to=""):
+        physical = tuple(t.display_name for t in self.tree.tables if t.name in names)
+        service = self.page.service
+        if not physical and len(names) == 1:
+            self.page.controller.release_result(self.tabs.table(names[0]).snapshot.id)
+            return
+
+        def work():
+            if physical:
+                service.edit_working(physical, rename_to)
+            return names, rename_to
+
+        self.page.controller.submit(Operation.EDIT_TABLES, work)
+
+    def edited(self, result):
+        names, rename_to = result
+        for name in names:
+            pane = self.tabs.table(name)
+            if not pane:
+                continue
+            if rename_to:
+                previous = pane.label
+                pane.source = source_table_name(rename_to)
+                pane.source_alias = rename_to
+                pane.preset_inputs = tuple((rename_to if alias == previous else alias, identifier)
+                                           for alias, identifier in pane.preset_inputs)
+                before = pane.snapshot.editor_sql
+                pane.snapshot = replace(pane.snapshot, source_name=pane.source, title=rename_to,
+                                        editable_table=pane.source, executed_sql=self.page.PREVIEW_SQL.format(table=pane.source))
+                if before and pane.sql_buffer.document.toPlainText() == before:
+                    pane.sql_buffer.reset_query(pane.snapshot.editor_sql)
+                self.tabs.set_label(pane, rename_to)
+            else:
+                self.tabs.remove_snapshot(pane.snapshot.id)
+                self.page.controller.retire_result(pane.snapshot.id)
+        if not rename_to:
+            self.page.log(tr("data.dropped"))
+        self.page.controller.context()
+
+    def refresh(self, tables, *, path=None, outputs_only=False):
         tables = tuple(tables)
         self._refreshing = True
         try:
-            # Retire old grids before the tree copies their columns into the new catalog.
-            self._reconcile(tables, path)
-            self.tree.show_tables(tables, path=path, sheets=self.tabs.editor_sheets())
+            if not outputs_only:
+                self.sources.show_tables((t for t in tables if t.storage_mode == StorageMode.FILE), path=path)
+            if path is None:
+                self.tree.show_tables(t for t in tables if t.storage_mode == StorageMode.MEMORY)
             self.tabs.catalog = self.tree.tables
+            origins = {t.name: t.origin for t in self.tree.tables if t.origin}
+            for pane in self.tabs.retained():
+                if (origin := origins.get(pane.source)) and pane.snapshot.origin != origin:
+                    pane.snapshot = replace(pane.snapshot, origin=origin)
             self._data_catalog = {t.parts: tuple(name for name, _ in t.columns) for t in self.tree.tables}
         finally:
             self._refreshing = False
         self.sync()
         self.page.sql_panel.reset_chain()
-        self._restore_selection()
+        if not outputs_only:
+            self._restore_selection()
         self.page._set_busy()
 
-    def _reconcile(self, tables, path):
-        previous = {t.name: t for t in self.tree.tables}
-        current = {t.name: t for t in tables}
-        for pane in self.tabs.retained():
-            name = pane.source
-            if not name:
-                continue
-            old, new = previous.get(name), current.get(name)
-            if path is not None and (not old or old.storage_key != path):
-                continue
-            if name in self._replaced:
-                # A failed batch can have published only a subset of its tables.
-                if self._partial and old == new:
-                    continue
-                if self._partial and pane.dirty:
-                    self.tabs.unlink(pane)
-                    continue
-                self.tabs.remove_snapshot(pane.snapshot.id)
-                self.page.controller.retire_result(pane.snapshot.id)
-            elif not new or (old and old.table_id and new.table_id != old.table_id):
-                self.tabs.unlink(pane)
-        self._replaced.clear()
-        self._partial = False
-
     def _restore_selection(self):
-        tree = self.tree
+        tree = self.sources
         item = tree.preset_items.get(self.select_preset)
         self.select_preset = None
         if self.attached_path:
@@ -87,7 +140,7 @@ class WorkspaceTables(QObject):
             item = next(iter(tree.preset_items.values()), None)
         if item:
             item.parent().setExpanded(True)
-            tree.setCurrentItem(item)
+            tree.select_only(item)
             tree.scrollToItem(item)
 
     def sync(self):

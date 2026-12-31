@@ -299,7 +299,7 @@ def table_stamp(db, table, *, ordinal=None):
 def check_changes(db, state, grid, upload):
     """Verify the original physical table and immutable identity columns inside the transaction."""
     target = state.target
-    if (state.snapshot.editable_file != upload.target.path or target.schema != MAIN_SCHEMA
+    if (state.snapshot.upload_file != upload.target.path or target.schema != MAIN_SCHEMA
             or target.name != upload.target.table or grid.result().types != state.snapshot.result.types):
         raise _invalid()
     schema = read_schema(db, target.catalog, target.name)

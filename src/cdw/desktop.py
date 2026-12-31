@@ -1,16 +1,20 @@
 """Process-local composition for the desktop. Only scheduler controls use IPC."""
 
+from dataclasses import replace
+from pathlib import Path
+
 from cdw.application.interactive import InteractiveTasks, Reservations
 from cdw.application.scheduling import SchedulingService
 from cdw.application.service import ApplicationService
 from cdw.application.sql_presets import SqlPresets
 from cdw.application.tasks import TaskService
-from cdw.domain.contracts import CdwError, ErrorCode, StorageMode
+from cdw.domain.sql_names import MEMORY_CATALOG, SOURCE_SCHEMA
 from cdw.domain.parameters import parameter_values
-from cdw.domain.sql_presets import SqlSource
+from cdw.domain.sql_presets import SqlSource, check_table
 from cdw.domain.schedules import ScheduleDashboard
 from cdw.config import DEFAULT_HISTORY_LIMIT
 from cdw.infrastructure import sql_presets as sql_resolver
+from cdw.infrastructure.frame_adapter import input_table
 from cdw.infrastructure.database_worker import DatabaseWorker
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.plan_engine import build_plan_engine
@@ -91,15 +95,23 @@ class DesktopService(ApplicationService):
         self._interactive = InteractiveTasks(self, self.tasks, Reservations())
         self.sql_presets = SqlPresets(self, self.metadata, self.catalog, self._store, sql_resolver)
 
-    def collect(self, preset_id, cancel=None, on_progress=None, *, parameters=None, table_name=None, extra_arguments=()):
+    def save_preset(self, preset):
+        return self.presets.save_preset(preset, reserve_table=False)
+
+    def collect(self, preset_id, cancel=None, on_progress=None, *, parameters=None, table_name=None, extra_arguments=(), occupied=()):
         preset = self.get_preset(preset_id)
         bound = preset.bind(parameters, table_name, extra_arguments=extra_arguments)
         values = parameter_values(preset.parameters, parameters)
-        source = SqlSource(bound.table_name, preset_id,
-                           parameters=tuple(values.items()), extra_arguments=tuple(extra_arguments))
-        result = self._interactive.collect_bound(bound, cancel, on_progress)
-        self.sql_presets.recent[source.parts] = source
-        return result
+        with self.catalog.allocate([bound.table_name], occupied) as (name,):
+            source = SqlSource(name, preset_id, parameters=tuple(values.items()), extra_arguments=tuple(extra_arguments))
+            result = self._collection.collect(replace(bound, table_name=name), cancel, on_progress)
+            self.catalog.register(name, preset_id)
+            self.sql_presets.recent[source.parts] = source
+            return result
+
+    def capture_input(self, preset, cancel):
+        result, frame, units = self._collection.capture(preset, cancel)
+        return result, input_table(frame), units
 
     def sql_choices(self):
         return self.tasks.sql_choices()
@@ -109,14 +121,27 @@ class DesktopService(ApplicationService):
         self.sql_presets.discard_absent(tables)
         return tables
 
-    def delete_preset(self, identifier, table=None, *, expected=None):
-        if table is not None:
-            if not any(t.name == table and t.preset_id == identifier and t.storage_mode == StorageMode.MEMORY
-                       for t in self.workspace_tables()):
-                raise CdwError(ErrorCode.NOT_FOUND, table)
+    def save_schema(self, path, schema, previous=None):
+        saved = super().save_schema(path, schema, previous)
+        if previous and previous.name != saved.name:
+            self.catalog.rename_origin(str(Path(path).resolve()), previous, saved.name)
+        return saved
+
+    def edit_working(self, names, rename_to=""):
+        for name in names:
+            check_table(name)
+        if rename_to:
+            check_table(rename_to)
+        self.catalog.edit(names, rename_to)
+        for name in names:
+            original = self.sql_presets.recent.pop((MEMORY_CATALOG, SOURCE_SCHEMA, name), None)
+            if original and rename_to:
+                source = replace(original, table=rename_to)
+                self.sql_presets.recent[source.parts] = source
+
+    def delete_preset(self, identifier, *, expected=None):
         with self.metadata.removing_preset(identifier, expected=expected):
-            if table is not None:
-                self._store.execute_change(None, f"DROP TABLE {table}", ())
+            pass
         self.catalog.forget(identifier)
         self.sql_presets.recent = {k: s for k, s in self.sql_presets.recent.items() if s.preset_id != identifier}
         return identifier

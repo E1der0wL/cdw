@@ -363,8 +363,9 @@ def test_linked_table_is_unchanged_until_upload(application, window, tmp_path, m
         db.execute("insert into items values (1,'before'),(2,'discard')")
     window.controller.attach_database(path)
     idle(application, window)
-    table = service.workspace_tables()[0].name
-    pane = query(application, window, f"select * from {table}")
+    page.collect()
+    idle(application, window)
+    pane = page.result_tabs.current_pane()
     pane.sheet_actions.change(lambda g: g.delete([1]).fill([0], [1], "after").insert(1).paste([["3","new"]], [1], [0]))
     assert service.read_database(path, "main", "items", cancel).rows == ((1, "before"), (2, "discard"))
     def choose(dialog):

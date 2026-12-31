@@ -1,10 +1,7 @@
 """Resolve the inputs for a SQL tool against the catalog, open sheets and the current query."""
-from collections import Counter
-from pathlib import Path
-
 from qtpy.QtCore import Qt
 
-from cdw.domain.contracts import CdwError, StorageMode
+from cdw.domain.contracts import CdwError
 from cdw.domain.sql_names import unique_name
 from cdw.i18n import tr
 
@@ -41,18 +38,7 @@ class WorkspaceTools:
             return
         tables = self.tree.tables
         schemas = {t.name: dict(t.columns) for t in tables}
-        counts = Counter(t.display_name for t in tables)
-        labels = {}
-        used = set()
-        for table in tables:
-            label = table.display_name
-            if counts[label] > 1:
-                group = tr("common.preset") if table.storage_mode == StorageMode.MEMORY else Path(table.storage_key).name
-                label = f"{label} · {group}"
-            if label in used:
-                label = f"{label} · {table.name}"
-            labels[table.name] = label
-            used.add(label)
+        labels = {t.name: t.display_name for t in tables}
         pane = self.tabs.current_pane()
         for sheet in self.tabs.editor_sheets():
             name = sheet.source or sheet.name
@@ -60,7 +46,7 @@ class WorkspaceTools:
                 base = name
             schemas[name] = {f.name: f.dtype for f in sheet.grid.fields}
             if not sheet.source:
-                labels[name] = f"{name} · {tr('data.temporary')}"
+                labels[name] = name
         item = self.tree.currentItem()
         selected = item.data(0, Qt.UserRole) if item else None
         draft = []
