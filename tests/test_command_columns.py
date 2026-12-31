@@ -291,7 +291,7 @@ def test_shared_profile_and_token_ui(application, service, tmp_path):
 
 
 def test_batch_spinner_uses_completed_work_and_clears_afterwards(application, service):
-    from qtpy.QtTest import QTest
+    from qtpy.QtCore import QEventLoop, QTimer
     from cdw.ui.busy_overlay import ExecutionOverlay
     from cdw.ui.controller import Controller
     from cdw.ui.design.manager import ThemeManager
@@ -313,13 +313,18 @@ def test_batch_spinner_uses_completed_work_and_clears_afterwards(application, se
     errors = []
     controller.failed.connect(lambda _, err: errors.append(err))
     controller.state_changed.connect(lambda state: percentages.append(overlay.spinner.percent) if state.busy else None)
+    # Let the worker run during the wait, as it does in the application event loop.
+    loop = QEventLoop()
+    timeout = QTimer(loop, singleShot=True, interval=10000)
+    timeout.timeout.connect(loop.quit)
+    controller.completed.connect(loop.quit)
+    controller.failed.connect(loop.quit)
     try:
         host.show()
         assert controller.collect_many(plan, ())
-        for _ in range(1000):
-            if not controller.busy:
-                break
-            QTest.qWait(10)
+        timeout.start()
+        if controller.busy:
+            loop.exec()
         assert not controller.busy and not errors
         assert list(dict.fromkeys(percentages)) == [0, 25, 50, 75, 100]
         assert busy == [True, False]
