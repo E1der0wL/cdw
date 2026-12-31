@@ -1,5 +1,6 @@
 """One small form used in presets, worksheet actions and task steps."""
 from datetime import date, datetime
+from types import MappingProxyType
 
 from dateutil.relativedelta import relativedelta
 from qtpy.QtCore import QSignalBlocker, QStringListModel, Qt
@@ -418,35 +419,42 @@ class CalculationFields:
         self.preview.setText(text)
         self.form.setRowVisible(self.preview, bool(text))
 
+    def _operation_value(self, options):
+        op = self.operator.currentData()
+        if not op:
+            raise ValueError(tr("calc.unsupported").format(name=self.source.currentText()))
+        return Operation(self.source.currentText(), op, self.operand.value() if op in ARITHMETIC else None)
+
+    def _regex_value(self, options):
+        options["regex"] = self.regex.value(self.operator.currentData())
+        return self.source.currentText()
+
+    def _date_value(self, options):
+        options.update(offset=self._offset(), unit=self.unit.currentData())
+        return self.source.currentText().strip()
+
+    VALUE_READERS = MappingProxyType({
+        "operation": _operation_value,
+        "regex": _regex_value,
+        "date": _date_value,
+        "condition": lambda form, opts: form.condition.value(),
+        "concat": lambda form, opts: form.concat.value(),
+        "info": lambda form, opts: form.info.currentData(),
+        "python": lambda form, opts: form.python.toPlainText().strip(),
+        "sql": lambda form, opts: form.sql.toPlainText().strip(),
+        "fixed": lambda form, opts: form.fixed.text(),
+        "formula": lambda form, opts: form.formula.text().strip(),
+        "env": lambda form, opts: form.env.text().strip(),
+    })
+
     def value(self):
         mode = self.active_mode()
-        widget = self.controls.get(mode)
         options = self.position.options()
         hidden = self.runtime and self.hidden.isChecked()
         if hidden and options["position"] == "after" and not options["after"].strip():
             options = {}
         options["hidden"] = hidden
-        if mode == "operation" and not self.operator.currentData():
-            raise ValueError(tr("calc.unsupported").format(name=self.source.currentText()))
-        if mode == "operation":
-            op = self.operator.currentData()
-            text = Operation(self.source.currentText(), op, self.operand.value() if op in ARITHMETIC else None)
-        elif mode == "condition":
-            text = self.condition.value()
-        elif mode == "concat":
-            text = self.concat.value()
-        elif mode == "regex":
-            text = self.source.currentText()
-            options["regex"] = self.regex.value(self.operator.currentData())
-        elif mode == "date":
-            text = self.source.currentText().strip()
-            options.update(offset=self._offset(), unit=self.unit.currentData())
-        elif mode == "info":
-            text = self.info.currentData()
-        elif mode in ("python", "sql"):
-            text = widget.toPlainText().strip()
-        else:
-            text = widget.text() if mode == "fixed" else widget.text().strip()
+        text = self.VALUE_READERS[mode](self, options)
         return prepare_calculation(self.name.text(), self.selected_type(), self.types, mode=mode,
                                    expression=text, null_on_error=self.policy.currentData(), **options)
 

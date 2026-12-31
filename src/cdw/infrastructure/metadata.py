@@ -6,11 +6,12 @@ import json
 import sqlite3
 from pathlib import Path
 from contextlib import contextmanager, suppress
-from dataclasses import asdict, replace
+from cdw.infrastructure.definition_edits import check_removal, require_current, snapshot
 from hashlib import sha256
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.profile_lock import ProfileLock
-
+from cdw.infrastructure.table_renames import TableRenames
+from cdw.infrastructure.history import HistoryRetention
 from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY, Preset, RunRecord, RunState, StorageMode, StorageTarget
 from cdw.domain.sql_names import source_table_name
 from cdw.domain.sql_presets import SqlPreset
@@ -30,6 +31,18 @@ class MetadataRepository:
     table_name=excluded.table_name, definition=excluded.definition"""
     PRESET_LIST_SQL = "SELECT definition FROM presets ORDER BY name COLLATE NOCASE"
     PRESET_GET_SQL = "SELECT definition FROM presets WHERE id=?"
+    # Another writer may have changed a different node since the application
+    # validated the proposed query. Check just the reachable graph under lock.
+    SQL_CYCLE = """
+        WITH RECURSIVE dependencies(id) AS (
+            SELECT json_extract(s.value, '$.preset_id')
+            FROM json_each(?, '$.sources') s
+            UNION
+            SELECT json_extract(s.value, '$.preset_id')
+            FROM dependencies d JOIN sql_presets p ON p.id=d.id
+            JOIN json_each(p.definition, '$.sources') s
+        )
+        SELECT 1 FROM dependencies WHERE id=? LIMIT 1"""
     SOURCES_SQL = "SELECT id, storage_key, table_name, NULL FROM presets ORDER BY name COLLATE NOCASE"
     CATALOG_SQL = """SELECT p.id, p.storage_key, p.table_name, (
         SELECT finished_at FROM runs WHERE preset_id=p.id AND state=?
@@ -40,7 +53,7 @@ class MetadataRepository:
     VALUES (?,?,?,?,?,?,?,?)"""
     UPDATE_STAGE_SQL = "UPDATE runs SET state=? WHERE id=?"
     FINISH_RUN_SQL = """UPDATE runs SET state=?,finished_at=?,row_count=?,elapsed_seconds=?,
-    error_code=?,details=?,stderr=? WHERE id=?"""
+    error_code=?,details=?,stderr=? WHERE id=? AND finished_at IS NULL"""
     RUN_FIELDS = "id,preset_id,preset_name,state,started_at,finished_at,row_count,elapsed_seconds,error_code,details,stderr,storage_key,table_name"
     HISTORY_SQL = f"SELECT {RUN_FIELDS} FROM runs ORDER BY started_at DESC LIMIT ?"
     PENDING_SQL = f"SELECT {RUN_FIELDS} FROM runs WHERE state IN (?, ?, ?)"
@@ -48,24 +61,29 @@ class MetadataRepository:
 
     def __init__(self, database: MetadataDatabase):
         self.database = database
+        self.renames = TableRenames(database)
 
-    def save_preset(self, preset: Preset) -> None:
+    def save_preset(self, preset: Preset) -> Preset:
+        raw = json.dumps(preset_to_dict(preset), ensure_ascii=False)
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            require_current(connection, "presets", preset)
             if connection.execute("SELECT 1 FROM sql_presets WHERE id=? OR name=? OR table_name=?",
                                   (preset.id, preset.name, preset.table_name)).fetchone():
                 raise CdwError(ErrorCode.PRESET_CONFLICT)
             try:
                 connection.execute(MetadataRepository.UPSERT_PRESET_SQL, (
                     preset.id, preset.name, preset.storage.key, preset.table_name,
-                    json.dumps(preset_to_dict(preset), ensure_ascii=False),
+                    raw,
                 ))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.PRESET_CONFLICT) from exc
 
+        return snapshot(preset, raw)
+
     def sql_presets(self):
         with self.database.connect() as connection:
-            return [SqlPreset.read(json.loads(r[0])) for r in connection.execute(
+            return [snapshot(SqlPreset.read(json.loads(raw)), raw) for raw, in connection.execute(
                 "SELECT definition FROM sql_presets ORDER BY name")]
 
     @staticmethod
@@ -100,51 +118,17 @@ class MetadataRepository:
             return tuple(dict.fromkeys((kind, name) for kind, name, file in rows
                                        if file and Path(file).resolve() == target))
 
-    @contextmanager
-    def renaming_table(self, path, previous, name):
-        """Stage saved references under one write lock. Roll back if DuckDB rejects ALTER."""
-        from cdw.infrastructure.sql_presets import resolve_query
-
-        def matches(ref):
-            return (ref and ref.get("path") and Path(ref["path"]).resolve() == target
-                    and ref.get("schema", "main") == "main" and ref.get("table") == previous.name
-                    and (not ref.get("table_id") or ref["table_id"] == previous.table_id))
-
-        target = Path(path).resolve()
-        with self.database.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            for key, raw in db.execute("SELECT id, definition FROM workspace_tasks").fetchall():
-                task = json.loads(raw)
-                plan = task.get("plan")
-                if not plan:
-                    continue
-                refs = [r for r in (*plan["sources"], plan["destination"]) if matches(r)]
-                if refs:
-                    for ref in refs:
-                        ref.update(table=name, table_id=previous.table_id)
-                    db.execute("UPDATE workspace_tasks SET definition=? WHERE id=?",
-                               (json.dumps(task, ensure_ascii=False), key))
-            for key, raw in db.execute("SELECT id, definition FROM sql_presets").fetchall():
-                preset = SqlPreset.read(json.loads(raw))
-                sources = tuple(replace(s, table=name, table_id=previous.table_id)
-                                if matches(asdict(s)) else s for s in preset.sources)
-                mapping = {a.parts: b.parts for a, b in zip(preset.sources, sources) if a != b}
-                if mapping:
-                    _, sql = resolve_query(preset.sql, preset.sources, remap=mapping)
-                    updated = replace(preset, sql=sql, sources=sources)
-                    db.execute("UPDATE sql_presets SET definition=? WHERE id=?",
-                               (json.dumps(asdict(updated), ensure_ascii=False), key))
-            yield
-
     def preset_references(self, identifier):
         with self.database.connect() as connection:
             return self._preset_references(connection, identifier)
 
     @contextmanager
-    def removing_preset(self, identifier):
+    def removing_preset(self, identifier, *, expected=None):
         """Hold the reference check and definition removal until any requested DROP succeeds."""
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            table = "sql_presets" if isinstance(expected, SqlPreset) else "presets"
+            check_removal(connection, table, identifier, expected)
             refs = self._preset_references(connection, identifier)
             if refs:
                 names = ", ".join(name for _, name in refs)
@@ -155,19 +139,24 @@ class MetadataRepository:
             yield
 
     def save_sql_preset(self, preset):
+        raw = json.dumps(preset.to_dict(), ensure_ascii=False)
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            require_current(connection, "sql_presets", preset)
             self.database.require_sources(connection, preset.sources, allow_sql=True)
+            if preset.sources and connection.execute(self.SQL_CYCLE, (raw, preset.id)).fetchone():
+                raise CdwError(ErrorCode.INVALID_PRESET, tr("sqlpreset.cycle").format(name=preset.name))
             if connection.execute("SELECT 1 FROM presets WHERE id=? OR name=? COLLATE NOCASE OR table_name=?",
                                   (preset.id, preset.name, preset.table_name)).fetchone():
                 raise CdwError(ErrorCode.PRESET_CONFLICT)
             try:
                 connection.execute("""INSERT INTO sql_presets VALUES (?,?,?,?)
                     ON CONFLICT(id) DO UPDATE SET name=excluded.name, table_name=excluded.table_name,
-                    definition=excluded.definition""", (preset.id, preset.name, preset.table_name,
-                                                         json.dumps(asdict(preset), ensure_ascii=False)))
+                    definition=excluded.definition""", (preset.id, preset.name, preset.table_name, raw))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.PRESET_CONFLICT) from exc
+
+        return snapshot(preset, raw)
 
     def load_appearance(self) -> AppearanceSettings:
         with self.database.connect() as connection:
@@ -185,7 +174,8 @@ class MetadataRepository:
 
     def list_presets(self) -> list[Preset]:
         with self.database.connect() as connection:
-            return [preset_from_dict(json.loads(row[0])) for row in connection.execute(MetadataRepository.PRESET_LIST_SQL)]
+            return [snapshot(preset_from_dict(json.loads(raw)), raw)
+                    for raw, in connection.execute(MetadataRepository.PRESET_LIST_SQL)]
 
     def preset_choices(self):
         with self.database.connect() as connection:
@@ -225,7 +215,7 @@ class MetadataRepository:
             row = connection.execute(MetadataRepository.PRESET_GET_SQL, (preset_id,)).fetchone()
         if row is None:
             raise CdwError(ErrorCode.NOT_FOUND, preset_id)
-        return preset_from_dict(json.loads(row[0]))
+        return snapshot(preset_from_dict(json.loads(row[0])), row[0])
 
     @contextmanager
     def own_run(self, run_id):
@@ -246,7 +236,8 @@ class MetadataRepository:
             connection.execute(MetadataRepository.INSERT_RUN_SQL, (
                 run_id, preset.id, preset.name, RunState.RUNNING.value, timestamp,
                 preset.storage.key, preset.table_name,
-                json.dumps(preset_to_dict(preset, include_environment=False), ensure_ascii=False),
+                # The bound command contains one-off arguments. History needs no replay payload.
+                "{}",
             ))
 
     def set_stage(self, run_id: str, state: RunState) -> None:
@@ -260,6 +251,7 @@ class MetadataRepository:
             connection.execute(MetadataRepository.FINISH_RUN_SQL, (
                 state.value, timestamp, rows, elapsed, error_code, details, stderr, run_id,
             ))
+            HistoryRetention.trim(connection, "runs")
 
     def list_runs(self, limit: int) -> list[RunRecord]:
         with self.database.connect() as connection:
@@ -274,12 +266,12 @@ class MetadataRepository:
         for candidate in candidates:
             try:
                 with self.own_run(candidate.id):
-                    # The owner might have finished since the initial read.
+                    # The owner may have finished and retention may already have removed the entry.
                     current = self.run_details(candidate.id)
                     if current.finished_at is None:
                         pending.append(current)
             except CdwError as exc:
-                if exc.code is not ErrorCode.PROFILE_BUSY:
+                if exc.code not in (ErrorCode.PROFILE_BUSY, ErrorCode.NOT_FOUND):
                     raise
         return pending
 

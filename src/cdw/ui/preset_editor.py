@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from uuid import uuid4
 
 from qtpy.QtCore import QTimer
@@ -84,7 +85,8 @@ class PresetEditor(WorkspaceEditor):
                 encoding=self.parsing.encoding_edit.text(), parsing=self.parsing.inputs(),
                 table=self.table_edit.text(),
             )
-            return inputs.build(self._preset_id, preview=preview)
+            candidate = inputs.build(self._preset_id, preview=preview)
+            return replace(candidate, edit_token=self.original.edit_token) if self.original else candidate
         except InvalidCommandLine:
             self.tabs.setCurrentWidget(self.command_page)
             self.command_edit.setFocus()

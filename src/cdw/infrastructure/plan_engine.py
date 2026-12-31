@@ -15,11 +15,9 @@ from cdw.infrastructure.database_files import DatabaseFiles
 from cdw.infrastructure.duckdb_queries import fetch_result, preview_source, relation_schema
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
-from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.plan_references import query_sources
 from cdw.infrastructure.sql_presets import task_query
 from cdw.infrastructure.plan_sql import execution_steps, repeated_join_keys, requires_materialization, step_sql
-from cdw.infrastructure.runner import SubprocessRunner
 from cdw.infrastructure.unique_keys import write_archive_rows
 
 
@@ -110,13 +108,13 @@ def validate_query(db, sql):
 
 
 class PlanEngine:
-    def __init__(self, get_preset, config, file_store=None, sql_presets=None):
+    def __init__(self, get_preset, config, file_store=None, sql_presets=None, *, runner, parser):
         self.sql_presets = sql_presets
         self.get_preset = get_preset
         self.config = config
         self.file_store = file_store
-        self.runner = SubprocessRunner()
-        self.parser = OutputParser()
+        self.runner = runner
+        self.parser = parser
 
     def capture(self, sources, cancel, *, frames=None, run_id=None, started=None):
         queries = {}

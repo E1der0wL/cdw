@@ -1,4 +1,5 @@
 """DuckDB queries for structured steps. Values and identifiers never become SQL syntax."""
+from types import MappingProxyType
 from uuid import uuid4
 
 import duckdb
@@ -290,68 +291,146 @@ def _list_sql(source, step):
     return f"SELECT *, {expression} AS {col(step['label'])} FROM {source}"
 
 
-def step_sql(step, relation=col):
-    kind = step["kind"]
-    if kind == "sql":
-        return query_body(step["sql"])
+def _render_sql(step, relation):
+    return query_body(step["sql"])
+
+
+def _render_group(step, relation):
     source = relation(step["input"])
-    select = f"SELECT * FROM {source}"
-    if kind in ("group", "pivot"):
-        return grouped(source, step)
-    if kind == "join":
-        return join_sql(source, step, relation)
-    if kind in ("merge", "dedup"):
-        return merge_sql(source, step, relation)
-    if kind == "filter":
-        op = " OR " if step.get("any") else " AND "
-        return select + " WHERE " + op.join(map(condition, step["conditions"]))
-    if kind == "sort":
-        keys = [col(key) + (" DESC" if direction == "desc" else " ASC") for key, direction in step["sort"]]
-        return select + " ORDER BY " + ", ".join(keys)
-    if kind == "select":
-        return f"SELECT {fields(step['columns'])} FROM {source}"
-    if kind == "rename":
-        names = ", ".join(f"{col(a)} AS {col(b)}" for a, b in step["pairs"])
-        return f"SELECT * RENAME ({names}) FROM {source}"
-    if kind == "cast":
-        casts = []
-        for key, dtype in step["pairs"]:
-            if dtype not in ("VARCHAR", "BIGINT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN"):
-                raise ValueError(tr("plan.invalid"))
-            casts.append(f"CAST({col(key)} AS {dtype}) AS {col(key)}")
-        return f"SELECT * REPLACE ({', '.join(casts)}) FROM {source}"
-    if kind == "limit" and int(step["count"]) > 0:
-        return select + " LIMIT " + str(int(step["count"]))
-    if kind == "tail" and int(step["count"]) > 0:
-        order = col("_cdw_" + uuid4().hex)
-        return (f"SELECT * EXCLUDE ({order}) FROM (SELECT *, row_number() OVER () AS {order} "
-                f"FROM {source} ORDER BY {order} DESC LIMIT {int(step['count'])}) ORDER BY {order}")
-    if kind == "unpivot":
-        return (f"UNPIVOT {source} ON {fields(step['columns'])} INTO "
-                f"NAME {col(step['key'])} VALUE {col(step['value'])}")
-    if kind == "list":
-        return _list_sql(source, step)
-    if kind == "split":
-        return (f"SELECT *, split_part(CAST({col(step['column'])} AS VARCHAR), "
-                f"{literal(step['separator'])}, {int(step['piece'])}) AS {col(step['label'])} FROM {source}")
-    if kind == "date":
-        return (f"SELECT *, date_part({literal(step['part'])}, CAST({col(step['column'])} AS TIMESTAMP)) "
-                f"AS {col(step['label'])} FROM {source}")
-    if kind in ("replace", "fill"):
-        key, value = col(step["column"]), literal(step["value"])
-        test = f"{key} IS NULL" if kind == "fill" else f"{key} = {literal(step['old'])}"
-        return f"SELECT * REPLACE (CASE WHEN {test} THEN {value} ELSE {key} END AS {key}) FROM {source}"
-    if kind == "calculate":
-        spec = Calculation.read(step["calculation"])
-        value = f"{expression(spec)} AS {col(spec.name)}"
-        if spec.position_key is not None:
-            if "column_prefix" not in step and spec.position_key != 1:
-                raise ValueError(tr("calc.invalid_position"))
-            prefix = step.get("column_prefix", ())
-            if prefix is not None:
-                if not prefix:
-                    return f"SELECT {value}, * FROM {source}"
-                names = fields(prefix)
-                return f"SELECT {names}, {value}, * EXCLUDE ({names}) FROM {source}"
-        return f"SELECT *, {value} FROM {source}"
-    raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.invalid"))
+    return grouped(source, step)
+
+
+def _render_join(step, relation):
+    source = relation(step["input"])
+    return join_sql(source, step, relation)
+
+
+def _render_merge(step, relation):
+    source = relation(step["input"])
+    return merge_sql(source, step, relation)
+
+
+def _render_filter(step, relation):
+    source = relation(step["input"])
+    op = " OR " if step.get("any") else " AND "
+    return f"SELECT * FROM {source} WHERE " + op.join(map(condition, step["conditions"]))
+
+
+def _render_sort(step, relation):
+    source = relation(step["input"])
+    keys = [col(key) + (" DESC" if direction == "desc" else " ASC") for key, direction in step["sort"]]
+    return f"SELECT * FROM {source} ORDER BY " + ", ".join(keys)
+
+
+def _render_select(step, relation):
+    source = relation(step["input"])
+    return f"SELECT {fields(step['columns'])} FROM {source}"
+
+
+def _render_rename(step, relation):
+    source = relation(step["input"])
+    names = ", ".join(f"{col(a)} AS {col(b)}" for a, b in step["pairs"])
+    return f"SELECT * RENAME ({names}) FROM {source}"
+
+
+def _render_cast(step, relation):
+    source = relation(step["input"])
+    casts = []
+    for key, dtype in step["pairs"]:
+        if dtype not in ("VARCHAR", "BIGINT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN"):
+            raise ValueError(tr("plan.invalid"))
+        casts.append(f"CAST({col(key)} AS {dtype}) AS {col(key)}")
+    return f"SELECT * REPLACE ({', '.join(casts)}) FROM {source}"
+
+
+def _render_limit(step, relation):
+    source = relation(step["input"])
+    if int(step["count"]) <= 0:
+        raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.invalid"))
+    return f"SELECT * FROM {source} LIMIT {int(step['count'])}"
+
+
+def _render_tail(step, relation):
+    source = relation(step["input"])
+    if int(step["count"]) <= 0:
+        raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.invalid"))
+    order = col("_cdw_" + uuid4().hex)
+    return (f"SELECT * EXCLUDE ({order}) FROM (SELECT *, row_number() OVER () AS {order} "
+            f"FROM {source} ORDER BY {order} DESC LIMIT {int(step['count'])}) ORDER BY {order}")
+
+
+def _render_unpivot(step, relation):
+    source = relation(step["input"])
+    return (f"UNPIVOT {source} ON {fields(step['columns'])} INTO "
+            f"NAME {col(step['key'])} VALUE {col(step['value'])}")
+
+
+def _render_list(step, relation):
+    source = relation(step["input"])
+    return _list_sql(source, step)
+
+
+def _render_split(step, relation):
+    source = relation(step["input"])
+    return (f"SELECT *, split_part(CAST({col(step['column'])} AS VARCHAR), "
+            f"{literal(step['separator'])}, {int(step['piece'])}) AS {col(step['label'])} FROM {source}")
+
+
+def _render_date(step, relation):
+    source = relation(step["input"])
+    return (f"SELECT *, date_part({literal(step['part'])}, CAST({col(step['column'])} AS TIMESTAMP)) "
+            f"AS {col(step['label'])} FROM {source}")
+
+
+def _render_replace(step, relation):
+    source = relation(step["input"])
+    key, value = col(step["column"]), literal(step["value"])
+    test = f"{key} IS NULL" if step["kind"] == "fill" else f"{key} = {literal(step['old'])}"
+    return f"SELECT * REPLACE (CASE WHEN {test} THEN {value} ELSE {key} END AS {key}) FROM {source}"
+
+
+def _render_calculate(step, relation):
+    source = relation(step["input"])
+    spec = Calculation.read(step["calculation"])
+    value = f"{expression(spec)} AS {col(spec.name)}"
+    if spec.position_key is not None:
+        if "column_prefix" not in step and spec.position_key != 1:
+            raise ValueError(tr("calc.invalid_position"))
+        prefix = step.get("column_prefix", ())
+        if prefix is not None:
+            if not prefix:
+                return f"SELECT {value}, * FROM {source}"
+            names = fields(prefix)
+            return f"SELECT {names}, {value}, * EXCLUDE ({names}) FROM {source}"
+    return f"SELECT *, {value} FROM {source}"
+
+
+STEP_RENDERERS = MappingProxyType({
+    "sql": _render_sql,
+    "group": _render_group,
+    "pivot": _render_group,
+    "join": _render_join,
+    "merge": _render_merge,
+    "dedup": _render_merge,
+    "filter": _render_filter,
+    "sort": _render_sort,
+    "select": _render_select,
+    "rename": _render_rename,
+    "cast": _render_cast,
+    "limit": _render_limit,
+    "tail": _render_tail,
+    "unpivot": _render_unpivot,
+    "list": _render_list,
+    "split": _render_split,
+    "date": _render_date,
+    "replace": _render_replace,
+    "fill": _render_replace,
+    "calculate": _render_calculate,
+})
+
+
+def step_sql(step, relation=col):
+    render = STEP_RENDERERS.get(step["kind"])
+    if render is None:
+        raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.invalid"))
+    return render(step, relation)

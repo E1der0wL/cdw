@@ -105,7 +105,7 @@ class SqlDrafts:
         page = self.page
         current = page.sql_editor.toPlainText() if not page.properties else ""
         others = [tab.sql_buffer.document.toPlainText() for tab in page.result_tabs.data_panes()
-                  if tab is not page._sql_owner and hasattr(tab, "sql_buffer")]
+                  if tab is not page.sheet_sql.owner and hasattr(tab, "sql_buffer")]
         return list(dict.fromkeys(x for x in (current, *others, *self.recent) if x.strip()))[:self.LIMIT]
 
     def flush(self):

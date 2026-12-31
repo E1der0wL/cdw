@@ -164,10 +164,11 @@ class SqlPresetDialog(_SourceOptions):
 
     def _save(self):
         try:
-            identifier = self.initial.id if self.initial and not self.copy.isChecked() else str(uuid4())
+            original = self.initial if self.initial and not self.copy.isChecked() else None
+            identifier = original.id if original else str(uuid4())
             sources = self._bound_sources()
             spec = SqlPreset(identifier, self.name.text(), self.table.text().strip() or self.table.placeholderText(),
-                             self.sql, sources)
+                             self.sql, sources, edit_token=original.edit_token if original else None)
             self.saved = self.registry.save(spec)
         except (CdwError, InvalidCommandLine) as exc:
             self.feedback.setText(getattr(exc, "details", "") or str(exc))

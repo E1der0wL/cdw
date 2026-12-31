@@ -138,6 +138,8 @@ def test_editor_combines_sheet_edits_and_dml_then_uploads_once(application, wind
     assert service.read_database(path, "main", "items", Event()).rows == ((1, "before"), (2, "discard"))
 
     def choose(dialog):
+        from test_task_plans import wait_for
+        wait_for(lambda: not dialog.destination.busy)
         assert dialog.same and dialog.changes
 
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)

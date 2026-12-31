@@ -179,10 +179,12 @@ class ScheduleDialog(CdwDialog):
                               weekdays=tuple(day for day, button in enumerate(self.weekday_buttons) if button.isChecked()))
             workflow = WorkflowDefinition(
                 self.original_workflow.id if self.original_workflow else str(uuid4()),
-                self.name_edit.text(), self.task_combo.currentData())
+                self.name_edit.text(), self.task_combo.currentData(),
+                edit_token=self.original_workflow.edit_token if self.original_workflow else None)
             schedule = ScheduleDefinition(
                 self.original.definition.id if self.original else str(uuid4()), self.name_edit.text(),
-                workflow.id, TriggerSpec(**fields), bool(self.enabled_combo.currentData()), int(self.grace_spin.value()))
+                workflow.id, TriggerSpec(**fields), bool(self.enabled_combo.currentData()), int(self.grace_spin.value()),
+                edit_token=self.original.definition.edit_token if self.original else None)
             self.saved_schedule = self.service.save_bundle(workflow, schedule)
         except (CdwError, ValueError, TypeError, OSError) as exc:
             details = f"{exc}\n{exc.details}" if isinstance(exc, CdwError) else str(exc)

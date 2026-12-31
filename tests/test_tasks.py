@@ -186,12 +186,14 @@ def test_task_output_failure_and_timeout_remove_temporary_input(tmp_path, input_
     service = TaskService(build_config(tmp_path))
     marker = tmp_path / "input_path.txt"
     mark = f"import pathlib,sys; pathlib.Path({str(marker)!r}).write_text(sys.argv[1],encoding='utf-8'); "
+    task = None
     for program, policy, expected in (
         (mark + "sys.stderr.write('task failure'); sys.exit(7)", ExecutionPolicy(5, 1024), ErrorCode.COMMAND_FAILED),
         (mark + "import time; time.sleep(5)", ExecutionPolicy(0.2, 1024), ErrorCode.TIMEOUT),
         (mark + "sys.stdout.write('x'*4096)", ExecutionPolicy(5, 256), ErrorCode.OUTPUT_LIMIT),
     ):
-        task = service.save_task(definition(program, execution=policy, input_format=input_format))
+        task = service.save_task(definition(program, execution=policy, input_format=input_format,
+                                            edit_token=task.edit_token if task else None))
         with pytest.raises(CdwError) as error:
             service.run_task(task.id, table())
         assert error.value.code is expected
@@ -224,7 +226,7 @@ def test_running_task_cancellation_cleans_input_and_later_runs_work(tmp_path, in
     assert marker.exists()
     assert errors and errors[0].code is ErrorCode.CANCELLED
     assert not Path(marker.read_text(encoding="utf-8")).exists()
-    service.save_task(definition())
+    service.save_task(definition(edit_token=task.edit_token))
     assert service.run_task(task.id, table()).return_code == 0
 
 
@@ -326,8 +328,8 @@ def test_tasks_page_enables_table_and_direct_tasks(app, tmp_path):
         def __init__(self):
             self.calls = []
 
-        def run_task(self, task_id, result=None):
-            self.calls.append((task_id, result))
+        def run_task(self, task_id, result=None, *, expected_token=None):
+            self.calls.append((task_id, result, expected_token))
             return True
 
     controller = Controller()
@@ -342,7 +344,7 @@ def test_tasks_page_enables_table_and_direct_tasks(app, tmp_path):
                                   if page.table.item(i, 0).text() == direct_task.name))
         assert page.run_button.isEnabled()
         QTest.mouseClick(page.run_button, Qt.LeftButton)
-        assert controller.calls == [(direct_task.id, None)]
+        assert controller.calls == [(direct_task.id, None, direct_task.edit_token)]
         page.set_busy(True)
         assert not page.run_button.isEnabled()
     finally:

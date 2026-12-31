@@ -93,7 +93,7 @@ def test_raw_preview_shares_arrow_input(tmp_path):
     from cdw.infrastructure.plan_engine import PlanEngine
     with duckdb.connect() as db:
         table = db.execute("SELECT i AS id FROM range(50000) t(i)").fetch_arrow_table()
-    engine = PlanEngine(None, build_config(tmp_path))
+    engine = PlanEngine(None, build_config(tmp_path), runner=None, parser=None)
     plan = TaskPlan((PlanSource("jobs", preset_id="jobs"),))
     result, *_ = engine.evaluate(plan, {"jobs": table}, threading.Event(), preview=True)
     assert result.rows._table is table and result.rows[-1] == (49999,)

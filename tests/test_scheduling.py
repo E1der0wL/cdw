@@ -132,6 +132,32 @@ def test_pause_resume_chooses_future_anchor_without_replaying_paused_time(servic
     assert resumed.next_run_at == (BASE + timedelta(hours=3, minutes=1)).isoformat()
 
 
+def test_stale_bundle_cannot_resume_paused_schedule_or_overwrite_workflow(service):
+    workflow, schedule = interval_schedule()
+    entry = service.save_bundle(workflow, schedule, now=BASE)
+    loaded = service.get_workflow(workflow.id)
+    paused = service.set_schedule_enabled(schedule.id, False, now=BASE)
+    with pytest.raises(CdwError) as error:
+        service.save_bundle(replace(loaded, name="old editor"), entry.definition, now=BASE)
+    assert error.value.code == ErrorCode.EDIT_CONFLICT
+    assert service.get_schedule(schedule.id) == paused
+    with pytest.raises(CdwError) as error:
+        service.delete_schedule(schedule.id, expected=entry.definition)
+    assert error.value.code == ErrorCode.EDIT_CONFLICT
+    assert service.get_workflow(workflow.id) == workflow
+    renamed = service.save_workflow(replace(loaded, name="new name"))
+    with pytest.raises(CdwError) as error:
+        service.save_bundle(loaded, paused.definition, now=BASE)
+    assert error.value.code == ErrorCode.EDIT_CONFLICT
+    assert service.get_workflow(workflow.id) == renamed
+    service.delete_schedule(schedule.id, delete_unused_workflow=True)
+    with pytest.raises(CdwError) as error:
+        service.save_bundle(renamed, paused.definition, now=BASE)
+    assert error.value.code == ErrorCode.NOT_FOUND
+    assert not service.list_workflows()
+    assert not service.list_schedules()
+
+
 def test_one_off_finishes_its_cursor_and_does_not_repeat(service):
     workflow, schedule = interval_schedule()
     trigger = TriggerSpec(TriggerKind.ONCE, at=BASE.isoformat())

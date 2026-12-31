@@ -7,10 +7,10 @@ from cdw.domain.appearance import AppearanceSettings
 from cdw.ui.design.icons import IconName
 from cdw.ui.main_window import MainWindow
 from cdw.ui.panels import Panel, PaneIconButton
-from cdw.ui.plan_sidebar import PanelList
+from cdw.ui.plan.sidebar import PanelList
 from cdw.ui.pages.base import PageId
 from cdw.ui.parameters import ParameterEdit
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.sql_tools.dialog import StepDialog
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.rules_dialog import RulesDialog
 from cdw.ui.task_editor import TaskEditor

@@ -19,12 +19,14 @@ from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.sheets import Grid
 from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.plan_engine import PlanEngine
+from cdw.infrastructure.runner import SubprocessRunner
+from cdw.infrastructure.parsers import OutputParser
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.calculations import CalculationDialog
 from cdw.ui.option_form import OptionForm, OptionHeading
 from cdw.ui.widgets import CdwDivider, OptionButtons
 from cdw.ui.parameters import ParameterDialog
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.sql_tools.dialog import StepDialog
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.task_editor import TaskEditor
 from cdw.ui.widgets import CdwMenu
@@ -418,7 +420,7 @@ def test_sheet_and_task_editor_use_shared_fields(application, window, sources):
             dialog.submit_button.click()
 
         QTimer.singleShot(40, step)
-        ed.configure("calculate")
+        ed.tools.configure("calculate")
         wait_for(lambda: not ed.preview_busy)
         assert ed.steps[0]["calculation"]["name"] == "cpu_twice", ed.status.text()
         assert ed.preview.model().result.rows[0][-1] == 20
@@ -492,7 +494,7 @@ def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch)
     follow = dict(kind="sql", input="s6", name="checked", sql="SELECT *, twice + 1 AS extra FROM s6")
     result = service.tasks.preview_plan(replace(plan, steps=(*steps, follow)))[0]
     assert result.columns == (*expected, "extra") and result.rows[0][-1] == 3
-    engine = PlanEngine(service.get_preset, service.config)
+    engine = PlanEngine(service.get_preset, service.config, runner=SubprocessRunner(), parser=OutputParser())
     cancel = Event()
     path = tmp_path / "delivery.duckdb"
     engine.evaluate(replace(plan, destination=None), engine.capture(plan.sources, cancel), cancel, database=path)

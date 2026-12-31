@@ -173,8 +173,8 @@ class WindowChromeController(QObject):
         # NoDropShadowWindowHint even though setWindowFlags preserves it.
         host.setWindowFlags(host.windowFlags() | self.WINDOW_HINTS)
         compact = bool(host.property("cdwAlert"))
-        host.setAttribute(Qt.WA_TranslucentBackground, compact)
-        host.setAutoFillBackground(not compact)
+        host.setAttribute(Qt.WA_TranslucentBackground, False)
+        host.setAutoFillBackground(True)
         self.titlebar = None if compact else WindowTitleBar(self, theme=theme)
         self.edges = () if compact else tuple(_FrameEdge(host, theme=theme) for _ in range(4))
         self.theme.changed.connect(self.apply_style)

@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import weakref
+from unittest.mock import patch
 from pathlib import Path
 
 import duckdb
@@ -71,7 +72,9 @@ def window(application, tmp_path):
                 for pane in tabs.findChildren(ResultTab):
                     pane.editing = False
                     pane.source_model.finish()
-                window.close()
+                # Failed tests can leave an editor dirty. Never hang CI in a teardown-only prompt.
+                with patch.object(CdwMessageBox, "question", return_value=CdwMessageBox.Yes):
+                    window.close()
                 application.processEvents()
         finally:
             service.close()
@@ -738,6 +741,8 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
         assert dialog.windowTitle() == dialog.submit_button.text() == "올리기"
         dialog.destination.path_edit.setText(str(output))
         dialog.destination.path_edit.editingFinished.emit()
+        from test_task_plans import wait_for
+        wait_for(lambda: not dialog.destination.busy)
         assert dialog.destination.table_combo.currentData() == "chosen"
         assert dialog.destination.conflict_combo.isHidden()
         assert not hasattr(dialog.destination, "write")
@@ -759,6 +764,8 @@ def test_database_button_and_both_task_sources(application, window, tmp_path):
         dialog.source_combo.setCurrentIndex(1)
         dialog.path_edit.setText(str(output))
         dialog.path_edit.editingFinished.emit()
+        from test_task_plans import wait_for
+        wait_for(lambda: not dialog.lookup.busy)
         assert dialog.table_combo.currentText() == "main.chosen"
 
     modal(application, tasks.run_button.click, TaskSourceDialog, from_file)

@@ -29,21 +29,76 @@ def _tables(value, visible=frozenset()):
                 yield from _tables(child, visible)
 
 
-def _shorten_qualifiers(value, aliases):
-    """Keep fully qualified column references bound to the remapped input."""
+def _unique_name(name, taken):
+    alias = name
+    suffix = 1
+    while alias.casefold() in taken:
+        suffix += 1
+        alias = f"{name}_{suffix}"
+    taken.add(alias.casefold())
+    return alias
+
+
+def _relations(node):
+    """Only the FROM bindings in one SELECT, without descending into subqueries."""
+    if node.get("type") == "JOIN":
+        yield from _relations(node["left"])
+        yield from _relations(node["right"])
+    else:
+        yield node
+
+
+def _select_aliases(node, remapped, outer, reserved):
+    # A correlated subquery must not hide the alias selected for an outer input.
+    taken = reserved.union(alias.casefold() for alias in outer.values() if alias)
+    local = {}
+    relations = list(_relations(node["from_table"]))
+    for relation in relations:
+        if id(relation) not in remapped:
+            name = relation.get("alias") or relation.get("table_name")
+            if name:
+                taken.add(name.casefold())
+                local[(name.casefold(),)] = name
+    for relation in relations:
+        if id(relation) not in remapped:
+            continue
+        (catalog, schema, table), name = remapped[id(relation)]
+        alias = _unique_name(name, taken)
+        relation["alias"] = alias
+        prefixes = {(table,), (schema, table), (catalog, schema, table)}
+        if schema == "main":
+            prefixes.add((catalog, table))
+        for prefix in prefixes:
+            # Two inputs with the same short name require a qualified reference.
+            local[prefix] = alias if prefix not in local else None
+    return outer | local
+
+
+def _qualifier(aliases, prefix):
+    key = tuple(n.casefold() for n in prefix)
+    if key in aliases and aliases[key] is None:
+        raise CdwError(ErrorCode.INVALID_QUERY, tr("sqlpreset.ambiguous").format(name=".".join(prefix)))
+    return aliases.get(key)
+
+
+def _shorten_qualifiers(value, remapped, reserved, aliases):
+    """Resolve a qualifier in its SELECT scope before dropping the catalog name."""
     if isinstance(value, list):
         for child in value:
-            _shorten_qualifiers(child, aliases)
+            _shorten_qualifiers(child, remapped, reserved, aliases)
     elif isinstance(value, dict):
+        if value.get("type") == "SELECT_NODE":
+            aliases = _select_aliases(value, remapped, aliases, reserved)
         names = value.get("column_names", ())
-        if value.get("class") == "COLUMN_REF" and len(names) >= 3:
-            prefix = tuple(n.casefold() for n in names[:-1])
-            for parts, alias in aliases.items():
-                if prefix == tuple(n.casefold() for n in parts[-len(prefix):]):
-                    value["column_names"] = [alias, names[-1]]
-                    break
+        if value.get("class") == "COLUMN_REF" and len(names) >= 2:
+            alias = _qualifier(aliases, names[:-1])
+            if alias:
+                value["column_names"] = [alias, names[-1]]
+        elif value.get("class") == "STAR" and value.get("relation_name"):
+            name = value["relation_name"]
+            value["relation_name"] = _qualifier(aliases, (name,)) or name
         for child in value.values():
-            _shorten_qualifiers(child, aliases)
+            _shorten_qualifiers(child, remapped, reserved, aliases)
 
 
 def _cte_names(node):
@@ -108,15 +163,16 @@ def resolve_query(sql, available, *, remap=None, reserved=None):
             used = {}
             rewrite = False
             qualifiers = {}
-            for node in sorted(_tables(parsed), key=lambda n: n["query_location"]):
+            tables = sorted(_tables(parsed), key=lambda n: n["query_location"])
+            for node in tables:
                 catalog, schema, table = _reference(node)
                 source = _match((catalog, schema, table), available)
                 used[source.parts] = source
                 if remap and source.parts in remap:
                     dest = remap[source.parts]
                     if not node.get("alias") and (dest[-1] != node["table_name"] or schema or catalog):
-                        node["alias"] = node["table_name"]
-                        qualifiers[source.parts] = node["alias"]
+                        parts = tuple(part.casefold() for part in source.parts)
+                        qualifiers[id(node)] = (parts, node["table_name"])
                     if (catalog, schema, table) != dest:
                         node["catalog_name"], node["schema_name"], node["table_name"] = dest
                         rewrite = True
@@ -124,7 +180,8 @@ def resolve_query(sql, available, *, remap=None, reserved=None):
                     node["catalog_name"], node["schema_name"], node["table_name"] = source.parts
                     rewrite = True
             if qualifiers:
-                _shorten_qualifiers(parsed, qualifiers)
+                explicit = {node["alias"].casefold() for node in tables if node.get("alias")}
+                _shorten_qualifiers(parsed, qualifiers, explicit, {})
             bound = db.execute("SELECT json_deserialize_sql(?)", [json.dumps(parsed)]).fetchone()[0] if rewrite else sql
             return tuple(used.values()), query_body(bound)
     except duckdb.Error as exc:
@@ -138,12 +195,7 @@ def task_query(sql, available):
     names, remap, sources = set(), {}, []
     used, _ = resolve_query(sql, available, reserved=names)
     for item in used:
-        alias = item.table
-        suffix = 1
-        while alias.casefold() in names:
-            suffix += 1
-            alias = f"{item.table}_{suffix}"
-        names.add(alias.casefold())
+        alias = _unique_name(item.table, names)
         if item.path:
             source = PlanSource(alias, path=item.path, schema=item.schema, table=item.table, table_id=item.table_id)
         else:

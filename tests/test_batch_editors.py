@@ -7,7 +7,7 @@ from cdw.domain.schema import Column
 from cdw.ui.command_editor import EnvironmentEditor
 from cdw.ui.pages.base import PageId
 from cdw.ui.parameters import ParameterEdit
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.sql_tools.dialog import StepDialog
 from test_result_workflow_ui import application, window
 
 

@@ -72,7 +72,7 @@ class OutputParser:
             if frame.height == 0 or frame.width == 0:
                 raise CdwError(ErrorCode.EMPTY_OUTPUT)
             units = ()
-            if preset.output_format is OutputFormat.CSV and rules is not None:
+            if preset.output_format.supports_rules and rules is not None:
                 frame, units = convert_columns(frame, rules, preset.parsing)
             if preset.parsing.calculations:
                 context = CalculationContext(preset.table_name, preset.environment, rules=rules,

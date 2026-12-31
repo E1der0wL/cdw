@@ -4,6 +4,7 @@ import os
 import threading
 import time
 
+from cdw.domain.schedules import ScheduleDashboard
 from cdw.application.service import ApplicationService
 from cdw.application.tasks import TaskService
 from cdw.application.scheduling import SchedulingService
@@ -89,7 +90,7 @@ class Runtime:
         if self._stopping.is_set():
             raise CdwError(ErrorCode.INTERNAL, tr("server.stopping"))
         if method == "schedule_dashboard":
-            return self.status(), self.schedules.dashboard(arguments[0])
+            return ScheduleDashboard(self.status(), self.schedules.dashboard(arguments[0]))
         if method == "run_workflow":
             request = self.schedules.create_manual_run(arguments[0])
             try:

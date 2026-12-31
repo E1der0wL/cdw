@@ -155,7 +155,7 @@ class SchedulerPage(BasePage):
             self._selection_changed()
             return
         try:
-            status, data = snapshot
+            status, data = snapshot.status, snapshot.data
             self._online = bool(status.get("running"))
             self.server_state.setText(tr("schedule.ui.server_running") if self._online else tr("schedule.ui.server_stopped"))
             self.server_details.setText(tr("schedule.ui.server_details").format(
@@ -163,7 +163,7 @@ class SchedulerPage(BasePage):
                 directory=status.get("data_directory", SchedulePresentation.EMPTY)))
             if data is None:
                 return
-            self._tables.render(*data)
+            self._tables.render(data.entries, data.history, data.workflows, data.tasks)
             count = len(self._tables.entries)
             self.summary.setText(tr("schedule.ui.count").format(count=count) if count else tr("schedule.ui.empty"))
             self.history_hint.setVisible(not self._tables.history)
@@ -253,7 +253,7 @@ class SchedulerPage(BasePage):
         if CdwMessageBox.question(self, CdwMessageBox.Action.DELETE_SCHEDULE, prompt) != CdwMessageBox.Yes:
             return
         try:
-            self.service.delete_schedule(entry.definition.id, delete_unused_workflow=True)
+            self.service.delete_schedule(entry.definition.id, delete_unused_workflow=True, expected=entry.definition)
             self.refresh()
         except (CdwError, ValueError, OSError) as exc:
             self._failure(exc)

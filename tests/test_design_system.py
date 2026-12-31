@@ -27,7 +27,7 @@ from cdw.ui.design.manager import ThemeManager
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, MetricMode, MetricRule, TextRole, resolve_style
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.sql_tools.dialog import StepDialog
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.row_editor import RowEditor
 from cdw.ui.rules_dialog import RulesDialog
@@ -272,7 +272,7 @@ def test_table_focus_does_not_tint_current_cell(application, window):
 def test_table_hover_leaves_cell_and_selection_unchanged(application, window):
     from qtpy.QtCore import QPointF
     from qtpy.QtGui import QHoverEvent
-    from cdw.ui.plan_sidebar import PanelList
+    from cdw.ui.plan.sidebar import PanelList
 
     panel = PanelList(steps=True, theme=window.theme)
     panel.populate([dict(name="One"), dict(name="Two")])

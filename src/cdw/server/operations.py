@@ -6,7 +6,6 @@ from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.remote import JOB_POLICIES, RemoteApi
 from cdw.application.interactive import InteractiveTasks
 from cdw.domain.schedules import WorkflowRunState
-from cdw.i18n import tr
 
 
 class ClientOperations:
@@ -80,6 +79,7 @@ class WorkflowRunner:
             raise
 
     def _execute(self, request, task, keys, cancel, progress):
+        run = None
         try:
             self.schedules.start_run(request)
             with self.tasks.history.record(task.id, scheduled=True) as run:
@@ -98,7 +98,11 @@ class WorkflowRunner:
                 state = WorkflowRunState.FILE_FAILED
             else:
                 state = WorkflowRunState.TASK_FAILED
-            details = f"{error}\n{error.details}".strip() if isinstance(error, CdwError) else str(error)
+            if run is not None and run.stage == "source":
+                # A preset can echo its bound arguments in a diagnostic.
+                details = str(error) if isinstance(error, CdwError) else str(CdwError(ErrorCode.INTERNAL))
+            else:
+                details = f"{error}\n{error.details}".strip() if isinstance(error, CdwError) else str(error)
             self.schedules.finish_run(request.id, state, details=details)
             raise
         finally:

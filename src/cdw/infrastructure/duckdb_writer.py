@@ -8,7 +8,9 @@ import duckdb
 from cdw.domain.contracts import CdwError, ErrorCode, Preset, SOURCE_SCHEMA, StorageTarget
 from cdw.domain.parsing import ColumnUnit
 from cdw.domain.sql_names import catalog_name
-from cdw.infrastructure.duckdb_session import COMMIT_TABLE, DuckDBSession, qualified, quote_literal, quote_identifier, transaction
+from cdw.infrastructure.duckdb_session import (
+    COMMIT_TABLE, MEMORY_TARGET, DuckDBSession, qualified, quote_literal, quote_identifier, transaction,
+)
 from cdw.infrastructure.frame_adapter import input_table
 
 
@@ -47,6 +49,13 @@ class CollectionWriter:
             self._session.mark_updated(preset.storage, SOURCE_SCHEMA, preset.table_name)
             return inserted, total
         except duckdb.Error as exc:
+            raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
+
+    def release_receipt(self, run_id):
+        try:
+            db = self._session.connection(MEMORY_TARGET, create=False)
+            db.execute(f"DELETE FROM {COMMIT_TABLE} WHERE run_id=?", [run_id])
+        except (OSError, duckdb.Error) as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
 
     def committed(self, target: StorageTarget, run_id: str) -> tuple[int, int] | None:

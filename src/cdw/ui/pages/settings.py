@@ -1,15 +1,17 @@
 from dataclasses import replace
 
+from qtpy.QtCore import QSignalBlocker
 from qtpy.QtGui import QFontDatabase
 
 from cdw.domain.appearance import AppearanceSettings, FONT_SIZE_RANGE, ThemeMode, UI_SCALE_RANGE
 from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
+from cdw.ui.background import LatestRequest
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.pages.base import BasePage, PageId, PageSpec
 from cdw.ui.widgets import (
-    CdwButton, CdwCheckBox, CdwColorEdit, CdwComboBox, CdwDoubleSpinBox, CdwFormLayout, CdwLabel, CdwSection,
+    CdwButton, CdwMessageBox, CdwCheckBox, CdwColorEdit, CdwComboBox, CdwDoubleSpinBox, CdwFormLayout, CdwLabel, CdwSection,
 )
 
 
@@ -48,7 +50,8 @@ class SettingsPage(BasePage):
 
     SPEC = PageSpec(PageId.SETTINGS, TEXT["title"], TEXT["title"], TEXT["subtitle"], IconName.SETTINGS)
 
-    def __init__(self, parent=None, *, theme=None, workspace=None):
+    def __init__(self, parent=None, *, theme=None, workspace=None, history=None):
+        self.history = history
         self.workspace = workspace
         super().__init__(parent, theme=theme)
         self.build_content()
@@ -90,6 +93,17 @@ class SettingsPage(BasePage):
             self.restore_workspace.setChecked(self.workspace.enabled)
             self.restore_workspace.toggled.connect(self.workspace.toggle)
             form.addRow(tr("session.title"), self.restore_workspace)
+        if self.history:
+            self.history_combo = CdwComboBox(theme=self.theme)
+            self.history_combo.addItem(tr("history.all"), 0)
+            for count in (1000, 10000):
+                self.history_combo.addItem(tr("history.recent").format(count=count), count)
+            form.addRow(tr("history.limit"), self.history_combo)
+            self.history_combo.setEnabled(False)
+            self._retention = LatestRequest(self)
+            self._retention.completed.connect(self._history_loaded)
+            self.history_combo.currentIndexChanged.connect(self._history_changed)
+            self._retention.start(self.history.limit)
         self.scale_spin.setAccessibleDescription(SettingsPage.TEXT["font_help"])
         self.reset_button = CdwButton(SettingsPage.TEXT["reset"], icon=IconName.RESET, theme=self.theme)
         self.reset_button.setObjectName("appearance_reset")
@@ -109,6 +123,33 @@ class SettingsPage(BasePage):
         self.code_font_combo.currentIndexChanged.connect(lambda _: self._change(code_font_family=self.code_font_combo.currentData()))
         self.font_size_spin.valueChanged.connect(lambda value: self._change(font_size=value))
         self.scale_spin.valueChanged.connect(lambda value: self._change(ui_scale=value / SettingsPage.PERCENT))
+
+    def _history_loaded(self, limit, error):
+        if error:
+            self._show_save_error(error)
+            if not hasattr(self, "_limit"):
+                return
+            limit = self._limit
+        self._limit = limit
+        with QSignalBlocker(self.history_combo):
+            self.history_combo.setCurrentIndex(self.history_combo.findData(limit))
+        self.history_combo.setEnabled(True)
+
+    def _history_changed(self):
+        limit = self.history_combo.currentData()
+        if limit and (not self._limit or limit < self._limit):
+            if CdwMessageBox.question(self, CdwMessageBox.Action.TRIM_HISTORY,
+                                      tr("history.confirm").format(count=limit)) != CdwMessageBox.Yes:
+                self._history_loaded(self._limit, None)
+                return
+        self.history_combo.setEnabled(False)
+        history = self.history
+
+        def save():
+            history.save(limit)
+            return limit
+
+        self._retention.start(save)
 
     def _font_combo(self, name):
         combo = CdwComboBox(theme=self.theme)

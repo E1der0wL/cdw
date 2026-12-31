@@ -7,7 +7,7 @@ from cdw.i18n import tr
 import argparse
 import json
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from cdw import __version__
@@ -71,6 +71,14 @@ def main(argv: list[str] | None = None) -> int:
                 emit([preset_to_dict(preset, include_environment=False) for preset in service.list_presets()])
             case "register":
                 preset = preset_from_dict(json.loads(args.path.read_text(encoding=ENCODING)))
+                # Register explicitly replaces an existing ID. Protect the read/write interval.
+                try:
+                    current = service.get_preset(preset.id)
+                except CdwError as exc:
+                    if exc.code != ErrorCode.NOT_FOUND:
+                        raise
+                else:
+                    preset = replace(preset, edit_token=current.edit_token)
                 emit(preset_to_dict(service.save_preset(preset), include_environment=False))
             case "collect":
                 values = dict(item.split("=", 1) for item in args.arg if "=" in item)

@@ -8,22 +8,60 @@ from cdw.application.tasks import TaskService
 from cdw.domain.contracts import CdwError, ErrorCode, StorageMode
 from cdw.domain.parameters import parameter_values
 from cdw.domain.sql_presets import SqlSource
+from cdw.domain.schedules import ScheduleDashboard
+from cdw.config import DEFAULT_HISTORY_LIMIT
+from cdw.infrastructure import sql_presets as sql_resolver
 from cdw.infrastructure.database_worker import DatabaseWorker
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.schedule_repository import ScheduleRepository
 from cdw.server.client import ServerClient
 
 
-class DesktopSchedules(SchedulingService):
-    """Edit definitions and read history even when the scheduler is stopped."""
+class DesktopSchedules:
+    """Local schedule definitions plus explicit controls for the server process."""
 
-    def __init__(self, service, tasks):
-        super().__init__(repository=ScheduleRepository(service.database),
-                         get_task=tasks.get_task)
-        self._scheduler = ServerClient(service.config)
+    def __init__(self, local: SchedulingService, scheduler: ServerClient):
+        self.local = local
+        self._scheduler = scheduler
 
-    def dashboard(self, limit):
-        return self.server_status(), super().dashboard(limit)
+    def dashboard(self, limit: int) -> ScheduleDashboard:
+        return ScheduleDashboard(self.server_status(), self.local.dashboard(limit))
+
+    def get_workflow(self, workflow_id):
+        return self.local.get_workflow(workflow_id)
+
+    def save_workflow(self, workflow):
+        return self.local.save_workflow(workflow)
+
+    def list_workflows(self):
+        return self.local.list_workflows()
+
+    def delete_workflow(self, workflow_id):
+        return self.local.delete_workflow(workflow_id)
+
+    def get_schedule(self, schedule_id):
+        return self.local.get_schedule(schedule_id)
+
+    def list_schedules(self):
+        return self.local.list_schedules()
+
+    def save_schedule(self, schedule, *, now=None):
+        return self.local.save_schedule(schedule, now=now)
+
+    def save_bundle(self, workflow, schedule, *, now=None):
+        return self.local.save_bundle(workflow, schedule, now=now)
+
+    def set_schedule_enabled(self, schedule_id, enabled, *, now=None):
+        return self.local.set_schedule_enabled(schedule_id, enabled, now=now)
+
+    def delete_schedule(self, schedule_id, *, delete_unused_workflow=False, expected=None):
+        return self.local.delete_schedule(schedule_id, delete_unused_workflow=delete_unused_workflow, expected=expected)
+
+    def list_runs(self, limit=DEFAULT_HISTORY_LIMIT, schedule_id=None):
+        return self.local.list_runs(limit, schedule_id)
+
+    def get_run(self, run_id):
+        return self.local.get_run(run_id)
 
     def server_status(self):
         return self._scheduler.status()
@@ -41,13 +79,15 @@ class DesktopSchedules(SchedulingService):
 class DesktopService(ApplicationService):
     """Each application instance has its own DuckDB connection and result tabs."""
 
-    def __init__(self, config):
+    def __init__(self, config, *, runner=None, parser=None):
         database = MetadataDatabase(config.metadata_database)
-        super().__init__(config, database=database, store=DatabaseWorker())
-        self.tasks = TaskService(config, database=database, metadata=self.metadata, file_store=self._store)
-        self.schedules = DesktopSchedules(self, self.tasks)
+        super().__init__(config, database=database, store=DatabaseWorker(), runner=runner, parser=parser)
+        self.tasks = TaskService(config, database=database, metadata=self.metadata, file_store=self._store,
+                                 command_runner=self._runner, parser=self._parser)
+        local = SchedulingService(repository=ScheduleRepository(database), get_task=self.tasks.get_task)
+        self.schedules = DesktopSchedules(local, ServerClient(config))
         self._interactive = InteractiveTasks(self, self.tasks, Reservations())
-        self.sql_presets = SqlPresets(self)
+        self.sql_presets = SqlPresets(self, self.metadata, self.catalog, self._store, sql_resolver)
 
     def collect(self, preset_id, cancel=None, on_progress=None, *, parameters=None, table_name=None, extra_arguments=()):
         preset = self.get_preset(preset_id)
@@ -67,28 +107,27 @@ class DesktopService(ApplicationService):
         self.sql_presets.discard_absent(tables)
         return tables
 
-    def delete_preset(self, identifier, table=None):
+    def delete_preset(self, identifier, table=None, *, expected=None):
         if table is not None:
             if not any(t.name == table and t.preset_id == identifier and t.storage_mode == StorageMode.MEMORY
                        for t in self.workspace_tables()):
                 raise CdwError(ErrorCode.NOT_FOUND, table)
-        with self.metadata.removing_preset(identifier):
+        with self.metadata.removing_preset(identifier, expected=expected):
             if table is not None:
                 self._store.execute_change(None, f"DROP TABLE {table}", ())
-        for key, owner in tuple(self._collected_tables.items()):
-            if owner == identifier:
-                del self._collected_tables[key]
+        self.catalog.forget(identifier)
         self.sql_presets.recent = {k: s for k, s in self.sql_presets.recent.items() if s.preset_id != identifier}
         return identifier
 
     def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None,
-                        parameters=None, extra_arguments=()):
+                        parameters=None, extra_arguments=(), expected_token=None):
         return self._interactive.run_source_task(task_id, preset_id, path, table, cancel=cancel,
-                                                 parameters=parameters, extra_arguments=extra_arguments)
+                                                 parameters=parameters, extra_arguments=extra_arguments,
+                                                 expected_token=expected_token)
 
     def run_result_task(self, task_id, snapshot_id, row_indices, cancel=None):
         return self._interactive.run_result_task(task_id, snapshot_id, row_indices, cancel)
 
     def close(self):
-        self.tasks.clear_preview()
+        self.tasks.clear_all_previews()
         super().close()

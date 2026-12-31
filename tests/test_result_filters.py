@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from qtpy.QtCore import Qt
-from qtpy.QtGui import QFontDatabase, QFontMetrics
+from qtpy.QtGui import QColor, QFontDatabase, QFontMetrics
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
@@ -203,6 +203,12 @@ def test_header_button_opens_popup_and_apply_is_explicit(application, pane_facto
     popup = pane.filter_popup
     assert popup is not None and popup.isVisible()
     assert popup.windowFlags() & Qt.NoDropShadowWindowHint
+    assert not popup.testAttribute(Qt.WA_TranslucentBackground)
+    assert popup.mask().isEmpty()
+    frame = popup.grab().toImage()
+    for x in (0, frame.width() - 1):
+        for y in (0, frame.height() - 1):
+            assert frame.pixelColor(x, y) == QColor(popup.theme.current.colors["border"])
     popup.operator_combo.setCurrentIndex(popup.operator_combo.findData(FilterOperator.BETWEEN.value))
     popup.lower_edit.setText("2")
     popup.upper_edit.setText("10")

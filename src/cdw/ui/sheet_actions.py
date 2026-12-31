@@ -6,20 +6,17 @@ from qtpy.QtCore import QEvent, QObject, Qt
 from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import QApplication
 
-from cdw.domain.calculations import CalculationSchema, operation_kind
 from cdw.domain.contracts import CdwError
 from cdw.domain.schema import SCALAR_TYPES
 from cdw.domain.sheets import Grid, column_label, copy_cells, invalid, parse_clipboard
 from cdw.i18n import tr
-from cdw.ui.calculations import CalculationDialog
 from cdw.ui.context_menu import Command, show_menu
 from cdw.ui.controller import Operation
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import DialogSize
-from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.result_table import ViewChoices, ViewRows
 from cdw.ui.sheet_handle import FillHandle
-from cdw.ui.widgets import CdwComboBox, CdwLineEdit, CdwMenu
+from cdw.ui.sheet_prompts import SheetPrompts
+from cdw.ui.widgets import CdwMenu
 
 
 @dataclass
@@ -31,23 +28,12 @@ class Outcome:
 
 class SheetActions(QObject):
     ASYNC_CELLS = 10000
-    LABELS = {
-        "value": tr("sheet.value"),
-        "name": tr("sheet.name"),
-        "dtype": tr("sheet.dtype"),
-        "expression": tr("sheet.expression"),
-        "fill": tr("sheet.fill"),
-        "type": tr("sheet.type"),
-        "calc": tr("sheet.calc"),
-        "rename": tr("sheet.rename"),
-        "add_left": tr("sheet.add_left"),
-        "add_right": tr("sheet.add_right"),
-    }
 
     def __init__(self, pane, section):
         super().__init__(pane)
         self.pane = pane
         self.section = section
+        self.ask = SheetPrompts(pane)
         self.view = pane.view
         self.proxy = pane.proxy
         self.proxy.run_view = WeakMethod(self.run)
@@ -321,48 +307,6 @@ class SheetActions(QObject):
         rows = self.visible(range(self.proxy.rowCount()))
         cols = cols or range(self.model.columnCount())
         self.change(lambda g: g.deduplicate(rows, cols), size=len(self.model.grid)*len(cols))
-
-    def ask(self, title, fields):
-        if title == "calc":
-            grid = self.model.grid
-            fields = grid.calculation_fields
-            sample = {}
-            if self.proxy.rowCount():
-                row = self.proxy.source_row(max(0, self.view.currentIndex().row()))
-                source = replace(grid, fields=fields)
-                sample = {field.name: source.cell(row, col) for col, field in enumerate(fields)
-                          if operation_kind(field.dtype) in ("date", "datetime")}
-            columns = CalculationSchema({f.name: f.dtype for f in fields}, hidden=(f.name for f in grid.helpers))
-            dialog = CalculationDialog(self.pane, columns, sample=sample)
-            try:
-                if dialog.exec():
-                    spec = dialog.spec
-                    return {"name": spec.name, "dtype": spec.dtype, "calculation": spec}
-                return None
-            finally:
-                dialog.deleteLater()
-        size = DialogSize.SMALL
-        dialog = ResultActionDialog(self.LABELS[title], self.pane, theme=self.theme, dialog_size=size)
-        widgets = {}
-        for key, default, choices in fields:
-            if choices:
-                widget = CdwComboBox(theme=self.theme)
-                if key == "dtype":
-                    widget.setEditable(True)
-                    widget.setInsertPolicy(CdwComboBox.NoInsert)
-                widget.addItems(choices)
-                widget.setCurrentText(default)
-            else:
-                widget = CdwLineEdit(theme=self.theme)
-                widget.setText(default)
-                widget.selectAll()
-            dialog.form.addRow(self.LABELS[key], widget)
-            widgets[key] = widget
-        dialog.finish(tr("sheet.apply"), dialog.accept)
-        accepted = dialog.exec()
-        dialog.deleteLater()
-        if accepted:
-            return {key: w.currentText() if isinstance(w, CdwComboBox) else w.text() for key, w in widgets.items()}
 
     def ask_fill(self):
         result = self.ask("fill", [("value", "", None)])

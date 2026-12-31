@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import logging
 import time
 
+from cdw.infrastructure.history import HistoryRetention
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.i18n import tr
 
@@ -13,6 +14,16 @@ from cdw.i18n import tr
 class TaskExecution:
     rows: int | None = None
     stage: str = "prepare"
+
+
+STAGE_LABELS = {
+    "prepare": tr("task.stage.prepare"),
+    "program": tr("task.stage.program"),
+    "destination": tr("task.stage.destination"),
+    "transform": tr("task.stage.transform"),
+    "source": tr("task.stage.source"),
+    "save": tr("task.stage.save"),
+}
 
 
 class TaskHistory:
@@ -41,7 +52,7 @@ class TaskHistory:
             if not cancelled:
                 # Only localized, predefined labels are safe to persist. Details can contain secrets.
                 reason = str(exc) if isinstance(exc, CdwError) else type(exc).__name__
-                error = f"{tr('task.stage.' + run.stage)} · {reason}"
+                error = f"{STAGE_LABELS[run.stage]} · {reason}"
             raise
         finally:
             elapsed = time.monotonic() - clock
@@ -51,6 +62,7 @@ class TaskHistory:
                         db.execute("""INSERT INTO task_history
                             (task_id,started,scheduled,state,rows,seconds,error) VALUES (?,?,?,?,?,?,?)""",
                             (task_id, started, scheduled, state, run.rows, elapsed, error))
+                        HistoryRetention.trim(db, "task_history")
                 except CdwError:
                     # A committed collection must never look retryable due to a logging failure.
                     logging.getLogger(__name__).exception(tr("task.history_error"))

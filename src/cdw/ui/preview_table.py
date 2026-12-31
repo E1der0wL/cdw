@@ -79,8 +79,11 @@ class _PreviewModel(ResultTableModel):
     def show_preview(self, result, column_types, calculated):
         dtypes = tuple(dtype.split("(")[0] for dtype in result.types)
         kinds = tuple(self._kind(dtype) for dtype in dtypes)
-        self.menu_columns = frozenset(i for i, name in enumerate(result.columns)
-                                      if result.categories or name in calculated)
+        self.menu_columns = frozenset(
+            i for i, name in enumerate(result.columns)
+            if name in calculated or (result.categories and (
+                dtypes[i] not in ("List", "Array", "Struct") or isinstance(column_types.get(name), ListSpec)))
+        )
         units = {info.column: info for info in result.units}
         self._headings = tuple(
             self._heading(name, dtypes[i], kinds[i], column_types.get(name), units.get(name))
@@ -167,7 +170,7 @@ class PreviewTable(CdwResultTableView):
         if name in self.calculated:
             self.calculation_selected.emit(self.calculated.index(name))
             return
-        if not result.categories:
+        if index not in self.model().menu_columns:
             return
         current = self._column_types.get(name, "auto")
         menu = CdwCommandMenu(self, theme=self.theme)

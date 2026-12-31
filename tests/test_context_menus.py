@@ -13,7 +13,7 @@ from cdw.ui.command_editor import EnvironmentEditor
 from cdw.ui.context_menu import Command, bind_rows
 from cdw.ui.design.icons import IconName
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_editor import PlanEditor
+from cdw.ui.plan.editor import PlanEditor
 from cdw.ui.widgets import CdwCommandMenu, CdwLineEdit, CdwListTable, CdwMessageBox, CdwPlainTextEdit
 from test_result_workflow_ui import application, window
 from test_task_plans import sources, sql_plan

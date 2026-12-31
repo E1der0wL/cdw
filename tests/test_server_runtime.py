@@ -365,7 +365,8 @@ def test_dashboard_omits_command_environments_and_output_logs(scheduler):
     runtime.schedules.save_workflow(WorkflowDefinition("flow", "test", task.id))
     request = runtime.schedules.create_manual_run("flow")
     runtime.schedules.finish_run(request.id, WorkflowRunState.SUCCEEDED, stdout="x" * 65536, stderr="diagnostic")
-    status, (_, history, _, tasks) = runtime.dispatch("schedule_dashboard", (100,), {}, SESSION)
+    dashboard = runtime.dispatch("schedule_dashboard", (100,), {}, SESSION)
+    status, history, tasks = dashboard.status, dashboard.data.history, dashboard.data.tasks
     assert status["running"] and tasks == {task.id: task.name}
     assert len(history) == 1 and not history[0].stdout and not history[0].stderr
     assert runtime.schedules.get_run(history[0].id).stdout == "x" * 65536

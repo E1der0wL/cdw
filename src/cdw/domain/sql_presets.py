@@ -1,7 +1,9 @@
 """Saved workspace queries describe inputs, never copies of the data."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
-from cdw.domain.contracts import CdwError, ErrorCode, TABLE_NAME_PATTERN, VALIDATION_MESSAGES, validate_definition_identity
+from cdw.domain.contracts import (
+    CdwError, EditableDefinition, ErrorCode, TABLE_NAME_PATTERN, VALIDATION_MESSAGES, validate_definition_identity,
+)
 from cdw.domain.sql_names import SOURCE_SCHEMA, catalog_name, display_qualified, MEMORY_STORAGE_KEY, source_table_name
 
 
@@ -38,12 +40,16 @@ class SqlSource:
 
 
 @dataclass(frozen=True)
-class SqlPreset:
+class SqlPreset(EditableDefinition):
     id: str
     name: str
     table_name: str
     sql: str
     sources: tuple[SqlSource, ...]
+
+    def to_dict(self):
+        return dict(id=self.id, name=self.name, table_name=self.table_name, sql=self.sql,
+                    sources=[asdict(source) for source in self.sources])
 
     def __post_init__(self):
         object.__setattr__(self, "name", validate_definition_identity(self.id, self.name))

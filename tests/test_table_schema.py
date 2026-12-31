@@ -10,7 +10,7 @@ from qtpy.QtWidgets import QCheckBox, QRadioButton
 
 from cdw.config import build_config
 from cdw.desktop import DesktopService
-from cdw.domain.contracts import CdwError, DuplicatePolicy, KeyMatch, UniqueKey, WriteMode
+from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, UniqueKey, WriteMode
 from cdw.domain.plans import Destination, PlanSource, TaskPlan
 from cdw.domain.schema import AUTO_TYPES, TIME_TYPES, Column, DefaultKind, TableSchema
 from cdw.ui.database_dialogs import SaveDatabaseDialog
@@ -318,6 +318,8 @@ def test_task_editor_restores_policy_and_resets_when_target_changes(application,
         wait_for(lambda: not dialog.data_editor.preview_busy)
         dialog.tabs.setCurrentIndex(1)
         fields = dialog.destination
+        wait_for(lambda: not fields.busy)
+        assert dialog._state() == dialog._initial
         assert fields.mode_combo.currentData() == WriteMode.REPLACE
         assert not fields.empty_combo.isHidden() and not fields.replace_empty
         fields.empty_combo.setCurrentIndex(1)
@@ -325,16 +327,19 @@ def test_task_editor_restores_policy_and_resets_when_target_changes(application,
         assert not fields.conflict_combo.isHidden()
         assert fields.conflict_combo.currentData() == DuplicatePolicy.UPDATE
         fields.table_combo.setCurrentText("plain")
+        wait_for(lambda: not fields.busy)
         assert fields.mode_combo.currentData() == WriteMode.APPEND
         assert fields.empty_combo.isHidden() and not fields.replace_empty
         assert fields.mode_combo.isEnabled()
         assert fields.conflict_combo.isHidden()
         assert fields.values()[0].duplicate_policy == DuplicatePolicy.ERROR
         fields.table_combo.setCurrentText("items")
+        wait_for(lambda: not fields.busy)
         assert not fields.conflict_combo.isHidden()
         assert fields.conflict_combo.currentData() == DuplicatePolicy.ERROR
         fields.conflict_combo.setCurrentIndex(fields.conflict_combo.findData(DuplicatePolicy.IGNORE))
         dialog.save_button.click()
+        wait_for(lambda: not dialog.saving.busy)
         assert dialog.saved_task, dialog.feedback.text()
         assert service.tasks.get_task(task.id).plan.destination.duplicate_policy == DuplicatePolicy.IGNORE
         assert service.tasks.get_task(task.id).plan.destination.mode == WriteMode.APPEND
@@ -370,11 +375,13 @@ def test_replace_requires_confirmation_and_does_not_change_table_settings(applic
         dialog.destination.load()
         for form in (editor, dialog):
             fields = form.destination
+            wait_for(lambda: not fields.busy)
             assert fields.mode_combo.currentData() == WriteMode.APPEND
             assert fields.conflict_combo.isHidden()
             fields.mode_combo.setCurrentIndex(fields.mode_combo.findData(WriteMode.REPLACE))
             monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
             form._save()
+            wait_for(lambda: form is dialog or not form.saving.busy)
             if form is editor:
                 assert editor.saved_task is None
                 assert service.tasks.get_task(task.id).plan.destination == task.plan.destination
@@ -382,6 +389,7 @@ def test_replace_requires_confirmation_and_does_not_change_table_settings(applic
                 assert not dialog.result()
             monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
             form._save()
+            wait_for(lambda: form is dialog or not form.saving.busy)
             if form is editor:
                 assert editor.saved_task is not None, editor.feedback.text()
             else:
@@ -446,6 +454,10 @@ def test_missing_unregistered_stale_or_incompatible_destinations_do_not_write(se
     with pytest.raises(CdwError):
         service.save_schema(path, definition(), old)
     service.save_schema(path, replace(saved, indexes=()), saved)
+    source = PlanSource("src", path=str(path), schema="main", table="items")
+    with pytest.raises(CdwError) as stale:
+        service.tasks.save_task(save_task(TaskPlan((source,), destination=target)), revision=saved.revision)
+    assert stale.value.code == ErrorCode.SCHEMA_MISMATCH
     target = replace(target, mode=WriteMode.REPLACE)
     with pytest.raises(CdwError):
         upload(service, target, sql, revision=saved.revision)
@@ -1065,3 +1077,44 @@ def test_schema_row_actions_move_selection_and_protect_keys(application, window)
         assert grid.rowCount() == 3 and grid.cellWidget(2, grid.NAME).text() == "a"
     finally:
         page.result_tabs.remove_properties(editor)
+
+
+def test_delayed_destination_cannot_override_new_selection(application, service, tmp_path, monkeypatch):
+    from threading import Event, get_ident
+
+    path = service.create_database(tmp_path / "current.duckdb")
+    saved = service.save_schema(path, definition())
+    started, release, finished = Event(), Event(), Event()
+    original = service.schema_tables
+    main = get_ident()
+
+    def lookup(name):
+        assert get_ident() != main
+        if name == "slow":
+            started.set()
+            try:
+                assert release.wait(8)
+                return []
+            finally:
+                finished.set()
+        return original(name)
+
+    monkeypatch.setattr(service, "schema_tables", lookup)
+    dialog = SaveDatabaseDialog(service)
+    fields = dialog.destination
+    try:
+        fields.path_edit.setText("slow")
+        fields.load()
+        wait_for(started.is_set)
+        assert not dialog.submit_button.isEnabled()
+        fields.path_edit.setText(path)
+        fields.load()
+        release.set()
+        wait_for(lambda: finished.is_set() and not fields.busy)
+        application.processEvents()
+        assert fields.schema == saved
+        assert fields.loaded == path
+        assert dialog.submit_button.isEnabled()
+    finally:
+        release.set()
+        dialog.close()

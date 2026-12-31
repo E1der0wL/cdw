@@ -1,25 +1,25 @@
 from __future__ import annotations
 
-from collections import Counter
 from pathlib import Path
 
 from cdw.i18n import tr
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QKeySequence, QShortcut
 
-from cdw.domain.contracts import CdwError, StorageMode
-from cdw.ui.controller import Operation
-from cdw.ui.query_sections import CatalogTree, QueryResultsSection, UploadRetry
-from cdw.ui.sql_drafts import SqlBuffer, SqlDrafts
-from cdw.ui.sql_editor import SqlEditorPanel, unique_name
+from cdw.domain.contracts import CdwError
+from cdw.ui.workspace.operations import WorkspaceOperations
+from cdw.ui.query_sections import CatalogTree, QueryResultsSection
+from cdw.ui.workspace.drafts import SqlDrafts
+from cdw.ui.sql_editor import SqlEditorPanel
+from cdw.ui.workspace.tools import WorkspaceTools
 from cdw.ui.parameters import ParameterDialog
 from cdw.ui.panels import Panel, PaneIconButton
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.schema_editor import SchemaEditor, SchemaSources
 from cdw.ui.workspace_editor import EditablePage
-from cdw.ui.workspace_presets import WorkspacePresets
-from cdw.ui.workspace_session import WorkspaceSession
-from cdw.ui.result_tabs import ResultTab
+from cdw.ui.workspace.presets import WorkspacePresets
+from cdw.ui.workspace.session import WorkspaceSession
+from cdw.ui.workspace.sheet_sql import SheetSqlSession
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.workspace_toolbar import ToolbarButton
@@ -69,15 +69,15 @@ class SqlPage(EditablePage):
         self._saved_table = None
         super().__init__(parent, theme=theme)
         self.build_content()
-        self._helper_actions = self.sql_panel.menu.actions()
+        self.tools = WorkspaceTools(self.sql_panel, self.schema_tree, self.result_tabs, self.controller,
+                                    lambda: self.selected_preset_id, self.PREVIEW_SQL, self.log)
         self.sql_panel.menu.addSeparator()
         self.create_task_action = self.sql_panel.menu.addAction(tr("plan.from_sql"))
         self.create_task_action.triggered.connect(lambda: self.workspace_presets.create_task(from_editor=True))
-        self._empty_sql.activate(self)
+        self.sheet_sql.empty.activate(self)
         self.drafts = SqlDrafts(self)
         self.session = WorkspaceSession(self)
-        self.controller.completed.connect(self._completed)
-        self.controller.failed.connect(self._failed)
+        self.operations = WorkspaceOperations(self)
         self.controller.state_changed.connect(self._set_busy)
         self.query_shortcut = QShortcut(QKeySequence(SqlPage.QUERY_SHORTCUT), self.sql_editor)
         self.query_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
@@ -134,7 +134,6 @@ class SqlPage(EditablePage):
         catalog.content.addLayout(collect_row)
         self.sql_panel = SqlEditorPanel(theme=self.theme)
         self.fold_button = self.sql_panel.fold_button
-        self.sql_panel.requested.connect(self._configure_helper)
         self.sql_editor = self.sql_panel.editor
         self.sql_editor.setObjectName("sql_editor")
         self.sql_editor.setAccessibleDescription(SqlPage.TEXT["sql_hint"])
@@ -154,12 +153,9 @@ class SqlPage(EditablePage):
         self.sql_mode = CdwLabel(tr("schema.properties"), theme=self.theme)
         self.sql_panel.toolbar.row.insertWidget(4, self.sql_mode)
         self.sql_mode.hide()
-        self._sql_owner = None
-        self._submitted_from = None
-        self._switching = False
-        self._empty_sql = SqlBuffer(self, self.sql_editor)
+        self.sheet_sql = SheetSqlSession(self)
         self._data_catalog = {}
-        self.result_tabs.currentChanged.connect(self._switch_sql)
+        self.result_tabs.currentChanged.connect(self.sheet_sql.switch)
         self.result_tabs.added.connect(self._sync_catalog)
         self.result_tabs.pendingChanged.connect(self._sync_catalog)
         self.result_tabs.pendingChanged.connect(self._update_helpers)
@@ -251,45 +247,6 @@ class SqlPage(EditablePage):
     @property
     def properties(self):
         return self.result_tabs.current_properties()
-
-    def _switch_sql(self):
-        owner = self.result_tabs.currentWidget()
-        if owner is self._sql_owner:
-            return
-        self._switching = True
-        editor, panel = self.sql_editor, self.sql_panel
-        old = self._sql_owner
-        previous = old.sql_buffer if old is not None else self._empty_sql
-        previous.capture(self)
-        if not isinstance(old, SchemaEditor):
-            self.drafts.remember(editor.toPlainText())
-        if owner is None and not isinstance(old, SchemaEditor):
-            # Keep the last data query available even after its sheet is closed.
-            self._empty_sql.restore(previous.state())
-            self._empty_sql.preset, self._empty_sql.chain = previous.preset, previous.chain
-        self._sql_owner = owner
-        prop = self.properties
-        new_tab = owner is not None and not hasattr(owner, "sql_buffer")
-        if new_tab:
-            sql = owner.snapshot.editor_sql if isinstance(owner, ResultTab) else ""
-            owner.sql_buffer = SqlBuffer(owner, editor, sql)
-            if sql and old is self._submitted_from and previous.document.toPlainText() == sql:
-                owner.sql_buffer.preset, owner.sql_buffer.chain = previous.preset, previous.chain
-                owner.sql_buffer.position, owner.sql_buffer.anchor = previous.position, previous.anchor
-                owner.sql_buffer.vertical, owner.sql_buffer.horizontal = previous.vertical, previous.horizontal
-        active = self._empty_sql if owner is None else owner.sql_buffer
-        panel.actions.setVisible(not prop)
-        self.save_sql_button.setVisible(not prop)
-        self.sql_mode.setVisible(bool(prop))
-        editor.setAccessibleDescription(tr("schema.ddl_hint") if prop else self.TEXT["sql_hint"])
-        active.activate(self)
-        if (new_tab and old is self._submitted_from and isinstance(old, ResultTab)
-                and isinstance(owner, ResultTab) and owner.snapshot.editor_sql and not old.snapshot.sheet):
-            previous.reset_query(old.snapshot.editor_sql)
-        self._switching = False
-        self.drafts.changed()
-        self._sync_catalog()
-        self._update_helpers()
 
     def _sync_catalog(self):
         if prop := self.properties:
@@ -408,7 +365,7 @@ class SqlPage(EditablePage):
             self.send_task.setEnabled(False)
             self.sql_panel.actions.setEnabled(False)
             self.save_sql_button.setEnabled(False)
-            if not self._switching:
+            if not self.sheet_sql.switching:
                 tab = self.properties
                 dirty = bool(text.strip()) and text != getattr(tab, "staged_sql", "")
                 if dirty != tab.sql_dirty:
@@ -427,67 +384,8 @@ class SqlPage(EditablePage):
         self.make_task.setEnabled(bool(registry.preview_inputs(registry.task_source())))
         self.send_task.setEnabled(pane is not None and not self.controller.busy)
         self.task_button.setEnabled(self.make_task.isEnabled() or self.send_task.isEnabled())
-        for control in (*self.sql_panel.buttons.values(), *self._helper_actions):
-            control.setEnabled(available)
+        self.tools.set_available(available)
         self.sql_panel.actions.setEnabled(not self.controller.busy)
-
-    def _configure_helper(self, kind):
-        if not self.sql_panel.actions.isEnabled():
-            return
-        sql = self.sql_editor.toPlainText()
-        tables = self.schema_tree.tables
-        # The catalog already contains columns for the default table query.
-        base = next((t.name for t in tables if sql == self.PREVIEW_SQL.format(table=t.name)), None)
-        if sql.strip() and not base:
-            self.controller.query_columns(self.selected_preset_id, sql, kind, self.result_tabs.editor_sheets())
-        else:
-            self._prepare_helper(kind, sql, base=base)
-
-    def _prepare_helper(self, kind, sql, *, base=None, columns=None):
-        if self.sql_editor.toPlainText() != sql:
-            return
-        tables = self.schema_tree.tables
-        schemas = {t.name: dict(t.columns) for t in tables}
-        counts = Counter(t.display_name for t in tables)
-        labels = {}
-        used = set()
-        for table in tables:
-            label = table.display_name
-            if counts[label] > 1:
-                group = tr("common.preset") if table.storage_mode == StorageMode.MEMORY else Path(table.storage_key).name
-                label = f"{label} · {group}"
-            if label in used:
-                label = f"{label} · {table.name}"
-            labels[table.name] = label
-            used.add(label)
-        pane = self.result_tabs.current_pane()
-        for sheet in self.result_tabs.editor_sheets():
-            if sheet.name not in schemas:
-                if not sql.strip() and pane and pane.snapshot is sheet.snapshot:
-                    base = sheet.name
-                schemas[sheet.name] = {f.name: f.dtype for f in sheet.grid.fields}
-                labels[sheet.name] = f"{sheet.name} · {tr('ui.pages.sql.text.workspace')}"
-        item = self.schema_tree.currentItem()
-        selected = item.data(0, Qt.UserRole) if item else None
-        draft = []
-        if columns is not None:
-            base = unique_name(tr("plan.current_sql"), [*labels, *labels.values()])
-            labels[base] = base
-            schemas[base] = columns
-            draft.append(dict(kind="sql", name=base, sql=sql))
-        if not schemas:
-            return
-        if not base:
-            base = selected if selected in schemas else next(iter(schemas))
-        step = self.sql_panel.prepare(kind, schemas, base, right=selected, labels=labels)
-        if step is None:
-            return
-        try:
-            self.sql_panel.insert([*draft, step], schemas, lambda steps: self.service.workspace_sql(tables, steps))
-        except (CdwError, ValueError, KeyError) as error:
-            self.log(str(error))
-            return
-        self.sql_panel.focus_editor()
 
     def run_query(self) -> None:
         if not self.query_button.isEnabled():
@@ -502,7 +400,7 @@ class SqlPage(EditablePage):
         if pane and pane.editing:
             pane.view.itemDelegate().commit_active()
         if self.controller.run_editor_sql(self.selected_preset_id, sql, self.result_tabs.editor_sheets()):
-            self._submitted_from = self._sql_owner
+            self.sheet_sql.submitted_from = self.sheet_sql.owner
             self.log(SqlPage.TEXT["working"])
             self._set_busy()
 
@@ -529,7 +427,7 @@ class SqlPage(EditablePage):
                 if p.target_key and p.target_key[0] == file and (name is None or p.target_key[1] == name.casefold())]
         if not all(p.confirm_discard() for p in tabs):
             return False
-        self._closing_properties = tabs
+        self.operations.closing_properties = tabs
         return True
 
     def _drop_state(self):
@@ -609,82 +507,6 @@ class SqlPage(EditablePage):
             self.workspace_presets.editing = None
             self.sql_panel.replace_query(self.PREVIEW_SQL.format(table=table))
             self.sql_panel.focus_editor()
-
-    def _failed(self, operation, error):
-        self._submitted_from = None
-        self._closing_properties = ()
-        if operation == Operation.BATCH and self.controller.accepting:
-            self.controller.context()
-
-    def _completed(self, operation: str, value) -> None:
-        if not self.controller.accepting:
-            return
-        if operation in (Operation.CHANGE, Operation.DETACH_DATABASE):
-            for editor in getattr(self, "_closing_properties", ()):
-                self.result_tabs.remove_properties(editor)
-            self._closing_properties = ()
-        if operation == Operation.QUERY:
-            self._submitted_from = None
-        if operation == Operation.BOOT:
-            self.workspace_presets.refresh()
-            self.presets_changed.emit()
-            if not self.session.start():
-                self.controller.context()
-        elif operation == Operation.RESTORE:
-            self.session.finish(value)
-        elif operation == Operation.QUERY_COLUMNS:
-            kind, sql, columns = value
-            self._prepare_helper(kind, sql, columns=columns)
-        elif operation == Operation.CONTEXT:
-            self._show_tables(value)
-        elif operation == Operation.REFRESH_DATABASE:
-            path, tables = value
-            self._show_tables(tables, path=path)
-        elif operation == Operation.ATTACH_DATABASE:
-            path, readonly = value
-            self.schema_tree.linked_files[path] = readonly
-            self._attached_path = path
-            self.log((tr("dbfile.readonly") if readonly else tr("dbfile.attached")).format(path=path))
-            self.controller.context()
-        elif operation == Operation.DETACH_DATABASE:
-            self.schema_tree.linked_files.pop(value, None)
-            self.result_tabs.detach_database(value)
-            self.log(tr("dbfile.detached").format(path=value))
-            self.controller.context()
-        elif operation == Operation.BATCH:
-            self.schema_tree.linked_files.update(value.files)
-            self._show_tables(value.tables)
-            self.log(tr("sqlpreset.complete").format(count=len(value.outputs)))
-            for message in value.stderr:
-                self.log_details_requested.emit(message)
-            item = self.schema_tree.collected.get(value.outputs[-1]) if value.outputs else None
-            if item:
-                self.schema_tree.clearSelection()
-                self.schema_tree.setCurrentItem(item)
-                self._open_table(item)
-        elif operation == Operation.COLLECT:
-            result, tables = value
-            self._show_tables(tables)
-            self.log(SqlPage.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
-            item = self.schema_tree.collected.get(self._collecting)
-            self._collecting = None
-            if item:
-                self.schema_tree.setCurrentItem(item)
-                self._open_table(item)
-            if result.stderr:
-                self.log_details_requested.emit(result.stderr)
-        elif operation == Operation.DELETE_PRESET:
-            if self.workspace_presets.editing and self.workspace_presets.editing.id == value:
-                self.workspace_presets.editing = None
-            self.log(tr("preset.deleted"))
-            self.refresh_presets()
-        elif operation == Operation.SAVE_DATABASE and isinstance(value, UploadRetry):
-            return
-        elif operation in (Operation.CHANGE, Operation.TASK, Operation.SAVE_DATABASE):
-            if operation == Operation.CHANGE:
-                self.log(tr("data.dropped") if value is None else tr("data.changed").format(count=value))
-            self.controller.context()
-        self._set_busy()
 
     def log(self, message):
         self.log_requested.emit(message)

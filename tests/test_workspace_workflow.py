@@ -74,9 +74,10 @@ def test_replace_empty_is_opt_in(application, window, tmp_path, sources):
     service.attach_database(path)
     table = next(t for t in service.workspace_tables() if t.display_name == "jobs")
     plan = sql_plan(sources[:1], "select id from jobs where cpu > 1000")
+    task = save_task(replace(plan, destination=target))
     for clear in (False, True):
         dest = replace(target, mode=WriteMode.REPLACE, replace_empty=clear)
-        task = service.tasks.save_task(save_task(replace(plan, destination=dest)))
+        task = service.tasks.save_task(replace(task, plan=replace(task.plan, destination=dest)))
         assert service.tasks.get_task(task.id).plan.destination == dest
         service.tasks.run_task(task.id)
         assert tuple(service.query_workspace(None, "FROM " + table.name).result.rows) == (() if clear else ((42,),))

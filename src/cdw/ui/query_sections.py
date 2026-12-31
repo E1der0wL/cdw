@@ -1,22 +1,19 @@
 """Table catalog and actions belonging to a query result tab."""
 
 from collections import Counter
-from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 from qtpy.QtCore import QMimeData, QPointF, QSize, QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QShortcut
-from qtpy.QtWidgets import QAbstractItemView, QApplication, QDialog, QHeaderView, QTreeWidgetItem
+from qtpy.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTreeWidgetItem
 
 from cdw.domain.contracts import CdwError, StorageMode, TABLE_NAME_PATTERN
-from cdw.domain.plans import SheetUpload, UploadConflict
-from cdw.domain.sheets import Grid
 from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot, StagedChange
 from cdw.i18n import tr
 from cdw.ui.context_menu import Command, show_menu
 from cdw.ui.controller import Operation
-from cdw.ui.database_dialogs import SaveDatabaseDialog
+from cdw.ui.workspace.upload import SheetUploader, UploadRetry
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
 from cdw.ui.formatting import EMPTY_VALUE, format_time
@@ -24,16 +21,8 @@ from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
 from cdw.ui.sheet_actions import SheetActions
 from cdw.ui.sheet_find import SheetFindBar
-from cdw.ui.widgets import CdwMenu, CdwMessageBox, CdwTreeWidget, CdwVBoxLayout, CdwWidget
+from cdw.ui.widgets import CdwMenu, CdwTreeWidget, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import WorkspaceToolbar
-
-
-@dataclass(frozen=True)
-class UploadRetry:
-    snapshot: QuerySnapshot
-    grid: Grid | None
-    indices: tuple[int, ...] | None
-    upload: SheetUpload
 
 
 class CatalogTree(CdwTreeWidget):
@@ -44,7 +33,7 @@ class CatalogTree(CdwTreeWidget):
     new_table_requested = Signal(str)
     refresh_requested = Signal()
     detach_requested = Signal()
-    edit_sql_requested = Signal()
+    edit_preset_requested = Signal()
     copy_preset_requested = Signal()
     delete_table_requested = Signal()
     delete_preset_requested = Signal()
@@ -136,8 +125,9 @@ class CatalogTree(CdwTreeWidget):
         if path:
             commands.append(Command(tr("schema.new_table"), IconName.ADD,
                                     lambda: self.new_table_requested.emit(path), not self.linked_files[path]))
-        if saved:
-            commands.append(Command(tr("sqlpreset.edit"), IconName.EDIT, self.edit_sql_requested.emit))
+        if preset_id:
+            label = tr("sqlpreset.edit") if saved else tr("preset.edit")
+            commands.append(Command(label, IconName.EDIT, self.edit_preset_requested.emit))
         if table:
             commands.extend([
                 Command(tr("data.open_table"), IconName.TABLE, lambda: self.open_requested.emit(item)),
@@ -319,7 +309,8 @@ class QueryResultsSection(CdwWidget):
         self.database_button = self.toolbar.database_button
         self.undo_button = self.toolbar.undo_button
         self.redo_button = self.toolbar.redo_button
-        self.database_button.clicked.connect(self.save_database)
+        self.uploader = SheetUploader(self)
+        self.database_button.clicked.connect(self.uploader.choose)
         self.toolbar.clear_view_button.clicked.connect(self._clear_view)
         self.toolbar.menu_button.clicked.connect(self._edit_menu)
         self.undo_button.clicked.connect(lambda: self._history(redo=False))
@@ -508,52 +499,6 @@ class QueryResultsSection(CdwWidget):
                 self.log.emit(self.TEXT["working"])
         dialog.deleteLater()
 
-    def save_database(self):
-        pane = self.result_tabs.current_pane()
-        if pane is None or self.controller.busy:
-            return
-        if pane.editing:
-            pane.view.itemDelegate().commit_active()
-        dialog = SaveDatabaseDialog(self.controller.service, self, theme=self.theme, pane=pane)
-        if dialog.exec():
-            upload, snapshot, grid = dialog.upload, pane.snapshot, pane.output_grid()
-            indices = None if upload.changes_only else pane.proxy.selection()
-            self._upload(snapshot, grid, indices, upload)
-        dialog.deleteLater()
-
-    def _upload(self, snapshot, grid, indices, upload):
-        service = self.controller.service
-
-        def save():
-            try:
-                return service.upload_sheet(snapshot, grid, indices, upload)
-            except UploadConflict as conflict:
-                return UploadRetry(snapshot, grid, indices, replace(upload, expected=conflict.current))
-
-        if self.controller.submit(Operation.SAVE_DATABASE, save):
-            self.log.emit(self.TEXT["working"])
-
-    def _resolve_upload(self, retry):
-        target = retry.upload.target
-        snapshot = retry.snapshot
-        box = CdwMessageBox(self, action=CdwMessageBox.Action.REPLACE_CHANGED)
-        box.setText(tr("upload.conflict_body").format(name=target.table) + "\n" + target.path)
-        inspect = None
-        if snapshot.editable_file == target.path and snapshot.main_table == target.table:
-            inspect = box.buttons.add_action(tr("upload.open_latest"), box.buttons.ButtonRole.ActionRole,
-                                             icon=IconName.REFRESH)
-            inspect.clicked.connect(lambda: box.done(2))
-        try:
-            choice = box.exec()
-            if choice == 2 and inspect:
-                self.controller.query(None, f"SELECT * FROM {snapshot.editable_table}")
-            elif choice == QDialog.Accepted:
-                self._upload(snapshot, retry.grid, retry.indices, retry.upload)
-            else:
-                self.log.emit(tr("upload.conflict"))
-        finally:
-            box.deleteLater()
-
     def run_result_task(self):
         pane = self.result_tabs.current_pane()
         if pane is None or self.controller.busy:
@@ -613,7 +558,7 @@ class QueryResultsSection(CdwWidget):
             self.log.emit(self.TEXT["copied"])
         elif operation == Operation.SAVE_DATABASE:
             if isinstance(value, UploadRetry):
-                self._resolve_upload(value)
+                self.uploader.resolve(value)
                 return
             if isinstance(value, QuerySnapshot):
                 for pane in self.result_tabs.data_panes():

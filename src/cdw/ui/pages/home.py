@@ -22,6 +22,7 @@ class HomePage(BasePage):
 
     HISTORY_COLUMNS = (tr('common.preset'), tr('common.result'), tr('ui.pages.home.history_columns_2'), tr('ui.pages.home.history_columns_3'), tr('ui.pages.home.history_columns_4'), tr('ui.pages.home.history_columns_5'))
     STAGE_LABELS = {
+        RunState.UNCONFIRMED: tr("run.unconfirmed"),
         RunState.RUNNING: tr('run.running'), RunState.PARSING: tr('run.parsing'), RunState.SAVING: tr('run.saving'),
         RunState.SUCCEEDED: tr('run.succeeded'), RunState.FAILED: tr('run.failed'), RunState.CANCELLED: tr('common.cancel'), RunState.INTERRUPTED: tr('run.interrupted'),
     }
@@ -117,7 +118,10 @@ class HomePage(BasePage):
             return
         message = CdwMessageBox(self)
         message.setWindowTitle(HomePage.TEXT["details"])
-        message.setText(HomePage.TEXT["detail_template"].format(id=run.id, state=HomePage.STAGE_LABELS[run.state], storage=run.storage_key,
-                                                     table=run.table_name, details=run.details, stderr=run.stderr))
+        details = HomePage.TEXT["detail_template"].format(
+            id=run.id, state=HomePage.STAGE_LABELS[run.state], storage=run.storage_key,
+            table=run.table_name, details=run.details, stderr=run.stderr,
+        )
+        message.setText(details.rstrip())
         message.exec()
         message.deleteLater()

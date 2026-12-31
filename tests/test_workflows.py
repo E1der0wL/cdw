@@ -12,6 +12,7 @@ import pytest
 from helpers import make_preset
 from cdw.application.service import ApplicationService
 from cdw.domain.parsing import ParseSpec
+from cdw.domain.value_mappings import ValueMapping
 from cdw.config import build_config
 from cdw.domain.contracts import (
     CdwError, ErrorCode, OutputFormat, QueryPolicy, RunState,
@@ -86,6 +87,37 @@ def test_supported_output_formats(service, format, raw, expected):
     assert service.query(preset.id, f"SELECT * FROM {preset.qualified_table}").rows == expected
 
 
+@pytest.mark.parametrize("shape", ["records", "columns", "ndjson"])
+def test_json_rules_apply_to_preview_and_collection(service, shape):
+    rows = [
+        dict(size="1 MB", count="03", day="2026-12-23", code=17, ok=True, hosts=["a", "b"], cost=1.5),
+        dict(size="unknown", count=None, day=None, code=18, ok=False, hosts=[], cost=2.0),
+    ]
+    if shape == "ndjson":
+        raw = "\n".join(map(json.dumps, rows))
+    elif shape == "columns":
+        raw = json.dumps({key: [row[key] for row in rows] for key in rows[0]})
+    else:
+        raw = json.dumps(rows)
+    policy = ParseSpec(default_rules=True, column_types={"code": "string"},
+                       value_mappings=(ValueMapping("unknown", None, "size"),))
+    fmt = OutputFormat.NDJSON if shape == "ndjson" else OutputFormat.JSON
+    preset = output(service, raw, output_format=fmt, parsing=policy)
+    saved = service.get_preset(preset.id)
+    assert saved.parsing == policy
+    original = service.preview(replace(saved, parsing=ParseSpec()))
+    assert original.rows[0][:4] == ("1 MB", "03", "2026-12-23", 17)
+    preview = service.reinterpret(saved, original)
+    assert not preview.parse_error and preview.categories
+    assert preview.units[0].column == "size" and preview.units[0].unit == "kb"
+    assert preview.types[:5] == ("Float64", "Int64", "Date", "String", "Boolean")
+    assert preview.rows[0][:2] == (1000.0, 3)
+    assert preview.rows[0][3:] == ("17", True, ["a", "b"], 1.5)
+    assert preview.rows[1] == (None, None, None, "18", False, [], 2.0)
+    service.collect(saved.id)
+    assert service.query(saved.id, f"SELECT * FROM {saved.qualified_table}").rows == preview.rows
+
+
 def test_recollection_replaces_previous_rows_and_schema(service):
     preset = output(service, '[{"id":1}]')
     service.collect(preset.id)
@@ -122,7 +154,7 @@ def test_environment_working_directory_and_stderr(service, tmp_path):
     preset = command(service, program, working_directory=str(tmp_path), environment={"CDW_TEST_VALUE": "공백 값"})
     result = service.collect(preset.id)
     assert result.stderr == "warning only"
-    assert service.list_runs()[0].stderr == "warning only"
+    assert service.list_runs()[0].stderr == ""  # Raw diagnostics are only returned to the current caller.
     assert service.query(preset.id, "SELECT * FROM source.host_inventory").rows == ((str(tmp_path), "공백 값"),)
 
 

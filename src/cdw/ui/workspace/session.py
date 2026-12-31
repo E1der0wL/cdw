@@ -11,7 +11,7 @@ from cdw.i18n import tr
 from cdw.ui.controller import Operation
 from cdw.ui.result_table import ordered_rows
 from cdw.ui.result_tabs import PendingTab, ResultTab
-from cdw.ui.sql_drafts import SqlBuffer
+from cdw.ui.workspace.drafts import SqlBuffer
 from cdw.ui.widgets import CdwButton, CdwLabel, CdwVBoxLayout
 
 
@@ -158,7 +158,7 @@ class WorkspaceSession:
             return
         page = self.page
         tabs = page.result_tabs
-        (page._sql_owner.sql_buffer if page._sql_owner else page._empty_sql).capture(page)
+        page.sheet_sql.active.capture(page)
         records, active = [], 0
         for i in range(tabs.count()):
             record = self._record(tabs.widget(i), tabs.tabBar().tabData(i))
@@ -167,7 +167,7 @@ class WorkspaceSession:
                     active = len(records)
                 records.append(record)
         state = dict(tabs=records, active=active, files=list(page.schema_tree.linked_files),
-                     empty=None if records else page._empty_sql.state(), panel=page.workspace_split.sizes(),
+                     empty=None if records else page.sheet_sql.empty.state(), panel=page.workspace_split.sizes(),
                      split=page.query_split.sizes(), catalog=[page.schema_tree.columnWidth(i)
                                                             for i in range(page.schema_tree.columnCount())])
         self.settings.setValue("workspace/state", json.dumps(state, ensure_ascii=False))
@@ -195,8 +195,8 @@ class WorkspaceSession:
         tabs = page.result_tabs
         active = None
         if not state["tabs"]:
-            page._empty_sql.restore(state["empty"])
-            page._empty_sql.activate(page)
+            page.sheet_sql.empty.restore(state["empty"])
+            page.sheet_sql.empty.activate(page)
         for i, record in enumerate(state["tabs"]):
             if record.get("properties"):
                 if i not in loaded:

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import socket
+from types import MappingProxyType
 from uuid import uuid4
 
 import duckdb
@@ -202,35 +203,38 @@ def _typed(spec, body):
     return f"TRY({value})" if spec.null_on_error else value
 
 
+def _concat(spec, context):
+    parts = (f"CAST({_value(part)} AS VARCHAR)" for part in spec.expression)
+    return "concat(" + ", ".join(parts) + ")"
+
+
+def _environment(spec, context):
+    raw = context.environment.get(spec.expression)
+    if raw is None and not spec.null_on_error:
+        raise ValueError(tr("calc.env_missing").format(name=spec.expression))
+    return "NULL" if raw is None else quote_literal(raw)
+
+
+# Python row functions run on Arrow arrays before the common type conversion.
+SQL_EXPRESSIONS = MappingProxyType({
+    "operation": lambda spec, ctx: _operation(spec.expression),
+    "formula": lambda spec, ctx: _formula(spec.expression, spec.null_on_error),
+    "sql": lambda spec, ctx: _sql(spec.expression)[0],
+    "fixed": lambda spec, ctx: quote_literal(spec.expression),
+    "concat": _concat,
+    "regex": lambda spec, ctx: _regex(qi(spec.expression), spec.regex),
+    "condition": lambda spec, ctx: _predicate(spec.expression),
+    "date": lambda spec, ctx: f"CAST({qi(spec.expression)} AS TIMESTAMP) + INTERVAL '{spec.offset} {spec.unit}'",
+    "info": lambda spec, ctx: quote_literal(ctx.info(spec.expression)),
+    "env": _environment,
+})
+
+
 def expression(spec: Calculation, context=None):
-    value = spec.expression
-    if spec.mode == "operation":
-        body = _operation(value)
-    elif spec.mode == "formula":
-        body = _formula(value, spec.null_on_error)
-    elif spec.mode == "sql":
-        body = _sql(value)[0]
-    elif spec.mode == "fixed":
-        body = quote_literal(value)
-    elif spec.mode == "concat":
-        parts = (f"CAST({_value(part)} AS VARCHAR)" for part in value)
-        body = "concat(" + ", ".join(parts) + ")"
-    elif spec.mode == "regex":
-        body = _regex(qi(value), spec.regex)
-    elif spec.mode == "condition":
-        body = _predicate(value)
-    elif spec.mode == "date":
-        body = f"CAST({qi(value)} AS TIMESTAMP) + INTERVAL '{spec.offset} {spec.unit}'"
-    elif spec.mode == "info" and context:
-        body = quote_literal(context.info(value))
-    elif spec.mode == "env" and context:
-        raw = context.environment.get(value)
-        if raw is None and not spec.null_on_error:
-            raise ValueError(tr("calc.env_missing").format(name=value))
-        body = "NULL" if raw is None else quote_literal(raw)
-    else:
+    render = SQL_EXPRESSIONS.get(spec.mode)
+    if render is None or (spec.mode in ("info", "env") and context is None):
         raise ValueError(tr("calc.runtime"))
-    return _typed(spec, body)
+    return _typed(spec, render(spec, context))
 
 
 def inputs(spec):

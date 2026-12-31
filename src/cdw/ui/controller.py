@@ -10,8 +10,7 @@ from enum import StrEnum
 from typing import Callable
 
 from qtpy.QtCore import QObject, QThread, Qt, Signal, Slot
-from cdw.application.service import ApplicationService
-from cdw.application.tasks import TaskService
+from cdw.ui.workspace.ports import TaskCommands, WorkspaceCommands
 from cdw.domain.contracts import CdwError, ErrorCode, RunState
 from cdw.domain.workspace import CopyFormat
 
@@ -69,7 +68,7 @@ class Controller(QObject):
     _finished = Signal(object, object, object)
     _progress_received = Signal(object)
 
-    def __init__(self, service: ApplicationService, task_service: TaskService, *,
+    def __init__(self, service: WorkspaceCommands, task_service: TaskCommands, *,
                  run_result_task: Callable | None = None):
         super().__init__()
         self.service = service
@@ -211,12 +210,13 @@ class Controller(QObject):
     def execute_change(self, preset_id, sql):
         return self.submit(Operation.CHANGE, lambda: self.service.execute_change(preset_id, sql))
 
-    def delete_preset(self, preset_id, table=None):
-        return self.submit(Operation.DELETE_PRESET, lambda: self.service.delete_preset(preset_id, table))
+    def delete_preset(self, preset_id, table=None, *, expected=None):
+        return self.submit(Operation.DELETE_PRESET, lambda: self.service.delete_preset(
+            preset_id, table, expected=expected))
 
-    def run_task(self, task_id, result=None):
+    def run_task(self, task_id, result=None, *, expected_token=None):
         return self.submit(Operation.TASK, lambda: self.task_service.run_task(
-            task_id, result, self._cancel, progress=self._progress_received.emit))
+            task_id, result, self._cancel, progress=self._progress_received.emit, expected_token=expected_token))
 
     def _run_local_result_task(self, task_id, snapshot_id, row_indices, cancel):
         result = self.service.result_snapshot(snapshot_id, row_indices)

@@ -2,10 +2,10 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone, tzinfo
-from typing import Protocol
+from typing import Callable, Protocol
 
 from cdw.domain.schedules import (
-    RunRequest, ScheduleDefinition, ScheduleEntry, TriggerSpec, WorkflowDefinition, WorkflowRun, WorkflowRunState,
+    ScheduleData, RunRequest, ScheduleDefinition, ScheduleEntry, TriggerSpec, WorkflowDefinition, WorkflowRun, WorkflowRunState,
 )
 from cdw.application.schedule_defaults import default_clock, default_repository
 from cdw.config import DEFAULT_HISTORY_LIMIT
@@ -19,18 +19,21 @@ class RecurrenceClock(Protocol):
     def latest_due(self, trigger: TriggerSpec, first_due: datetime, now: datetime) -> datetime | None: ...
 
 
+WorkflowCheck = Callable[[WorkflowDefinition], None]
+
+
 class ScheduleStore(Protocol):
     def list_workflows(self) -> list[WorkflowDefinition]: ...
     def get_workflow(self, workflow_id: str) -> WorkflowDefinition: ...
-    def save_workflow(self, workflow: WorkflowDefinition) -> WorkflowDefinition: ...
+    def save_workflow(self, workflow: WorkflowDefinition, validate: WorkflowCheck) -> WorkflowDefinition: ...
     def delete_workflow(self, workflow_id: str) -> None: ...
-    def dashboard(self, limit: int) -> tuple: ...
+    def dashboard(self, limit: int) -> ScheduleData: ...
     def list_schedules(self) -> list[ScheduleEntry]: ...
     def get_schedule(self, schedule_id: str) -> ScheduleEntry: ...
-    def save_schedule(self, schedule: ScheduleDefinition, next_run_at: str | None) -> ScheduleEntry: ...
+    def save_schedule(self, schedule: ScheduleDefinition, next_run_at: str | None, validate: WorkflowCheck) -> ScheduleEntry: ...
     def save_bundle(self, workflow: WorkflowDefinition, schedule: ScheduleDefinition,
-                    next_run_at: str | None) -> ScheduleEntry: ...
-    def delete_schedule(self, schedule_id: str, *, delete_unused_workflow: bool = False) -> None: ...
+                    next_run_at: str | None, validate: WorkflowCheck) -> ScheduleEntry: ...
+    def delete_schedule(self, schedule_id: str, *, delete_unused_workflow: bool = False, expected=None) -> None: ...
     def claim_due(self, now: datetime) -> list[RunRequest]: ...
     def create_manual_run(self, workflow_id: str, now: datetime) -> RunRequest: ...
     def start_run(self, request: RunRequest, now: datetime) -> WorkflowRun: ...
@@ -91,13 +94,12 @@ class SchedulingService:
         return self._repository.get_workflow(workflow_id)
 
     def save_workflow(self, workflow):
-        self._validate_workflow(workflow)
-        return self._repository.save_workflow(workflow)
+        return self._repository.save_workflow(workflow, self._validate_workflow)
 
     def delete_workflow(self, workflow_id):
         self._repository.delete_workflow(workflow_id)
 
-    def dashboard(self, limit):
+    def dashboard(self, limit: int) -> ScheduleData:
         return self._repository.dashboard(limit)
 
     def list_schedules(self):
@@ -107,21 +109,20 @@ class SchedulingService:
         return self._repository.get_schedule(schedule_id)
 
     def save_schedule(self, schedule, *, now=None):
-        self._validate_workflow(self.get_workflow(schedule.workflow_id))
-        return self._repository.save_schedule(schedule, self._next_run(schedule, self._now(now)))
+        return self._repository.save_schedule(schedule, self._next_run(schedule, self._now(now)), self._validate_workflow)
 
     def save_bundle(self, workflow, schedule, *, now=None):
         if workflow.id != schedule.workflow_id:
             raise ValueError(tr("schedule.workflow_mismatch"))
-        self._validate_workflow(workflow)
-        return self._repository.save_bundle(workflow, schedule, self._next_run(schedule, self._now(now)))
+        return self._repository.save_bundle(workflow, schedule, self._next_run(schedule, self._now(now)),
+                                            self._validate_workflow)
 
     def set_schedule_enabled(self, schedule_id, enabled, *, now=None):
         entry = self.get_schedule(schedule_id)
         return self.save_schedule(replace(entry.definition, enabled=enabled), now=now)
 
-    def delete_schedule(self, schedule_id, *, delete_unused_workflow=False):
-        self._repository.delete_schedule(schedule_id, delete_unused_workflow=delete_unused_workflow)
+    def delete_schedule(self, schedule_id, *, delete_unused_workflow=False, expected=None):
+        self._repository.delete_schedule(schedule_id, delete_unused_workflow=delete_unused_workflow, expected=expected)
 
     def due_runs(self, now=None):
         return self._repository.claim_due(self._now(now))

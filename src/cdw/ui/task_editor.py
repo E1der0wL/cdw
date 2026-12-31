@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from uuid import uuid4
 
 from qtpy.QtCore import Qt
@@ -9,8 +10,9 @@ from qtpy.QtCore import Qt
 from cdw.application.tasks import TaskService
 from cdw.domain.contracts import CdwError, WriteMode
 from cdw.ui.workspace_editor import WorkspaceEditor
+from cdw.ui.background import LatestRequest
 from cdw.ui.database_dialogs import CollectionDestination
-from cdw.ui.plan_editor import PlanEditor
+from cdw.ui.plan.editor import PlanEditor
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER
 from cdw.i18n import tr
@@ -37,6 +39,8 @@ class TaskEditor(WorkspaceEditor):
     def __init__(self, service: TaskService, task: TaskDefinition | None = None, *, theme=None, create_schema=None, initial_plan=None):
         super().__init__(theme=theme, back=tr("editor.tasks"), name=self.TEXT["name"], editing=task is not None)
         self.service = service
+        self.saving = LatestRequest(self)
+        self.saving.completed.connect(self._saved)
         self.original = task
         self.saved_task: TaskDefinition | None = None
         self.setWindowTitle(self.TEXT["edit_title"] if task else self.TEXT["title"])
@@ -99,12 +103,10 @@ class TaskEditor(WorkspaceEditor):
         self._loaded()
 
     def _state(self):
-        target = self.destination
         data = self.data_editor
         return (super()._state(), self.command_edit.text(), self.format_combo.currentData(),
-                self.delimiter_edit.text(), self.action_combo.currentData(), target.path_edit.text(),
-                target.table_combo.currentData(), target.mode_combo.currentData(), target.conflict_combo.currentData(),
-                target.replace_empty, data.sources, data.steps, data.has_unapplied_changes)
+                self.delimiter_edit.text(), self.action_combo.currentData(), self.destination.state(),
+                data.sources, data.steps, data.has_unapplied_changes)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -128,7 +130,12 @@ class TaskEditor(WorkspaceEditor):
         self.data_editor.cancel_preview()
         self.busy_overlay.present(tr("busy.cancel"))
 
+    def confirm_discard(self):
+        return not self.saving.busy and super().confirm_discard()
+
     def reject(self):
+        if self.saving.busy:
+            return
         if self.data_editor.preview_busy:
             self._close_after_preview = True
             self._cancel_preview()
@@ -177,6 +184,8 @@ class TaskEditor(WorkspaceEditor):
         )
 
     def _save(self):
+        if self.saving.busy:
+            return
         if self.data_editor.preview_busy or not self.data_editor.validated:
             self.tabs.setCurrentIndex(0)
             self.feedback.show()
@@ -188,9 +197,11 @@ class TaskEditor(WorkspaceEditor):
             self.data_editor.sql.setFocus()
             return
         try:
+            revision = None
             identifier = self.original.id if self.original else str(uuid4())
             if self.action_combo.currentData() == "file":
                 target, schema = self.destination.values()
+                revision = schema.revision
                 plan = self.data_editor.plan(target)
                 if not plan:
                     raise ValueError(tr("plan.source_missing"))
@@ -199,16 +210,35 @@ class TaskEditor(WorkspaceEditor):
                                       DEFAULT_EXPORT_DELIMITER, plan=plan)
                 previous = self.original.plan.destination if self.original and self.original.plan else None
                 if target.mode == WriteMode.REPLACE and target != previous:
-                    prompt = tr("plan.confirm_replace" if target.replace_empty else "plan.confirm_protected").format(
+                    prompt = (tr("plan.confirm_replace") if target.replace_empty else tr("plan.confirm_protected")).format(
                         path=target.path, name=target.table)
                     if CdwMessageBox.question(self, CdwMessageBox.Action.SAVE_TASK, prompt) != CdwMessageBox.Yes:
                         return
             else:
                 task = self._external_task(identifier)
+            if self.original:
+                task = replace(task, edit_token=self.original.edit_token)
+            if task.plan:
+                service = self.service
+                self.data_editor.inspect_timer.stop()
+                self.save_button.setEnabled(False)
+                self.busy_overlay.present(tr("schema.saving"))
+                self.saving.start(lambda: service.save_task(task, revision=revision))
+                return
             self.saved_task = self.service.save_task(task)
         except (CdwError, ValueError) as exc:
             details = f"{exc}\n{exc.details}" if isinstance(exc, CdwError) else str(exc)
             self.feedback.show()
             self.feedback.setText(self.TEXT["error"].format(details=details.strip()))
             return
+        self.accept()
+
+    def _saved(self, result, error):
+        self.busy_overlay.finish()
+        self.save_button.setEnabled(True)
+        if error:
+            self.feedback.setText(self.TEXT["error"].format(details=getattr(error, "details", "") or str(error)))
+            self.feedback.show()
+            return
+        self.saved_task = result
         self.accept()

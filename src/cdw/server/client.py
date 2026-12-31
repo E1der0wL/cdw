@@ -7,6 +7,7 @@ import threading
 import time
 from uuid import uuid4
 
+from cdw.domain.schedules import ScheduleDashboard
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.execution import JobState
 from cdw.domain.remote import RemoteApi
@@ -148,10 +149,10 @@ class RemoteTaskService:
         # Choose before dispatch. Never retry an action after a lost RPC reply.
         return not self.client.detached.is_set() and not self.client.endpoint.path.exists()
 
-    def _call(self, method, *args):
+    def _call(self, method, *args, **kwargs):
         if self._standalone():
-            return getattr(self._local, method)(*args)
-        return self.client.call("tasks." + method, *args)
+            return getattr(self._local, method)(*args, **kwargs)
+        return self.client.call("tasks." + method, *args, **kwargs)
 
     def preset_choices(self):
         if self._standalone():
@@ -186,16 +187,18 @@ class RemoteTaskService:
     def get_task(self, task_id):
         return self._call("get_task", task_id)
 
-    def save_task(self, task):
-        return self._call("save_task", task)
+    def save_task(self, task, *, revision=None):
+        return self._call("save_task", task, revision=revision)
 
-    def delete_task(self, task_id):
-        return self._call("delete_task", task_id)
+    def delete_task(self, task_id, *, expected=None):
+        return self._call("delete_task", task_id, expected=expected)
 
-    def run_task(self, task_id, result=None, cancel=None, *, context=None, progress=None):
+    def run_task(self, task_id, result=None, cancel=None, *, context=None, progress=None, expected_token=None):
         if self._standalone():
-            return self._local.run_task(task_id, result, cancel, context=context, progress=progress)
-        return self.client.run("run_task", task_id, result, cancel=cancel, context=context, on_progress=progress)
+            return self._local.run_task(task_id, result, cancel, context=context, progress=progress,
+                                        expected_token=expected_token)
+        return self.client.run("run_task", task_id, result, cancel=cancel, context=context, on_progress=progress,
+                               expected_token=expected_token)
 
 
 class RemoteSchedulingService:
@@ -215,7 +218,7 @@ class RemoteSchedulingService:
             status = self.client.status()
             if status["running"]:
                 raise
-            return status, None
+            return ScheduleDashboard(status, None)
 
     def server_status(self):
         return self.client.status()
@@ -317,9 +320,10 @@ class RemoteApplicationService:
         return self.client.run("database_tables", str(path))
 
     def run_source_task(self, task_id, *, preset_id=None, path=None, table=None, cancel=None,
-                        parameters=None, extra_arguments=()):
+                        parameters=None, extra_arguments=(), expected_token=None):
         return self.client.run("run_source_task", task_id, preset_id, str(path) if path else None, table,
-                               cancel=cancel, parameters=parameters, extra_arguments=extra_arguments)
+                               cancel=cancel, parameters=parameters, extra_arguments=extra_arguments,
+                               expected_token=expected_token)
 
     def save_edits(self, snapshot_id, edits):
         return self.client.run("save_edits", snapshot_id, edits)

@@ -20,7 +20,7 @@ from cdw.ui.preset_inputs import Chip, TokenCommand, format_command_line, split_
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.ui.pages.base import PageId
 from cdw.ui.parameters import ParameterDialog, ParameterEdit
-from cdw.ui.plan_editor import SourcePicker
+from cdw.ui.plan.sources import SourcePicker
 from cdw.ui.preset_editor import PresetEditor
 from helpers import make_preset
 from test_task_plans import wait_for

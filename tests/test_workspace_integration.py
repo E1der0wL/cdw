@@ -1,19 +1,22 @@
 """End-to-end boundaries between the data editor, saved definitions and tasks."""
+from contextlib import closing
 from dataclasses import replace
+from uuid import uuid4
 
 import duckdb
 import pytest
 
 from cdw.config import build_config
 from cdw.desktop import DesktopService
-from cdw.domain.contracts import CdwError, WriteMode
+from cdw.domain.contracts import CdwError, ErrorCode, WriteMode
 from cdw.domain.plans import Destination, PlanSource, TaskPlan
 from cdw.domain.schema import Column, TableSchema
 from cdw.domain.sheets import Grid
+from cdw.domain.sql_presets import SqlPreset, SqlSource
 from cdw.domain.workspace import EditorSheet
 from cdw.ui.main_window import MainWindow
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_editor import SourcePicker
+from cdw.ui.plan.sources import SourcePicker
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import CdwLineEdit
 from test_result_workflow_ui import application, idle, modal, query, window
@@ -194,3 +197,215 @@ def test_draft_restore_opt_in(application, tmp_path):
         finally:
             window.close()
             app.close()
+
+
+def test_locked_metadata_does_not_rename_duckdb(service, tmp_path, monkeypatch):
+    path, jobs, _ = tables(service, tmp_path)
+    monkeypatch.setattr(service.database, "TIMEOUT_SECONDS", 0.05)
+    with service.database.connect() as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT id FROM workspace_tasks").fetchall()
+        with pytest.raises(CdwError):
+            service.save_schema(path, replace(jobs, name="queue"), jobs)
+    assert service.table_schema(path, "jobs") == jobs
+
+
+def test_reconcile_rename_after_interrupted_metadata_commit(service, tmp_path, monkeypatch):
+    path, jobs, _ = tables(service, tmp_path)
+    src = PlanSource("src", path=path, schema="main", table="jobs")
+    task = service.tasks.save_task(save_task(TaskPlan((src,), destination=Destination(path, "history"))))
+    service.attach_database(path)
+    table = next(t for t in service.workspace_tables() if t.display_name == "jobs")
+    report = save(service, f"SELECT * FROM {table.name}")
+    save_schema = service._store.save_schema
+
+    def interrupted(*args):
+        save_schema(*args)
+        raise RuntimeError("simulated interruption")
+
+    with monkeypatch.context() as scope:
+        scope.setattr(service._store, "save_schema", interrupted)
+        with pytest.raises(RuntimeError, match="interruption"):
+            service.save_schema(path, replace(jobs, name="queue"), jobs)
+    service.detach_database(path)
+    with closing(DesktopService(service.config)) as reopened:
+        reopened.recover()
+        reopened.recover()
+        assert reopened.tasks.get_task(task.id).plan.sources[0].table == "queue"
+        assert reopened.sql_presets.definitions()[report.id].sources[0].table == "queue"
+        reopened.tasks.run_task(task.id)
+
+
+def test_history_setting_requires_confirmation_before_trimming(application, window, monkeypatch):
+    from cdw.ui.widgets import CdwMessageBox
+
+    window.show_page(PageId.SETTINGS)
+    settings = window.page(PageId.SETTINGS)
+    combo = settings.history_combo
+    wait_for(combo.isEnabled)
+    assert combo.currentData() == 0
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
+    combo.setCurrentIndex(combo.findData(1000))
+    assert combo.currentData() == 0 and window.service.history_retention.limit() == 0
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
+    combo.setCurrentIndex(combo.findData(1000))
+    wait_for(combo.isEnabled)
+    assert combo.currentData() == 1000 and window.service.history_retention.limit() == 1000
+
+
+@pytest.mark.parametrize("recreate", [False, True])
+def test_stale_source_drafts_cannot_undo_rename(service, tmp_path, recreate):
+    path, jobs, _ = tables(service, tmp_path)
+    service.attach_database(path)
+    table = next(t for t in service.workspace_tables() if t.display_name == "jobs")
+    sql = f"SELECT * FROM {table.name}"
+    inputs = service.sql_presets.discover(sql, service.workspace_tables())
+    draft = SqlPreset(str(uuid4()), "report", "report", sql, inputs)
+    plan = service.sql_presets.plan_from_inputs(sql, inputs)
+    task = save_task(replace(plan, destination=Destination(path, "history")))
+    saved = service.sql_presets.save(draft)
+    original = service.tasks.save_task(task)
+    service.save_schema(path, replace(jobs, name="queue"), jobs)
+    if recreate:
+        service.save_schema(path, TableSchema("jobs", jobs.columns))
+        upload(service, Destination(path, "jobs"), "SELECT 999 AS id")
+    for save_definition, stale in ((service.tasks.save_task, original), (service.sql_presets.save, saved),
+                                   (service.tasks.save_task, task), (service.sql_presets.save, draft)):
+        with pytest.raises(CdwError) as error:
+            save_definition(replace(stale, name="edited"))
+        assert error.value.code == (ErrorCode.SCHEMA_MISMATCH if recreate else ErrorCode.NOT_FOUND)
+    updated = service.sql_presets.definitions()[saved.id]
+    assert updated.sources[0].table == "queue"
+    assert service.tasks.get_task(original.id).plan.sources[0].table == "queue"
+    run(service, updated)
+    assert service.query_workspace(None, "FROM memory.source.report").result.rows[0] == (42,)
+    service.tasks.run_task(original.id)
+    assert service.read_database(path, "main", "history", None).rows[0] == (42,)
+
+
+@pytest.mark.parametrize("schema", ["main", "analytics"])
+def test_missing_file_input_without_identity_cannot_be_saved(service, tmp_path, schema):
+    path, _, _ = tables(service, tmp_path)
+    source = PlanSource("src", path=path, schema=schema, table="gone")
+    task = save_task(TaskPlan((source,), destination=Destination(path, "history")))
+    item = SqlSource("gone", path=path, schema=schema)
+    report = SqlPreset(str(uuid4()), "report", "report", f"FROM {item.qualified}", (item,))
+    for save_definition, draft in ((service.tasks.save_task, task), (service.sql_presets.save, report)):
+        with pytest.raises(CdwError) as error:
+            save_definition(draft)
+        assert error.value.code == ErrorCode.NOT_FOUND
+    assert not service.sql_presets.definitions() and not service.tasks.list_tasks()
+
+
+@pytest.mark.parametrize("form", ["qualified", "mixed", "cte", "alias", "correlated", "nested", "reserved"])
+def test_same_table_names_across_databases_keep_distinct_inputs(service, tmp_path, form):
+    names = []
+    for number in (1, 2):
+        path = service.create_database(tmp_path / f"source_{number}.duckdb")
+        service.save_schema(path, TableSchema("jobs", (Column("id", "INTEGER"),)))
+        upload(service, Destination(path, "jobs"), f"SELECT {number} AS id")
+        service.attach_database(path)
+        names.append(service.linked_tables(path)[0].name)
+    a, b = names
+    sql = {
+        "qualified": f"SELECT {a}.id AS x, {b}.id AS y FROM {a} JOIN {b} ON {a}.id < {b}.id",
+        "mixed": f"SELECT jobs_2.id AS x, {b}.id AS y FROM {a} AS jobs_2 CROSS JOIN {b}",
+        "cte": f"WITH jobs AS (SELECT 3 AS id) SELECT {a}.id AS x, {b}.id AS y, c.id AS z "
+               f"FROM {a} CROSS JOIN {b} CROSS JOIN jobs c",
+        "alias": f"SELECT a.id AS x, b.id AS y FROM {a} AS a CROSS JOIN {b} AS b",
+        "correlated": f"SELECT {a}.id AS x, (SELECT {b}.id FROM {b} WHERE {a}.id < {b}.id) AS y FROM {a}",
+        "nested": f"SELECT {a}.id AS x, (SELECT jobs.id FROM {b} WHERE {a}.id < jobs.id) AS y FROM {a}",
+        "reserved": f"SELECT {a}.id AS x, {b}.id AS y, jobs_2.id AS z FROM {a} CROSS JOIN {b} "
+                    f"CROSS JOIN (SELECT 3 AS id) jobs_2",
+    }[form]
+    expected = service.query_workspace(None, sql).result.rows[0]
+    plan = service.sql_presets.task_plan(sql, service.workspace_tables())
+    preview = service.tasks.preview_plan(plan, final_only=True)[0]
+    assert preview.rows[0] == expected
+
+
+def test_editing_source_does_not_automatically_select_replacement(application, window, tmp_path):
+    service = window.service
+    path, jobs, _ = tables(service, tmp_path)
+    old = PlanSource("src", path=path, schema="main", table=jobs.name, table_id=jobs.table_id)
+    service.save_schema(path, replace(jobs, name="queue"), jobs)
+    replacement = service.save_schema(path, TableSchema("jobs", jobs.columns))
+    picker = SourcePicker(service.tasks, old, window.page(PageId.SQL))
+    try:
+        wait_for(lambda: not picker.lookup.busy)
+        assert picker.table_combo.currentIndex() == -1 and picker.feedback.text()
+        picker.table_combo.setCurrentText("main.jobs")
+        picker._run()
+        assert picker.selected().table_id == replacement.table_id
+    finally:
+        picker.deleteLater()
+
+
+def test_rename_guard_prevents_racing_file_definitions(service, tmp_path):
+    path, jobs, _ = tables(service, tmp_path)
+    service.attach_database(path)
+    table = next(t for t in service.workspace_tables() if t.display_name == "jobs")
+    report = save(service, f"FROM {table.name}")
+    task = save_task(TaskPlan((PlanSource("jobs", path=path, schema="main", table="jobs"),),
+                              destination=Destination(path, "history")))
+    with service.metadata.renames.guard():
+        for save_definition, draft in ((service.tasks.save_task, task), (service.sql_presets.save, report)):
+            with pytest.raises(CdwError) as error:
+                save_definition(replace(draft, name="racing"))
+            assert error.value.code == ErrorCode.PROFILE_BUSY
+    assert not service.tasks.list_tasks()
+    assert service.sql_presets.definitions()[report.id] == report
+    assert service.tasks.save_task(task).plan.sources[0].table_id == jobs.table_id
+
+
+def test_repeated_file_sources_share_one_validation_and_external_views_work(service, tmp_path, monkeypatch):
+    path = tmp_path / "unmanaged.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE events AS SELECT 7 AS id")
+        db.execute("CREATE VIEW report AS SELECT * FROM events")
+    service.attach_database(path)
+    seen = []
+    lookup = service._store.source_tables
+
+    def inspect(path, **options):
+        seen.append(path)
+        return lookup(path, **options)
+
+    monkeypatch.setattr(service._store, "source_tables", inspect)
+    preset = save(service, "SELECT events.id FROM events JOIN report USING (id)")
+    assert seen == [str(path)]
+    run(service, preset)
+    assert service.query_workspace(None, "FROM memory.source.combined").result.rows[0] == (7,)
+
+
+@pytest.mark.parametrize("column", ["jobs.id", "jobs.*"])
+def test_ambiguous_qualifier_never_defaults_to_first_database(service, tmp_path, column):
+    sources = [SqlSource("jobs", path=str(tmp_path / filename), schema="main")
+               for filename in ("first.duckdb", "second.duckdb")]
+    sql = f"SELECT {column} FROM {sources[0].qualified} CROSS JOIN {sources[1].qualified}"
+    with pytest.raises(CdwError) as ambiguous:
+        service.sql_presets.plan_from_inputs(sql, sources)
+    assert ambiguous.value.code == ErrorCode.INVALID_QUERY
+
+
+def test_saved_join_task_survives_both_tables_being_renamed(service, tmp_path):
+    tables_to_rename = []
+    for number in (1, 2):
+        path = service.create_database(tmp_path / f"db_{number}.duckdb")
+        schema = service.save_schema(path, TableSchema("jobs", (Column("id", "INTEGER"),)))
+        upload(service, Destination(path, "jobs"), f"SELECT {number} AS id")
+        service.attach_database(path)
+        tables_to_rename.append((path, schema, service.linked_tables(path)[0].name))
+    a, b = (name for _, _, name in tables_to_rename)
+    preset = save(service, f"SELECT {a}.id AS x, {b}.id AS y FROM {a} JOIN {b} ON {a}.id < {b}.id")
+    target = service.create_database(tmp_path / "output.duckdb")
+    service.save_schema(target, TableSchema("saved", (Column("x", "INTEGER"), Column("y", "INTEGER"))))
+    plan = TaskPlan((PlanSource("src", preset_id=preset.id),), destination=Destination(target, "saved"))
+    task = service.tasks.save_task(save_task(plan))
+    service.tasks.run_task(task.id)
+    for path, schema, _ in tables_to_rename:
+        service.save_schema(path, replace(schema, name="queue"), schema)
+        run(service, service.sql_presets.definitions()[preset.id])
+        assert service.query_workspace(None, "FROM memory.source.combined").result.rows[0] == (1, 2)
+        service.tasks.run_task(task.id)
+    assert list(service.read_database(target, "main", "saved", None).rows) == [(1, 2)] * 3

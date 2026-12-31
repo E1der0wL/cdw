@@ -15,7 +15,10 @@ from cdw.infrastructure.duckdb_session import (
     INTERNAL_SCHEMA, MAIN_SCHEMA, MEMORY_TARGET, RESULT_SCHEMA, qualified, quote_identifier, quote_literal, transaction,
 )
 from cdw.infrastructure.unique_keys import write_archive_rows
-from cdw.infrastructure.table_schema import collect_rows, define_table, managed_id, read_schema, registered_tables, row_count, table_stamp
+from cdw.infrastructure.schema_comments import catalog_id
+from cdw.infrastructure.table_schema import (
+    collect_rows, define_table, managed_id, read_schema, registered_tables, row_count, table_stamp,
+)
 
 
 class DatabaseFiles:
@@ -61,15 +64,29 @@ class DatabaseFiles:
             raise CdwError(ErrorCode.STORAGE_FAILED, str(exc)) from exc
 
     @staticmethod
-    def _tables(db, catalog):
-        return db.execute("""SELECT schema_name, table_name FROM duckdb_tables()
+    def _entries(db, catalog):
+        return db.execute("""SELECT schema_name, table_name, comment FROM duckdb_tables()
             WHERE database_name=? AND NOT internal AND NOT temporary
             AND schema_name NOT IN (?, ?) ORDER BY schema_name, table_name""",
             [catalog, INTERNAL_SCHEMA, RESULT_SCHEMA]).fetchall()
 
-    def tables(self, path):
+    @classmethod
+    def _tables(cls, db, catalog):
+        return [(schema, name) for schema, name, _ in cls._entries(db, catalog)]
+
+    def source_tables(self, path, *, include_views=False):
         with self._open(path) as (db, catalog, _):
-            return self._tables(db, catalog)
+            tables = {(schema, name): catalog_id(comment) if schema == MAIN_SCHEMA else ""
+                      for schema, name, comment in self._entries(db, catalog)}
+            if include_views:
+                views = db.execute("""SELECT schema_name, view_name FROM duckdb_views()
+                    WHERE database_name=? AND NOT internal AND NOT temporary
+                    AND schema_name NOT IN (?, ?)""", [catalog, INTERNAL_SCHEMA, RESULT_SCHEMA])
+                tables.update(dict.fromkeys(views.fetchall(), ""))
+            return tables
+
+    def tables(self, path):
+        return [key for key, identity in self.source_tables(path).items() if identity is not None]
 
     def create_database(self, path, protected):
         if Path(path).expanduser().exists():
@@ -84,7 +101,7 @@ class DatabaseFiles:
 
     def schema_tables(self, path):
         with self._open(path) as (db, catalog, _):
-            return registered_tables(db, catalog)
+            return registered_tables(db, catalog, available_only=True)
 
     def table_schema(self, path, name, *, allow_unmanaged=False):
         with self._open(path) as (db, catalog, _):
@@ -122,10 +139,22 @@ class DatabaseFiles:
         finally:
             db.unregister(alias)
 
+    @staticmethod
+    def _require_readable(db, catalog, schema, name, table_id=""):
+        row = db.execute("""SELECT comment FROM duckdb_tables()
+            WHERE database_name=? AND schema_name=? AND table_name=? AND NOT internal AND NOT temporary
+            AND schema_name NOT IN (?, ?)""", [catalog, schema, name, INTERNAL_SCHEMA, RESULT_SCHEMA]).fetchone()
+        if row is None:
+            raise CdwError(ErrorCode.NOT_FOUND, str(name))
+        identity = catalog_id(row[0]) if schema == MAIN_SCHEMA else ""
+        if identity is None:
+            raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.corrupt_comment").format(name=name))
+        if table_id and identity != table_id:
+            raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=name))
+
     def read(self, path, schema, name, cancel):
         with self._open(path) as (db, catalog, _):
-            if (schema, name) not in self._tables(db, catalog):
-                raise CdwError(ErrorCode.NOT_FOUND, str(name))
+            self._require_readable(db, catalog, schema, name)
             started = time.monotonic()
             cursor = db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}")
             return fetch_result(cursor, started, cancel)
@@ -136,10 +165,7 @@ class DatabaseFiles:
 
     def read_arrow(self, path, schema, name, table_id=""):
         with self._open(path) as (db, catalog, _):
-            if (schema, name) not in self._tables(db, catalog):
-                raise CdwError(ErrorCode.NOT_FOUND, str(name))
-            if table_id and table_id != managed_id(db, catalog, name):
-                raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=name))
+            self._require_readable(db, catalog, schema, name, table_id)
             return db.execute(f"SELECT * FROM {qualified(catalog, schema, name)}").fetch_arrow_table()
 
     def write(self, path, name, mode, sql, parameters, protected, keys=None):

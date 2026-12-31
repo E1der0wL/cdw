@@ -25,7 +25,7 @@ class WorkspacePresets:
         self.save_button.setObjectName("save_sql_preset")
         self.save_button.clicked.connect(self.save)
         page.sql_panel.toolbar.row.addWidget(self.save_button)
-        self.tree.edit_sql_requested.connect(self.edit)
+        self.tree.edit_preset_requested.connect(page.edit_preset)
         self.tree.copy_preset_requested.connect(self.copy_preset)
         self.tree.delete_table_requested.connect(lambda: self.remove(target="table"))
         self.tree.delete_preset_requested.connect(lambda: self.remove(target="preset"))
@@ -86,7 +86,12 @@ class WorkspacePresets:
             return
         name = next((label for key, label, *_ in self.tree.presets if key == identifier), None)
         try:
-            refs = self.page.service.metadata.preset_references(identifier) if identifier else ()
+            expected = None
+            if identifier:
+                expected = self.tree.sql_presets.get(identifier) or self.page.service.get_preset(identifier)
+                if expected.name != name:
+                    raise CdwError(ErrorCode.EDIT_CONFLICT)
+            refs = self.page.service.preset_references(identifier) if identifier else ()
         except CdwError as exc:
             self.page.error_requested.emit(exc)
             return
@@ -96,7 +101,7 @@ class WorkspacePresets:
             if not dialog.exec():
                 return
             if dialog.delete_preset:
-                self.page.controller.delete_preset(identifier, table)
+                self.page.controller.delete_preset(identifier, table, expected=expected)
             elif table:
                 source = next((t for t in self.tree.tables if t.name == table), None)
                 if source and path and not self.page.prepare_properties_close(path, source.display_name):
@@ -185,7 +190,7 @@ class WorkspacePresets:
 
     def collect(self, configure, *, table_name=None):
         selected = self.tree.selectedItems()
-        defaults = {s.id: s.table_name for s in self.page.service.metadata.workspace_sources()}
+        defaults = self.page.service.default_tables()
         tables = {t.name: t.display_name for t in self.tree.tables}
         sources = []
         for item in selected:

@@ -1,4 +1,6 @@
 """Column pickers for a single transformation, shared by tasks and result pivots."""
+from types import MappingProxyType
+
 from qtpy.QtCore import QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QPalette
 from qtpy.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
@@ -219,111 +221,156 @@ class StepForm(CdwWidget):
         while self.form.rowCount() > self._fixed_rows:
             self.form.removeRow(self._fixed_rows)
         self.fields = {}
-        kind, add = self.kind, self._field
         schema = self.schemas.get(self.base.currentData(), {})
+        self.BUILDERS[self.kind](self, schema)
+
+    def _build_join(self, schema):
         cols = tuple(schema)
         other = tuple(self.schemas.get(self.right.currentData(), ())) if self.right else ()
-        if kind == "join":
-            labels = {key: f"{label} {key} JOIN" for key, label in JOINS.items()}
-            self.form.add_section(tr("tools.join_settings"))
-            mode = add("mode", tr("tools.join_method"), labels)
-            mode.setItemDelegate(_JoinDelegate(mode))
-            mode.setLabelDrawingMode(CdwComboBox.LabelDrawingMode.UseDelegate)
-            pairs = JoinRows(self.theme, cols, other, mode, self.initial.get("pairs"), self.initial.get("key_outputs"))
-            self.fields["pairs"] = pairs
-            pairs.add_to(self.form)
-            if self.isVisible():
-                pairs.show()
-            take = add("columns", tr("plan.import_cols"), other, multi=True)
+        labels = {key: f"{label} {key} JOIN" for key, label in JOINS.items()}
+        self.form.add_section(tr("tools.join_settings"))
+        mode = self._field("mode", tr("tools.join_method"), labels)
+        mode.setItemDelegate(_JoinDelegate(mode))
+        mode.setLabelDrawingMode(CdwComboBox.LabelDrawingMode.UseDelegate)
+        pairs = JoinRows(self.theme, cols, other, mode, self.initial.get("pairs"), self.initial.get("key_outputs"))
+        self.fields["pairs"] = pairs
+        pairs.add_to(self.form)
+        if self.isVisible():
+            pairs.show()
+        take = self._field("columns", tr("plan.import_cols"), other, multi=True)
 
-            def columns():
-                keys = {field.currentData() for _, field, _ in pairs.rows}
-                take.set_columns([name for name in other if name not in keys])
-                self.form.setRowVisible(take, mode.currentData() not in ("ANTI", "SEMI") and bool(take.columns))
+        def columns():
+            keys = {field.currentData() for _, field, _ in pairs.rows}
+            take.set_columns([name for name in other if name not in keys])
+            self.form.setRowVisible(take, mode.currentData() not in ("ANTI", "SEMI") and bool(take.columns))
 
-            pairs.changed.connect(columns)
-            columns()
-        elif kind in ("merge", "dedup"):
-            if kind == "merge":
-                mapping = add("mapping", tr("plan.on"), {"auto": tr("plan.by_name"), "manual": tr("plan.mapped")})
-                pairs = add("pairs", tr("plan.mapped"), [other, cols],
-                            headers=(tr("tools.right"), tr("tools.left")))
-                def mapped():
-                    self.form.setRowVisible(pairs, mapping.currentData() == "manual")
-                mapping.currentIndexChanged.connect(mapped)
-                mapped()
-            conflicts = {"ignore": tr("keys.ignore"), "update": tr("plan.overwrite")}
-            if kind == "merge":
-                conflicts = {"append": tr("plan.append"), **conflicts}
-            conflict = add("conflict", tr("keys.conflict"), conflicts)
-            keys = add("keys", tr("keys.columns"), cols, multi=True)
-            match = add("match", tr("keys.match"), {"all": tr("keys.all"), "any": tr("keys.any")})
-            def update():
-                active = conflict.currentData() != "append"
-                self.form.setRowVisible(keys, active)
-                self.form.setRowVisible(match, active and len(keys.values()) > 1)
-            conflict.currentIndexChanged.connect(update)
-            keys.changed.connect(update)
-            update()
-        elif kind in ("group", "pivot"):
-            add("groups", tr("plan.rows") if kind == "pivot" else tr("plan.gr"), cols, multi=True)
-            if kind == "pivot":
-                add("axes", tr("plan.axes"), cols, multi=True)
-                add("totals", tr("plan.totals"), {"none": tr("plan.none"), "grand": tr("plan.grand"),
-                                                   "both": tr("plan.both")})
-            add("values", tr("plan.values"), [cols, AGGREGATES, tr("plan.output")],
-                headers=(tr("calc.field"), tr("calc.operator"), tr("plan.output")))
-        elif kind == "filter":
-            add("any", tr("plan.condition"), {False: tr("plan.all_cond"), True: tr("plan.any_cond")})
-            add("conditions", tr("plan.filter"), [cols, OPS, tr("plan.value")],
-                headers=(tr("sheet.name"), tr("plan.condition"), tr("plan.value")))
-        elif kind == "sort":
-            add("sort", tr("plan.order_by"), [cols, {"asc": tr("plan.asc"), "desc": tr("plan.desc")}],
-                headers=(tr("sheet.name"), tr("plan.sort")))
-        elif kind == "select":
-            add("columns", KINDS[kind], cols, multi=True)
-        elif kind in ("rename", "cast"):
-            types = ("VARCHAR", "BIGINT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN")
-            add("pairs", KINDS[kind], [cols, types if kind == "cast" else tr("plan.output")],
-                headers=(tr("calc.field"), tr("sheet.dtype") if kind == "cast" else tr("plan.output")))
-        elif kind in ("limit", "tail"):
-            add("count", tr("plan.row_count"))
-        elif kind == "unpivot":
-            add("columns", tr("plan.axes"), cols, multi=True)
-            add("key", tr("plan.label")).setPlaceholderText("key")
-            add("value", tr("plan.value")).setPlaceholderText("value")
-        elif kind == "list":
-            lists = tuple(name for name, dtype in schema.items() if dtype.endswith("[]"))
-            column = add("column", tr("plan.axes"), lists)
-            if not lists:
-                column.setPlaceholderText(tr("list.no_column"))
-                column.setEnabled(False)
-            operation = add("operation", tr("list.method"), LIST_OPERATIONS)
-            add("value", tr("plan.value"))
-            add("piece", tr("plan.piece")).setPlaceholderText("1")
-            add("separator", tr("list.separator")).setPlaceholderText(tr("list.join_hint"))
-            add("label", tr("plan.output"))
-            operation.currentIndexChanged.connect(self._list_options)
-            column.currentIndexChanged.connect(self._list_options)
-            self._list_options()
-        elif kind in ("split", "date"):
-            add("column", tr("plan.axes"), cols)
-            if kind == "split":
-                add("separator", tr("ui.preset_dialog.labels.delimiter"))
-                add("piece", tr("plan.piece")).setPlaceholderText("1")
-            else:
-                add("part", tr("plan.part"), {"year": tr("plan.year"), "month": tr("plan.month"),
-                                               "day": tr("plan.day"), "isodow": tr("plan.weekday"),
-                                               "hour": tr("plan.hour"), "minute": tr("plan.minute")})
-            add("label", tr("plan.output"))
-        elif kind in ("replace", "fill"):
-            add("column", tr("plan.axes"), cols)
-            if kind == "replace":
-                add("old", tr("plan.before"))
-            add("value", tr("plan.after"))
-        elif kind == "calculate":
-            self.calculation = CalculationFields(self.form, schema, self.theme, self.initial.get("calculation"),
-                                                 runtime=self.runtime)
+        pairs.changed.connect(columns)
+        columns()
+
+    def _build_merge(self, schema):
+        cols = tuple(schema)
+        other = tuple(self.schemas.get(self.right.currentData(), ())) if self.right else ()
+        if self.kind == "merge":
+            mapping = self._field("mapping", tr("plan.on"), {"auto": tr("plan.by_name"), "manual": tr("plan.mapped")})
+            pairs = self._field("pairs", tr("plan.mapped"), [other, cols],
+                        headers=(tr("tools.right"), tr("tools.left")))
+            def mapped():
+                self.form.setRowVisible(pairs, mapping.currentData() == "manual")
+            mapping.currentIndexChanged.connect(mapped)
+            mapped()
+        conflicts = {"ignore": tr("keys.ignore"), "update": tr("plan.overwrite")}
+        if self.kind == "merge":
+            conflicts = {"append": tr("plan.append"), **conflicts}
+        conflict = self._field("conflict", tr("keys.conflict"), conflicts)
+        keys = self._field("keys", tr("keys.columns"), cols, multi=True)
+        match = self._field("match", tr("keys.match"), {"all": tr("keys.all"), "any": tr("keys.any")})
+        def update():
+            active = conflict.currentData() != "append"
+            self.form.setRowVisible(keys, active)
+            self.form.setRowVisible(match, active and len(keys.values()) > 1)
+        conflict.currentIndexChanged.connect(update)
+        keys.changed.connect(update)
+        update()
+
+    def _build_group(self, schema):
+        cols = tuple(schema)
+        self._field("groups", tr("plan.rows") if self.kind == "pivot" else tr("plan.gr"), cols, multi=True)
+        if self.kind == "pivot":
+            self._field("axes", tr("plan.axes"), cols, multi=True)
+            self._field("totals", tr("plan.totals"), {"none": tr("plan.none"), "grand": tr("plan.grand"),
+                                               "both": tr("plan.both")})
+        self._field("values", tr("plan.values"), [cols, AGGREGATES, tr("plan.output")],
+            headers=(tr("calc.field"), tr("calc.operator"), tr("plan.output")))
+
+    def _build_filter(self, schema):
+        cols = tuple(schema)
+        self._field("any", tr("plan.condition"), {False: tr("plan.all_cond"), True: tr("plan.any_cond")})
+        self._field("conditions", tr("plan.filter"), [cols, OPS, tr("plan.value")],
+            headers=(tr("sheet.name"), tr("plan.condition"), tr("plan.value")))
+
+    def _build_sort(self, schema):
+        cols = tuple(schema)
+        self._field("sort", tr("plan.order_by"), [cols, {"asc": tr("plan.asc"), "desc": tr("plan.desc")}],
+            headers=(tr("sheet.name"), tr("plan.sort")))
+
+    def _build_select(self, schema):
+        cols = tuple(schema)
+        self._field("columns", KINDS[self.kind], cols, multi=True)
+
+    def _build_rename(self, schema):
+        cols = tuple(schema)
+        types = ("VARCHAR", "BIGINT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN")
+        self._field("pairs", KINDS[self.kind], [cols, types if self.kind == "cast" else tr("plan.output")],
+            headers=(tr("calc.field"), tr("sheet.dtype") if self.kind == "cast" else tr("plan.output")))
+
+    def _build_limit(self, schema):
+        self._field("count", tr("plan.row_count"))
+
+    def _build_unpivot(self, schema):
+        cols = tuple(schema)
+        self._field("columns", tr("plan.axes"), cols, multi=True)
+        self._field("key", tr("plan.label")).setPlaceholderText("key")
+        self._field("value", tr("plan.value")).setPlaceholderText("value")
+
+    def _build_list(self, schema):
+        lists = tuple(name for name, dtype in schema.items() if dtype.endswith("[]"))
+        column = self._field("column", tr("plan.axes"), lists)
+        if not lists:
+            column.setPlaceholderText(tr("list.no_column"))
+            column.setEnabled(False)
+        operation = self._field("operation", tr("list.method"), LIST_OPERATIONS)
+        self._field("value", tr("plan.value"))
+        self._field("piece", tr("plan.piece")).setPlaceholderText("1")
+        self._field("separator", tr("list.separator")).setPlaceholderText(tr("list.join_hint"))
+        self._field("label", tr("plan.output"))
+        operation.currentIndexChanged.connect(self._list_options)
+        column.currentIndexChanged.connect(self._list_options)
+        self._list_options()
+
+    def _build_split(self, schema):
+        cols = tuple(schema)
+        self._field("column", tr("plan.axes"), cols)
+        if self.kind == "split":
+            self._field("separator", tr("ui.preset_dialog.labels.delimiter"))
+            self._field("piece", tr("plan.piece")).setPlaceholderText("1")
+        else:
+            self._field("part", tr("plan.part"), {"year": tr("plan.year"), "month": tr("plan.month"),
+                                           "day": tr("plan.day"), "isodow": tr("plan.weekday"),
+                                           "hour": tr("plan.hour"), "minute": tr("plan.minute")})
+        self._field("label", tr("plan.output"))
+
+    def _build_replace(self, schema):
+        cols = tuple(schema)
+        self._field("column", tr("plan.axes"), cols)
+        if self.kind == "replace":
+            self._field("old", tr("plan.before"))
+        self._field("value", tr("plan.after"))
+
+    def _build_calculate(self, schema):
+        self.calculation = CalculationFields(self.form, schema, self.theme, self.initial.get("calculation"),
+                                             runtime=self.runtime)
+
+    BUILDERS = MappingProxyType({
+        "join": _build_join,
+        "merge": _build_merge,
+        "dedup": _build_merge,
+        "group": _build_group,
+        "pivot": _build_group,
+        "filter": _build_filter,
+        "sort": _build_sort,
+        "select": _build_select,
+        "rename": _build_rename,
+        "cast": _build_rename,
+        "limit": _build_limit,
+        "tail": _build_limit,
+        "unpivot": _build_unpivot,
+        "list": _build_list,
+        "split": _build_split,
+        "date": _build_split,
+        "replace": _build_replace,
+        "fill": _build_replace,
+        "calculate": _build_calculate,
+    })
 
     def _list_options(self):
         operation = self.fields["operation"].currentData()

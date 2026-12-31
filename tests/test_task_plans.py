@@ -21,7 +21,7 @@ from cdw.infrastructure.plan_engine import private_files
 from cdw.domain.schedules import WorkflowRunState
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import KINDS, StepDialog
+from cdw.ui.sql_tools.dialog import KINDS, StepDialog
 from cdw.ui.schedule_dialog import ScheduleDialog
 from cdw.ui.task_editor import TaskEditor
 from cdw.ui.widgets import CdwButton, CdwFileDialog, CdwCommandMenu, CdwMessageBox
@@ -223,7 +223,7 @@ def configure_helper(ed, kind, fill, monkeypatch, *, register=False):
 
     with monkeypatch.context() as patch:
         patch.setattr(StepDialog, "exec", submit)
-        ed.configure(kind)
+        ed.tools.configure(kind)
         wait_for(lambda: ed.worker is None)
 
 
@@ -344,7 +344,7 @@ def test_multiple_helpers_register_the_exact_editor_text_as_one_step(application
     ed._commit(list(sources[:2]), [], source_index=1)
     wait_for(lambda: ed.worker is None)
     previous = ed.preview.model().result
-    ed._insert_sql([JOIN])
+    ed.tools.insert_sql([JOIN])
     assert ed.worker is None
     configure_helper(ed, "limit", lambda d: d.fields["count"].setText("2"), monkeypatch)
     assert not ed.steps and ed.preview.model().result is previous
@@ -402,6 +402,7 @@ def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sou
     ed.sql.setPlainText("SELECT bad FROM")
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
     dialog.save_button.click()
+    wait_for(lambda: not dialog.saving.busy)
     assert not dialog.saved_task and ed.sql.toPlainText() == "SELECT bad FROM"
     ed.step_list.setCurrentRow(0)
     ed.step_buttons[1].click()
@@ -568,7 +569,7 @@ def test_add_step_switches_from_saved_edit_to_last_checked_step(window, sources,
         return dlg.result()
 
     monkeypatch.setattr(StepDialog, "exec", prepare)
-    ed.configure("limit")
+    ed.tools.configure("limit")
     assert 'FROM "filtered"' in ed.sql.toPlainText()
     assert ed.steps == [first, skipped] and ed.preview.model().result is previous
     ed.sql.setPlainText("SELECT count(*) FROM filtered")
@@ -1059,6 +1060,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
             picker.source_combo.setCurrentIndex(1)
             picker.path_edit.setText(source.path)
             picker.path_edit.editingFinished.emit()
+            wait_for(lambda: not picker.lookup.busy)
             picker.table_combo.setCurrentText("main." + source.table)
             picker.submit_button.click()
         QTimer.singleShot(40, choose)
@@ -1088,7 +1090,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
             return step.result()
         with monkeypatch.context() as patch:
             patch.setattr(StepDialog, "exec", fill)
-            ed.configure(spec["kind"])
+            ed.tools.configure(spec["kind"])
         wait_for(lambda: ed.worker is None)
         assert ed.preview.model().result is not None, ed.status.text()
         assert KINDS[spec["kind"]] in ed.sql.toPlainText()
@@ -1107,9 +1109,11 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
                    ("PEND", "HUGEINT"), ("RUN", "HUGEINT")])
     dialog.destination.path_edit.setText(str(target))
     dialog.destination.path_edit.editingFinished.emit()
+    wait_for(lambda: not dialog.destination.busy)
     assert dialog.destination.table_combo.currentData() == "summary"
     assert dialog.destination.mode_combo.currentData() == "append"
     dialog.save_button.click()
+    wait_for(lambda: not dialog.saving.busy)
     assert dialog.saved_task, dialog.feedback.text()
     with duckdb.connect(str(target)) as db:
         assert db.execute("SELECT count(*) FROM summary").fetchone() == (0,)
@@ -1198,15 +1202,18 @@ def test_schema_round_trip_from_task_create_and_edit(application, window, source
     idle(application, window)
     assert tasks.editor is task and task.tabs.currentIndex() == 1 and not data.preview_busy
     assert task.name_edit.text() == "Jobs" and data.steps[0]["name"] == "filtered"
+    wait_for(lambda: not task.destination.busy)
     assert task.destination.values()[0].table == "history"
     assert task.destination.path_edit.text() == path
     task.save_button.click()
+    wait_for(lambda: tasks.editor is None)
     assert tasks.editor is None
     tasks.edit_button.click()
     task = tasks.editor
     wait_for(lambda: not task.data_editor.preview_busy)
     task.tabs.setCurrentIndex(1)
     target = task.destination
+    wait_for(lambda: not target.busy)
     target.mode_combo.setCurrentIndex(target.mode_combo.findData(WriteMode.REPLACE))
     target.create_button.click()
     idle(application, window)
@@ -1218,10 +1225,12 @@ def test_schema_round_trip_from_task_create_and_edit(application, window, source
     workspace.properties.name_edit.setText("new_history")
     workspace.properties.save_button.click()
     idle(application, window)
+    wait_for(lambda: not target.busy)
     assert target.table_combo.currentData() == "new_history"
     assert target.mode_combo.currentData() == WriteMode.REPLACE
     monkeypatch.setattr(CdwMessageBox, "question", lambda *args: CdwMessageBox.Yes)
     task.save_button.click()
+    wait_for(lambda: tasks.editor is None)
     assert tasks.editor is None and tasks.selected_task.plan.destination.table == "new_history"
     with duckdb.connect(path, read_only=True) as db:
         assert db.execute("SELECT count(*) FROM new_history").fetchone() == (0,)
@@ -1307,7 +1316,12 @@ def test_two_distinct_files_mapped_merge_steps_and_failure_before_write(tmp_path
     with duckdb.connect(dest.path, read_only=True) as db:
         assert db.execute("SELECT id, twice FROM res ORDER BY id").fetchall() == [(1, 90), (2, 44)]
     broken = replace(source, table="missing")
-    service.save_task(replace(task, plan=replace(plan, sources=(sources[0], broken))))
+    with pytest.raises(CdwError):
+        service.save_task(replace(task, plan=replace(plan, sources=(sources[0], broken))))
+    assert service.get_task(task.id) == task
+    # The file can still change between saving and scheduled execution.
+    with duckdb.connect(second) as db:
+        db.execute("DROP TABLE fresh")
     with pytest.raises(CdwError):
         service.run_task(task.id)
     with duckdb.connect(dest.path, read_only=True) as db:
@@ -1330,7 +1344,7 @@ def test_text_date_and_type_steps(tmp_path, sources):
 
 
 def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
-    from cdw.ui.plan_editor import SourcePicker
+    from cdw.ui.plan.sources import SourcePicker
     service = window.service.tasks
     sql = "SELECT jobs.cpu, 'jobs' AS txt FROM jobs WHERE cpu > 10 -- jobs"
     step = dict(kind="sql", name="filtered", input="jobs", sql=sql)
@@ -1345,6 +1359,7 @@ def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
 
     def change(picker):
         picker.alias_edit.setText("새 이름")
+        wait_for(lambda: not picker.lookup.busy)
         picker.submit_button.click()
         return picker.result()
 

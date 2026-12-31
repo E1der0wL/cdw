@@ -13,10 +13,8 @@ from cdw.domain.plans import TableStamp, UploadConflict
 from cdw.domain.schema import Column, DefaultKind, TableSchema
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import MAIN_SCHEMA, qualified, quote_identifier as ident, quote_literal
+from cdw.infrastructure.schema_comments import MARKER, catalog_id, comment_id, decode_schema, is_managed
 from cdw.infrastructure.unique_keys import write_indexed_rows
-
-
-MARKER = "cdw.schema.v1:"
 
 
 def _invalid():
@@ -36,48 +34,24 @@ def _indexes(schema):
         yield f"cdw_idx_{schema.index_id}_{i}", False, (field,)
 
 
-def _decode(comment):
-    try:
-        data = json.loads(comment.rsplit("\n", 1)[-1].removeprefix(MARKER))
-        policy = data["keys"]
-        sequence_id = data.pop("sequence_id", "")
-        table_id = data.pop("table_id", data["index_id"])
-        if set(data) != {"name", "columns", "keys", "indexes", "revision", "index_id"} or set(policy) != {
-            "unique_columns", "key_match",
-        }:
-            raise _invalid()
-        keys = UniqueKey(tuple(policy["unique_columns"]), KeyMatch(policy["key_match"]))
-        columns = []
-        for fields in data["columns"]:
-            if "default_kind" in fields:
-                fields["default_kind"] = DefaultKind(fields["default_kind"])
-            columns.append(Column(**fields))
-        return TableSchema(data["name"], tuple(columns), keys, tuple(data["indexes"]),
-                           data["revision"], data["index_id"], sequence_id, table_id)
-    except (KeyError, ValueError, TypeError, CdwError) as exc:
-        raise _invalid() from exc
-
-
 def _comment(db, catalog, name):
     return db.execute("""SELECT comment FROM duckdb_tables()
         WHERE database_name=? AND schema_name=? AND table_name=? AND NOT temporary""",
         [catalog, MAIN_SCHEMA, name]).fetchone()
 
 
-def _managed(comment):
-    return (comment or "").rsplit("\n", 1)[-1].startswith(MARKER)
-
-
 def managed_id(db, catalog, name):
     row = _comment(db, catalog, name)
-    return _decode(row[0]).table_id if row and _managed(row[0]) else ""
+    return comment_id(row[0]) if row else ""
 
 
-def registered_tables(db, catalog):
+def registered_tables(db, catalog, *, available_only=False):
     rows = db.execute("""SELECT table_name, comment FROM duckdb_tables()
         WHERE database_name=? AND schema_name=? AND NOT temporary AND NOT internal
         ORDER BY table_name""", [catalog, MAIN_SCHEMA]).fetchall()
-    return [(name, _managed(comment)) for name, comment in rows if TABLE_NAME_PATTERN.fullmatch(name)]
+    # Writes must still recognize a damaged managed table and refuse replacement.
+    return [(name, is_managed(comment)) for name, comment in rows if TABLE_NAME_PATTERN.fullmatch(name)
+            and (not available_only or catalog_id(comment) is not None)]
 
 
 def _sequence(sequence_id, index):
@@ -133,13 +107,13 @@ def _check_definition(db, catalog, schema, rows):
 
 def read_schema(db, catalog, name, *, allow_unmanaged=False):
     row = _comment(db, catalog, name)
-    if not row or (not allow_unmanaged and not _managed(row[0])):
+    if not row or (not allow_unmanaged and not is_managed(row[0])):
         raise CdwError(ErrorCode.NOT_FOUND, tr("schema.missing").format(name=name))
     table = qualified(catalog, MAIN_SCHEMA, name)
     rows = db.execute(f"DESCRIBE {table}").fetchall()
-    if not _managed(row[0]):
+    if not is_managed(row[0]):
         return TableSchema(name, tuple(map(_native_column, rows)))
-    schema = _decode(row[0])
+    schema = decode_schema(row[0])
     if not schema.revision or not schema.index_id or len(schema.columns) != len(rows) or schema.name != name:
         raise _invalid()
     _check_definition(db, catalog, schema, rows)
@@ -156,7 +130,7 @@ def workspace_definition(db, catalog, table):
     """Copy only the editable definition, never the source revision or index IDs."""
     name = table.display_name
     comment = _comment(db, catalog, name) if table.schema_name == MAIN_SCHEMA else None
-    if comment and _managed(comment[0]):
+    if comment and is_managed(comment[0]):
         schema = read_schema(db, catalog, name)
         columns, keys, indexes = schema.columns, schema.keys, schema.indexes
     else:
@@ -293,7 +267,7 @@ def define_table(db, catalog, schema, previous):
         for c in schema.columns:
             if c.name in schema.keys.unique_columns and not c.required:
                 db.execute(f"ALTER TABLE {table} ALTER COLUMN {ident(c.name)} SET NOT NULL")
-    stored = replace(schema, columns=columns, table_id=(previous and previous.table_id) or uuid4().hex, revision=uuid4().hex, sequence_id=sequence_id,
+    stored = replace(schema, columns=columns, table_id=(previous and (previous.table_id or schema.table_id)) or uuid4().hex, revision=uuid4().hex, sequence_id=sequence_id,
                      index_id=previous.index_id if reuse_indexes else uuid4().hex)
     if not reuse_indexes:
         for idx, unique, fields in _indexes(stored):

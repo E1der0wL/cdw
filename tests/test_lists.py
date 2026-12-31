@@ -17,7 +17,7 @@ from cdw.domain.value_mappings import ValueMapping
 from cdw.infrastructure.result_pages import PagedRows
 from cdw.infrastructure.server_wire import WireCodec
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.sql_tools.dialog import StepDialog
 from cdw.ui.preset_editor import PresetEditor
 from cdw.ui.task_editor import TaskEditor
 from cdw.ui.preview_table import ListOptionsDialog
@@ -192,7 +192,7 @@ def test_task_register_and_edit_list_helper(application, window, monkeypatch):
             return step.result()
 
         monkeypatch.setattr(StepDialog, "exec", edit)
-        ed.configure("list", 0)
+        ed.tools.configure("list", 0)
         wait_for(lambda: ed.worker is None)
         assert ed.preview.model().result.rows == ((1, [8, 2], 8), (2, [1], 1))
     finally:

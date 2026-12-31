@@ -8,6 +8,7 @@ from enum import StrEnum
 import math
 
 
+from cdw.domain.contracts import EditableDefinition
 from cdw.i18n import tr
 
 
@@ -91,7 +92,7 @@ class TriggerSpec:
 
 
 @dataclass(frozen=True)
-class WorkflowDefinition:
+class WorkflowDefinition(EditableDefinition):
     FORMAT_VERSION = 2
 
     id: str
@@ -114,7 +115,7 @@ class WorkflowDefinition:
 
 
 @dataclass(frozen=True)
-class ScheduleDefinition:
+class ScheduleDefinition(EditableDefinition):
     FORMAT_VERSION = 1
     DEFAULT_GRACE_SECONDS = 60
     MAX_GRACE_SECONDS = 24 * 60 * 60
@@ -220,3 +221,17 @@ class ScheduleEntry:
     def from_dict(cls, value):
         return cls(ScheduleDefinition.from_dict(value["definition"]), value["next_run_at"],
                    WorkflowRun.from_dict(value["last_run"]) if value["last_run"] else None)
+
+
+@dataclass(frozen=True)
+class ScheduleData:
+    entries: list[ScheduleEntry]
+    history: list[WorkflowRun]
+    workflows: dict[str, WorkflowDefinition]
+    tasks: dict[str, str]
+
+
+@dataclass(frozen=True)
+class ScheduleDashboard:
+    status: dict
+    data: ScheduleData | None

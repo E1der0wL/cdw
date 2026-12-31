@@ -9,7 +9,7 @@ from qtpy.QtTest import QTest
 from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import KINDS, StepDialog
+from cdw.ui.sql_tools.dialog import KINDS, StepDialog
 from helpers import make_preset
 from test_result_workflow_ui import application, idle, query, window
 

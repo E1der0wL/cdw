@@ -30,6 +30,7 @@ class MessageAction:
                                  destructive=True)
     REPLACE_COLUMNS = Confirmation(tr("alert.replace_columns_title"), tr("alert.replace"), IconName.REPLACE,
                                    destructive=True)
+    TRIM_HISTORY = Confirmation(tr("history.limit"), tr("alert.apply"), IconName.CHECK, destructive=True)
     APPLY_CHANGES = Confirmation(tr("alert.changes_title"), tr("alert.apply"), IconName.CHECK, destructive=True)
     UPLOAD = Confirmation(tr("alert.upload_title"), tr("dbfile.upload"), IconName.DATABASE)
     DELETE_TASK = Confirmation(tr("alert.delete_task"), tr("common.delete"), IconName.DELETE, destructive=True)

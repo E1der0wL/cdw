@@ -11,7 +11,7 @@ from cdw.i18n import tr
 from cdw.ui.design.icons import IconName, IconVariant
 from cdw.ui.design.spec import LayoutRole
 from cdw.ui.option_form import OptionForm, OptionHeading, OptionLabel, OptionValue
-from cdw.ui.step_form import FieldRows
+from cdw.ui.sql_tools.form import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (

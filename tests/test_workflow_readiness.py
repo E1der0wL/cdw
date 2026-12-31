@@ -14,7 +14,7 @@ from cdw.infrastructure.plan_references import unused_sources
 from cdw.ui.database_dialogs import CHANGES_ONLY, SaveDatabaseDialog
 from cdw.ui.pages.base import PageId
 from cdw.ui.pages.tasks import HistoryDialog
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.sql_tools.dialog import StepDialog
 from cdw.ui.task_editor import TaskEditor
 from cdw.ui.widgets import CdwMessageBox
 from test_result_workflow_ui import application, idle, query, window
@@ -44,6 +44,7 @@ def test_change_upload_preserves_ids_and_resolves_new_rows(application, window, 
     pane.source_model.apply(grid)
     assert app.query_workspace(None, sql).result.rows == ((10, "a"), (15, "b"), (20, "c"))
     dialog = SaveDatabaseDialog(app, window, pane=pane)
+    wait_for(lambda: not dialog.destination.busy)
     assert dialog.destination.mode_combo.currentData() == CHANGES_ONLY
     assert not dialog.issue
     prompts = []
@@ -76,6 +77,7 @@ def test_filtered_upload_confirms_scope_regenerates_ids_and_rechecks_count(appli
     pane.source_model.setData(pane.source_model.index(0, 1), "hidden")
     pane.proxy.apply_filter(0, ColumnFilter(FilterOperator.EQUAL, "15"))
     dialog = SaveDatabaseDialog(app, window, pane=pane)
+    wait_for(lambda: not dialog.destination.busy)
     assert dialog.issue == tr("upload.hidden")
     mode = dialog.destination.mode_combo
     mode.setCurrentIndex(mode.findData(WriteMode.REPLACE))
@@ -136,9 +138,12 @@ def test_editor_checks_final_output_without_recapture(application, window, sourc
         assert editor.output_label.text() == tr("plan.output_summary").format(name="output", rows=3, count=1)
         monkeypatch.setattr(app.tasks, "preview_plan", lambda *a, **k: pytest.fail("recaptured"))
         editor._save()
+        wait_for(lambda: not editor.saving.busy)
         assert editor.saved_task is None and "VARCHAR" in editor.feedback.text()
         editor.destination.table_combo.setCurrentText("good")
+        wait_for(lambda: not editor.destination.busy)
         editor._save()
+        wait_for(lambda: not editor.saving.busy)
         assert editor.saved_task, editor.feedback.text()
     finally:
         editor.reject()
@@ -247,14 +252,14 @@ def test_replace_conflict_review_retry_and_refresh(application, window, tmp_path
         return box.result()
 
     monkeypatch.setattr(CdwMessageBox, "exec", review)
-    page.results._upload(pane.snapshot, model.grid, pane.proxy.selection(), upload)
+    page.results.uploader.submit(pane.snapshot, model.grid, pane.proxy.selection(), upload)
     idle(application, window)
     latest = page.result_tabs.current_pane()
     assert latest is not pane and latest.snapshot.result.rows[2][1] == "newer"
     assert pane.dirty and model.grid.cell(0, 1) == "local"
     page.result_tabs.setCurrentWidget(pane)
     monkeypatch.setattr(CdwMessageBox, "exec", lambda box: 1)
-    page.results._upload(pane.snapshot, model.grid, pane.proxy.selection(), upload)
+    page.results.uploader.submit(pane.snapshot, model.grid, pane.proxy.selection(), upload)
     idle(application, window)
     assert tuple(model.grid) == tuple(service.query_workspace(None, sql).result.rows) == ((25, "local"),)
     assert not pane.dirty and not model.can_undo and not pane.proxy.has_filters_or_sort
@@ -270,6 +275,7 @@ def test_other_destination_checked_without_replacing_open_sheet(application, win
         dest = dialog.destination
         dest.path_edit.setText(request.target.path)
         dest.load("items")
+        wait_for(lambda: not dest.busy)
         dest.mode_combo.setCurrentIndex(dest.mode_combo.findData(WriteMode.REPLACE))
         assert not dialog.submit_button.isEnabled()
         wait_for(lambda: dialog.submit_button.isEnabled())
@@ -300,10 +306,10 @@ def test_active_sheet_and_current_query_have_distinct_priority(application, wind
         return 0
 
     monkeypatch.setattr(StepDialog, "exec", inspect)
-    page._configure_helper("sort")
+    page.tools.configure("sort")
     assert observed == [("items", "items · " + tr("ui.pages.sql.text.workspace"))]
     page.sql_editor.setPlainText(sql)
-    page._configure_helper("sort")
+    page.tools.configure("sort")
     idle(application, window)
     assert observed[-1][0] == tr("plan.current_sql")
 
@@ -327,7 +333,7 @@ def test_source_preview_and_task_output_are_independent(application, window, sou
             return dialog.result()
 
         monkeypatch.setattr(StepDialog, "exec", prepare)
-        ed.configure("limit")
+        ed.tools.configure("limit")
         assert "people" in ed.sql.toPlainText() and not ed.steps
         assert ed.output_name == "jobs"
         assert ed.output_rows == 3
@@ -377,11 +383,11 @@ def test_same_target_append_refreshes_rows_and_allows_next_edit(application, win
     pane, sql, request = linked(application, window, tmp_path)
     page = window.page(PageId.SQL)
     upload = replace(request, changes_only=False, excluded=("id",))
-    page.results._upload(pane.snapshot, None, (1,), upload)
+    page.results.uploader.submit(pane.snapshot, None, (1,), upload)
     idle(application, window)
     assert tuple(pane.source_model.grid) == ((10, "a"), (15, "b"), (20, "c"), (25, "b"))
     pane.source_model.setData(pane.source_model.index(3, 1), "latest")
-    page.results._upload(pane.snapshot, pane.output_grid(), None, replace(request, existing=4))
+    page.results.uploader.submit(pane.snapshot, pane.output_grid(), None, replace(request, existing=4))
     idle(application, window)
     assert not pane.dirty
     assert tuple(pane.source_model.grid) == tuple(window.service.query_workspace(None, sql).result.rows)

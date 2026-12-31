@@ -9,6 +9,8 @@ from cdw.i18n import tr
 DATE_UNITS = ("days", "weeks", "months", "years", "hours", "minutes", "seconds")
 INFO_FIELDS = ("time", "date", "id", "table", "host", "user")
 RUNTIME_MODES = ("python", "info", "env")
+CALCULATION_MODES = ("operation", "regex", "sql", "formula", "date", "fixed", "concat",
+                     "condition", *RUNTIME_MODES)
 AUTO_TYPE = "AUTO"
 TEMPORAL_TYPES = {"DATE": "date", "TIME": "time", "TIMESTAMP": "datetime"}
 CONDITION_OPERATORS = (
@@ -168,8 +170,7 @@ class Calculation:
             raise ValueError(tr("calc.invalid_position"))
         if (not _text(self.name) or not _text(self.dtype) or not self.name.strip() or not self.dtype.strip()
                 or type(self.hidden) is not bool
-                or self.mode not in ("operation", "regex", "sql", "formula", "date", "fixed", "concat",
-                                     "condition", *RUNTIME_MODES)
+                or self.mode not in CALCULATION_MODES
                 or type(self.null_on_error) is not bool
                 or self.unit not in DATE_UNITS or type(self.offset) is not int or abs(self.offset) > 10**8):
             raise ValueError(tr("calc.invalid"))

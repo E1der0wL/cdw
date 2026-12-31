@@ -252,7 +252,7 @@ def test_scheduled_collection_and_external_protocol_work_after_client_closes(rem
 
 def test_collection_failure_prevents_external_task_execution(remote, tmp_path):
     service, _ = remote
-    preset = replace(preset_for(tmp_path), arguments=("-c", "import sys; print('failed', file=sys.stderr); sys.exit(7)"))
+    preset = replace(preset_for(tmp_path), arguments=("-c", "import sys; print('sentinel-test-417', file=sys.stderr); sys.exit(7)"))
     service.save_preset(preset)
     marker = tmp_path / "should-not-exist.txt"
     task = TaskDefinition("task", "Must not run", sys.executable,
@@ -266,6 +266,7 @@ def test_collection_failure_prevents_external_task_execution(remote, tmp_path):
     run = wait_until(lambda: (value if (value := service.schedules.get_run(run_id)).finished_at else None))
     assert run.state is WorkflowRunState.TASK_FAILED
     assert run.collection_run_id is None
+    assert run.details and "sentinel-test-417" not in run.details
     assert not marker.exists()
 
 

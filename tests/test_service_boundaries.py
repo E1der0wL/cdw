@@ -32,16 +32,27 @@ def test_project_import_boundaries():
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
                 dependencies.add(node.module)
+                dependencies.update(f"{node.module}.{alias.name}" for alias in node.names)
             if isinstance(node, ast.Import):
                 dependencies.update(alias.name for alias in node.names)
         local = {name.removeprefix("cdw.") for name in dependencies if name.startswith("cdw.")}
         imports[module] = local
         if module.startswith("domain."):
             assert not any(name.startswith(("ui.", "server.", "infrastructure.", "application.")) for name in local)
-            assert not dependencies.intersection({"duckdb", "polars", "sqlite3", "qtpy"})
+            assert not {name.split(".")[0] for name in dependencies}.intersection(
+                {"duckdb", "polars", "sqlite3", "qtpy", "PySide6", "pyarrow"}
+            ), module
         if module.startswith("ui."):
             assert not any(name.startswith("infrastructure.") for name in local), module
-        if module in {"application.ports", "application.collection", "application.preview", "application.scheduling"}:
+            if module == "ui.controller":
+                assert "desktop" not in local and "application.service" not in local
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute):
+                    if node.value.attr in {"service", "task_service"}:
+                        assert node.attr != "metadata" and not node.attr.startswith("_"), (module, node.lineno)
+        if module.startswith("application.workspace.") or module in {
+            "application.sql_presets", "application.plan_preview", "application.ports", "application.collection", "application.preview", "application.scheduling",
+        }:
             assert not any(name.startswith(("ui.", "server.", "infrastructure.")) for name in local), module
 
     done = set()

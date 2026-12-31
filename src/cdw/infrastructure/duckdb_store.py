@@ -109,6 +109,9 @@ class DuckDBStore:
               units: tuple[ColumnUnit, ...] = ()) -> tuple[int, int]:
         return self._writer.write(preset, frame, run_id, units)
 
+    def release_receipt(self, run_id):
+        self._writer.release_receipt(run_id)
+
     def committed(self, target: StorageTarget, run_id: str) -> tuple[int, int] | None:
         return self._writer.committed(target, run_id)
 
@@ -125,6 +128,9 @@ class DuckDBStore:
 
     def materialize_sql(self, name, sql, *, cancel):
         return materialize(self._session, name, sql, cancel)
+
+    def source_tables(self, path, *, include_views=False):
+        return self._files.source_tables(path, include_views=include_views)
 
     def database_tables(self, path):
         return self._files.tables(path)

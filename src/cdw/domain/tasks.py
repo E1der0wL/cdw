@@ -9,7 +9,7 @@ import shlex
 from typing import Mapping
 
 from cdw.domain.contracts import (
-    CdwError, CommandMode, CommandSpec, ExecutionPolicy, validate_definition_identity,
+    CdwError, CommandMode, CommandSpec, EditableDefinition, ExecutionPolicy, validate_definition_identity,
 )
 from cdw.domain.workspace import validate_delimiter
 from cdw.domain.plans import TaskPlan
@@ -64,7 +64,7 @@ class TaskInputContext:
 
 
 @dataclass(frozen=True)
-class TaskDefinition:
+class TaskDefinition(EditableDefinition):
     TASK_VERSION = 5
     INVALID_TASK = tr("domain.tasks.invalid_task")
     MISSING_INPUT = tr("tasks.validation.missing_input")

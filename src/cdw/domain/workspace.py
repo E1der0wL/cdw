@@ -99,6 +99,7 @@ class WorkspaceTable:
     display_name: str
     preset_id: str | None = None
     schema_name: str = "main"
+    table_id: str = ""
 
     @property
     def quoted_name(self):

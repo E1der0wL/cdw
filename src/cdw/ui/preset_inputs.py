@@ -141,22 +141,24 @@ class ParsingInputs:
     calculations: tuple[Calculation, ...] = ()
 
     def resolve(self) -> tuple[ParseSpec, str]:
-        if self.output_format is not OutputFormat.CSV:
-            return ParseSpec(calculations=self.calculations), DEFAULT_CSV_DELIMITER
-        fixed = self.column_mode is ColumnCountMode.FIXED
-        rules = self.rules
-        spec = ParseSpec(
+        rules = self.rules if self.output_format.supports_rules else None
+        options = dict(
             calculations=self.calculations,
-            has_header=self.has_header, column_mode=self.column_mode,
-            column_count=int(self.count) if fixed else None,
-            column_names=tuple(self.names.splitlines()) if fixed else (),
-            delimiter_mode=self.delimiter_mode,
             unit_rules_path=rules.path if rules else None,
             default_rules=rules is not None and rules.path is None,
             min_match_ratio=rules.min_match_ratio if rules else None,
             column_types=rules.column_types if rules else {},
             value_mappings=rules.value_mappings if rules else (),
             null_on_mismatch=rules.null_on_mismatch if rules else False,
+        )
+        if self.output_format is not OutputFormat.CSV:
+            return ParseSpec(**options), DEFAULT_CSV_DELIMITER
+        fixed = self.column_mode is ColumnCountMode.FIXED
+        spec = ParseSpec(
+            **options, has_header=self.has_header, column_mode=self.column_mode,
+            column_count=int(self.count) if fixed else None,
+            column_names=tuple(self.names.splitlines()) if fixed else (),
+            delimiter_mode=self.delimiter_mode,
         )
         delimiter = "\t" if self.delimiter == TAB_LITERAL else self.delimiter
         if self.delimiter_mode is DelimiterMode.WHITESPACE:

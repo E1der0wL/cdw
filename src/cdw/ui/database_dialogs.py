@@ -3,12 +3,12 @@
 from pathlib import Path
 from weakref import WeakMethod, ref
 
-from qtpy.QtCore import QSignalBlocker, QThreadPool, Qt, Slot
+from qtpy.QtCore import QSignalBlocker
 
 from cdw.domain.contracts import CdwError, DuplicatePolicy, WriteMode
 from cdw.domain.plans import Destination, SheetUpload
 from cdw.i18n import tr
-from cdw.ui.background import ServerAction
+from cdw.ui.background import LatestRequest
 from cdw.ui.parameters import ParameterFields, add_parameter_row
 from cdw.ui.preset_inputs import InvalidCommandLine
 from cdw.ui.result_actions import ResultActionDialog
@@ -31,6 +31,11 @@ class CollectionDestination:
         self.loaded = None
         self.selected = None
         self.schema = None
+        self.count_rows = False
+        self.rows = None
+        self._restore = None
+        self.request = LatestRequest(parent)
+        self.request.completed.connect(self._loaded)
         self.path_edit = CdwPathEdit(caption=tr("dbfile.file"), file_filter=tr("ui.preset_dialog.file_filter"),
                                      directory=service.config.data_directory, theme=parent.theme)
         self.table_combo = CdwComboBox(theme=parent.theme)
@@ -67,16 +72,11 @@ class CollectionDestination:
         self.path_edit.editingFinished.connect(self.load)
         if target:
             self.path_edit.setText(target.path)
-            self.load(target.table)
-            if self.schema and target.table_id and target.table_id != self.schema.table_id:
-                self.table_combo.setCurrentIndex(-1)
-                parent.feedback.setText(tr("schema.replaced").format(name=target.table))
-            if self.schema:
-                self.mode_combo.setCurrentIndex(self.mode_combo.findData(target.mode))
-                if self.empty_combo is not None and target.mode == WriteMode.REPLACE:
-                    self.empty_combo.setCurrentIndex(int(target.replace_empty))
-            if self.schema and self.schema.keys.unique_columns:
-                self.conflict_combo.setCurrentIndex(self.conflict_combo.findData(target.duplicate_policy))
+            self.load(target.table, restore=target)
+
+    @property
+    def busy(self):
+        return self.request.busy
 
     def _mode_changed(self):
         replacing = self.mode_combo.currentData() == WriteMode.REPLACE
@@ -89,71 +89,116 @@ class CollectionDestination:
         return bool(self.empty_combo is not None and self.mode_combo.currentData() == WriteMode.REPLACE
                     and self.empty_combo.currentData())
 
-    def _select_table(self):
-        self._read_schema()
+    def _notify(self):
         callback = self.selected() if self.selected else None
         if callback:
             callback()
 
-    def _read_schema(self):
-        self.schema = None
+    def _reset(self):
+        self.request.invalidate()
+        self._restore = None
+        self.schema = self.rows = None
         self.mode_combo.setCurrentIndex(self.mode_combo.findData(WriteMode.APPEND))
         self.mode_combo.setEnabled(False)
         self.conflict_combo.setCurrentIndex(0)
         self.form.setRowVisible(self.conflict_combo, False)
+        self._notify()
+
+    def _select_table(self):
+        self._reset()
         name = self.table_combo.currentData()
-        if not name or not self.loaded:
-            return
-        self._parent().feedback.clear()
-        try:
-            self.schema = self.service.table_schema(self.loaded, name)
-        except CdwError as exc:
-            self._parent().feedback.setText(exc.details or str(exc))
-            return
-        self.mode_combo.setEnabled(True)
-        self.form.setRowVisible(self.conflict_combo, bool(self.schema.keys.unique_columns))
+        if name and self.loaded:
+            self._fetch(self.loaded, name, list_tables=False)
 
     def _clear(self):
         self.loaded = None
-        self.table_combo.clear()
+        self._reset()
+        with QSignalBlocker(self.table_combo):
+            self.table_combo.clear()
         self.table_combo.setEnabled(False)
         self._parent().feedback.clear()
 
     def select_saved(self, path, name):
-        mode = self.mode_combo.currentData()
-        conflict = self.conflict_combo.currentData()
+        previous = self.mode_combo.currentData(), self.conflict_combo.currentData(), self.replace_empty
         self.path_edit.setText(path)
-        self.load(name)
-        if self.schema:
-            self.mode_combo.setCurrentIndex(self.mode_combo.findData(mode))
-            if self.schema.keys.unique_columns:
-                self.conflict_combo.setCurrentIndex(self.conflict_combo.findData(conflict))
+        self.load(name, restore=previous)
 
-    def load(self, selected=None):
+    def load(self, selected=None, *, restore=None):
         path = self.path_edit.text().strip()
-        if not path or (self.loaded == path and selected is None):
+        if not path or (selected is None and (self.loaded == path or self.busy)):
             return
         self._clear()
-        try:
-            tables = self.service.schema_tables(path)
-        except CdwError as exc:
-            self._parent().feedback.setText(exc.details or str(exc))
+        self._restore = restore
+        self._fetch(path, selected, list_tables=True)
+
+    def _fetch(self, path, selected, *, list_tables):
+        service, count = self.service, self.count_rows
+
+        def read():
+            names = None
+            name = selected
+            if list_tables:
+                names = [n for n, managed in service.schema_tables(path) if managed]
+                if not name and len(names) == 1:
+                    name = names[0]
+                if name not in names:
+                    name = None
+            schema = service.table_schema(path, name) if name else None
+            rows = service.table_count(path, name) if name and count else None
+            return path, names, selected, schema, rows
+
+        self._parent().feedback.setText(tr("schema.loading"))
+        self.request.start(read)
+
+    def _loaded(self, result, error):
+        parent = self._parent()
+        if parent is None:
             return
+        restore, self._restore = self._restore, None
+        parent.feedback.clear()
+        if error:
+            parent.feedback.setText(getattr(error, "details", "") or str(error))
+            parent.feedback.show()
+            return
+        path, names, selected, schema, self.rows = result
         self.loaded = path
-        with QSignalBlocker(self.table_combo):
-            for name, managed in tables:
-                if managed:
+        if names is not None:
+            with QSignalBlocker(self.table_combo):
+                for name in names:
                     self.table_combo.addItem(name, name)
-            if selected:
-                self.table_combo.setCurrentIndex(self.table_combo.findData(selected))
-            elif self.table_combo.count() > 1:
+                self.table_combo.setCurrentIndex(self.table_combo.findData(schema.name) if schema else -1)
+            self.table_combo.setEnabled(bool(names))
+        if not schema:
+            if selected or not names:
+                parent.feedback.setText(tr("schema.missing").format(name=selected) if selected else tr("schema.empty"))
+                parent.feedback.show()
+            return
+        if isinstance(restore, Destination):
+            if restore.table_id and restore.table_id != schema.table_id:
                 self.table_combo.setCurrentIndex(-1)
-        self.table_combo.setEnabled(bool(self.table_combo.count()))
-        self._select_table()
-        if selected and self.table_combo.currentIndex() < 0:
-            self._parent().feedback.setText(tr("schema.missing").format(name=selected))
-        elif not self.table_combo.count():
-            self._parent().feedback.setText(tr("schema.empty"))
+                parent.feedback.setText(tr("schema.replaced").format(name=selected))
+                parent.feedback.show()
+                return
+            restore = restore.mode, restore.duplicate_policy, restore.replace_empty
+        self.schema = schema
+        self.mode_combo.setEnabled(True)
+        self.form.setRowVisible(self.conflict_combo, bool(schema.keys.unique_columns))
+        if restore:
+            mode, policy, replace_empty = restore
+            self.mode_combo.setCurrentIndex(self.mode_combo.findData(mode))
+            if self.empty_combo is not None and mode == WriteMode.REPLACE:
+                self.empty_combo.setCurrentIndex(int(replace_empty))
+            if schema.keys.unique_columns:
+                self.conflict_combo.setCurrentIndex(self.conflict_combo.findData(policy))
+        self._notify()
+
+    def state(self):
+        # Use the saved options during the lookup so loading alone is not an edit.
+        if isinstance(self._restore, Destination):
+            target = self._restore
+            return (target.path, target.table, target.mode, target.duplicate_policy, target.replace_empty)
+        return (self.path_edit.text(), self.table_combo.currentData(), self.mode_combo.currentData(),
+                self.conflict_combo.currentData(), self.replace_empty)
 
     def values(self):
         self.load()
@@ -166,8 +211,7 @@ class CollectionDestination:
         target = Destination(str(Path(self.loaded).expanduser().resolve()), name, policy,
                              WriteMode.APPEND if mode == CHANGES_ONLY else WriteMode(mode), self.schema.table_id,
                              self.replace_empty)
-        if self.service.table_schema(target.path, target.table).revision != self.schema.revision:
-            raise ValueError(tr("schema.invalid"))
+        # The writer checks this revision against the target at commit time.
         return target, self.schema
 
 
@@ -175,7 +219,8 @@ class SaveDatabaseDialog(ResultActionDialog):
     def __init__(self, service, parent=None, *, theme=None, pane=None):
         super().__init__(tr("dbfile.upload"), parent, theme=theme)
         self.pane = pane
-        self._stamp_worker = None
+        self._stamp = LatestRequest(self)
+        self._stamp.completed.connect(self._checked)
         self._expected = None
         self.existing = None
         self.same = False
@@ -183,9 +228,11 @@ class SaveDatabaseDialog(ResultActionDialog):
         self.summary.setWordWrap(True)
         self.content.addWidget(self.summary)
         dest = self.destination = CollectionDestination(self.form, self, service)
+        dest.count_rows = pane is not None
         dest.selected = WeakMethod(self._selected)
         dest.mode_combo.currentIndexChanged.connect(self._describe)
         self.finish(tr("dbfile.upload"), self._save)
+        self.submit_button.setEnabled(False)
         if pane and pane.snapshot.editable_file and pane.snapshot.main_table:
             dest.path_edit.setText(pane.snapshot.editable_file)
             dest.load(pane.snapshot.main_table)
@@ -195,20 +242,16 @@ class SaveDatabaseDialog(ResultActionDialog):
         self.existing = None
         self.same = False
         self._expected = None
-        self._stamp_worker = None
+        self._stamp.invalidate()
         self.summary.clear()
-        self.submit_button.setEnabled(True)
+        self.submit_button.setEnabled(dest.schema is not None)
         mode = dest.mode_combo
         with QSignalBlocker(mode):
             if mode.findData(CHANGES_ONLY) >= 0:
                 mode.removeItem(mode.findData(CHANGES_ONLY))
             if not dest.schema or self.pane is None:
                 return
-            try:
-                self.existing = dest.service.table_count(dest.loaded, dest.schema.name)
-            except CdwError as exc:
-                self.feedback.setText(exc.details or str(exc))
-                return
+            self.existing = dest.rows
             snapshot = self.pane.snapshot
             self.same = (snapshot.editable_file and Path(dest.loaded).resolve() == Path(snapshot.editable_file)
                          and snapshot.main_table == dest.schema.name)
@@ -263,19 +306,13 @@ class SaveDatabaseDialog(ResultActionDialog):
         # A different destination has no open source snapshot to compare with.
         if mode == WriteMode.REPLACE and not self.same and self._expected is None:
             self.issue = tr("upload.checking")
-            if self._stamp_worker is None:
+            if not self._stamp.busy:
                 service, path, name = dest.service, dest.loaded, dest.schema.name
-                self._stamp_worker = ServerAction(lambda: service.table_stamp(path, name))
-                self._stamp_worker.signals.completed.connect(self._checked, Qt.QueuedConnection)
-                QThreadPool.globalInstance().start(self._stamp_worker)
+                self._stamp.start(lambda: service.table_stamp(path, name))
         self.feedback.setText(self.issue)
         self.submit_button.setEnabled(not self.issue)
 
-    @Slot(object, object)
     def _checked(self, stamp, error):
-        if not self._stamp_worker or self.sender() != self._stamp_worker.signals:
-            return
-        self._stamp_worker = None
         if error or stamp.rows != self.existing:
             if self.destination.mode_combo.currentData() == WriteMode.REPLACE:
                 self.issue = (getattr(error, "details", "") or str(error)) if error else tr("upload.stale")
@@ -348,6 +385,9 @@ class TaskSourceDialog(ResultActionDialog):
         self.path_edit.editingFinished.connect(self._tables)
         self.source_combo.currentIndexChanged.connect(self._toggle)
         self.finish(tr("tasks.page.run"), self._run)
+        self._list_tables = service.database_tables
+        self.lookup = LatestRequest(self)
+        self.lookup.completed.connect(self._show_tables)
         self._loaded = None
         self.source_combo.setCurrentIndex(0 if self.preset_combo.count() else 1)
         self._parameters()
@@ -377,25 +417,44 @@ class TaskSourceDialog(ResultActionDialog):
         self.form.setRowVisible(self.path_edit, file)
         self.form.setRowVisible(self.table_combo, file)
         self.feedback.setText("" if file else self.preset_error)
+        self.submit_button.setEnabled(not file or not self.lookup.busy)
 
     def _reset_tables(self):
+        self.lookup.invalidate()
+        self.submit_button.setEnabled(True)
         self._loaded = None
         self.table_combo.clear()
         self.feedback.clear()
 
-    def _tables(self):
+    def _tables(self, *, selected=None, table_id=""):
         path = self.path_edit.text().strip()
-        if not path or self._loaded == path:
+        if not path or self._loaded == path or self.lookup.busy:
             return
         self._reset_tables()
-        try:
-            for schema, name in self.service.database_tables(path):
-                self.table_combo.addItem(f"{schema}.{name}", (schema, name))
-            if not self.table_combo.count():
-                self.feedback.setText(tr("dbfile.empty"))
-            self._loaded = path
-        except CdwError as exc:
-            self.feedback.setText(exc.details or str(exc))
+        lookup = self._list_tables
+        self.feedback.setText(tr("schema.loading"))
+        self.submit_button.setEnabled(False)
+        self.lookup.start(lambda: (path, lookup(path), selected, table_id))
+
+    def _show_tables(self, result, error):
+        self._toggle()
+        if error:
+            if self.source_combo.currentIndex() == 1:
+                self.feedback.setText(getattr(error, "details", "") or str(error))
+            return
+        self._loaded, tables, selected, table_id = result
+        self.table_ids = tables if isinstance(tables, dict) else {}
+        for schema, name in tables:
+            self.table_combo.addItem(f"{schema}.{name}", (schema, name))
+        if selected:
+            index = next((i for i, pair in enumerate(tables) if tuple(pair) == selected), -1)
+            if index >= 0 and table_id and self.table_ids.get(selected) != table_id:
+                index = -1
+                if self.source_combo.currentIndex() == 1:
+                    self.feedback.setText(tr("schema.replaced").format(name=selected[1]))
+            self.table_combo.setCurrentIndex(index)
+        if not tables and self.source_combo.currentIndex() == 1:
+            self.feedback.setText(tr("dbfile.empty"))
 
     def _run(self):
         if self.source_combo.currentIndex() == 0:

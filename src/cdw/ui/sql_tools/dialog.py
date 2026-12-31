@@ -9,7 +9,7 @@ from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
 from cdw.ui.option_form import OptionForm, OptionTabs
-from cdw.ui.step_form import KINDS, StepForm, combo
+from cdw.ui.sql_tools.form import KINDS, StepForm, combo
 from cdw.ui.unique_columns import UniqueColumns
 from cdw.ui.widgets import (
     CdwDialog, CdwDialogScrollArea, CdwLabel, CdwVBoxLayout, CdwWidget, OptionButtons,

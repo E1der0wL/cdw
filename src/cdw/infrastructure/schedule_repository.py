@@ -6,9 +6,11 @@ from datetime import timezone
 import json
 from uuid import uuid4
 
+from cdw.infrastructure.history import HistoryRetention
+from cdw.infrastructure.definition_edits import check_removal, require_current, snapshot
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.schedules import (
-    RunRequest, ScheduleDefinition, ScheduleEntry, WorkflowDefinition, WorkflowRun,
+    ScheduleData, RunRequest, ScheduleDefinition, ScheduleEntry, WorkflowDefinition, WorkflowRun,
     WorkflowRunState, aware_datetime,
 )
 from cdw.config import DEFAULT_HISTORY_LIMIT
@@ -63,7 +65,7 @@ class ScheduleRepository:
     @staticmethod
     def _decode(model, value):
         try:
-            return model.from_dict(json.loads(value))
+            return snapshot(model.from_dict(json.loads(value)), value)
         except (ValueError, TypeError, KeyError) as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, tr("schedule.invalid_saved_definition")) from exc
 
@@ -77,24 +79,39 @@ class ScheduleRepository:
         next_run_at = fields.pop("next_run_at")
         return ScheduleEntry(definition, next_run_at, WorkflowRun.from_dict(fields) if fields["id"] else None)
 
-    def save_workflow(self, workflow):
-        with self.database.connect() as connection:
-            connection.execute(self.SAVE_WORKFLOW_SQL, (workflow.id, workflow.name, self._json(workflow)))
-        return workflow
+    def _write_workflow(self, connection, workflow, validate):
+        require_current(connection, "workflows", workflow)
+        # Validate the task after reserving the writer so it cannot be deleted before commit.
+        validate(workflow)
+        raw = self._json(workflow)
+        connection.execute(self.SAVE_WORKFLOW_SQL, (workflow.id, workflow.name, raw))
+        return snapshot(workflow, raw)
 
-    def save_schedule(self, schedule, next_run_at):
-        with self.database.connect() as connection:
-            connection.execute(self.SAVE_SCHEDULE_SQL, (schedule.id, schedule.name, schedule.workflow_id,
-                                                       self._json(schedule), next_run_at))
-        return self.get_schedule(schedule.id)
+    def _write_schedule(self, connection, schedule, next_run_at):
+        require_current(connection, "schedules", schedule)
+        connection.execute(self.SAVE_SCHEDULE_SQL, (schedule.id, schedule.name, schedule.workflow_id,
+                                                    self._json(schedule), next_run_at))
+        return self._entry(connection.execute(self.GET_SCHEDULE_SQL, (schedule.id,)).fetchone())
 
-    def save_bundle(self, workflow, schedule, next_run_at):
+    def save_workflow(self, workflow, validate):
         with self.database.connect() as connection:
             connection.execute(self.BEGIN_WRITE_SQL)
-            connection.execute(self.SAVE_WORKFLOW_SQL, (workflow.id, workflow.name, self._json(workflow)))
-            connection.execute(self.SAVE_SCHEDULE_SQL, (schedule.id, schedule.name, schedule.workflow_id,
-                                                       self._json(schedule), next_run_at))
-        return self.get_schedule(schedule.id)
+            return self._write_workflow(connection, workflow, validate)
+
+    def save_schedule(self, schedule, next_run_at, validate):
+        with self.database.connect() as connection:
+            connection.execute(self.BEGIN_WRITE_SQL)
+            row = connection.execute(self.GET_WORKFLOW_SQL, (schedule.workflow_id,)).fetchone()
+            if row is None:
+                raise CdwError(ErrorCode.NOT_FOUND, tr("schedule.workflow_missing"))
+            validate(self._decode(WorkflowDefinition, row[0]))
+            return self._write_schedule(connection, schedule, next_run_at)
+
+    def save_bundle(self, workflow, schedule, next_run_at, validate):
+        with self.database.connect() as connection:
+            connection.execute(self.BEGIN_WRITE_SQL)
+            self._write_workflow(connection, workflow, validate)
+            return self._write_schedule(connection, schedule, next_run_at)
 
     def list_workflows(self):
         with self.database.connect() as connection:
@@ -136,7 +153,7 @@ class ScheduleRepository:
             workflows = {item.id: item for item in
                          (self._decode(WorkflowDefinition, row[0]) for row in connection.execute(self.LIST_WORKFLOWS_SQL))}
             tasks = dict(connection.execute("SELECT id,name FROM workspace_tasks"))
-        return entries, history, workflows, tasks
+        return ScheduleData(entries, history, workflows, tasks)
 
     def list_schedules(self):
         with self.database.connect() as connection:
@@ -149,9 +166,10 @@ class ScheduleRepository:
                 raise CdwError(ErrorCode.NOT_FOUND, tr("schedule.schedule_missing"))
             return self._entry(row)
 
-    def delete_schedule(self, schedule_id, *, delete_unused_workflow=False):
+    def delete_schedule(self, schedule_id, *, delete_unused_workflow=False, expected=None):
         with self.database.connect() as connection:
             connection.execute(self.BEGIN_WRITE_SQL)
+            check_removal(connection, "schedules", schedule_id, expected)
             row = connection.execute(self.SCHEDULE_WORKFLOW_SQL, (schedule_id,)).fetchone()
             connection.execute(self.DELETE_SCHEDULE_SQL, (schedule_id,))
             if row is not None and delete_unused_workflow:
@@ -194,6 +212,7 @@ class ScheduleRepository:
                 else:
                     self._insert_request(connection, request, state=WorkflowRunState.SKIPPED_MISFIRE,
                                          finished_at=timestamp, details=tr("schedule.misfire_details"))
+            HistoryRetention.trim(connection, "workflow_runs")
         return requests
 
     def create_manual_run(self, workflow_id, now):
@@ -217,7 +236,11 @@ class ScheduleRepository:
             connection.execute(self.FINISH_RUN_SQL, (state.value, now.astimezone(timezone.utc).isoformat(),
                 collection_run_id, details, stdout, stderr, run_id,
                 WorkflowRunState.QUEUED.value, WorkflowRunState.RUNNING.value))
-        return self.get_run(run_id)
+            row = connection.execute(self.GET_RUN_SQL, (run_id,)).fetchone()
+            if row is None:
+                raise CdwError(ErrorCode.NOT_FOUND, tr("schedule.run_missing"))
+            HistoryRetention.trim(connection, "workflow_runs")
+        return self._run(row)
 
     def get_run(self, run_id):
         with self.database.connect() as connection:
@@ -236,6 +259,8 @@ class ScheduleRepository:
 
     def recover_interrupted(self, now):
         with self.database.connect() as connection:
-            return connection.execute(self.RECOVER_SQL, (WorkflowRunState.INTERRUPTED.value,
+            count = connection.execute(self.RECOVER_SQL, (WorkflowRunState.INTERRUPTED.value,
                 now.astimezone(timezone.utc).isoformat(), tr("schedule.interrupted_details"),
                 WorkflowRunState.QUEUED.value, WorkflowRunState.RUNNING.value)).rowcount
+            HistoryRetention.trim(connection, "workflow_runs")
+            return count

@@ -67,20 +67,8 @@ class CdwPopup(StyledWidgetMixin, QDialog):
 
     def __init__(self, parent=None, *, theme=None):
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setProperty("cdwSurface", "popup")
         self._bind_theme(theme)
-
-    def paintEvent(self, event):
-        style = self.theme.current
-        width = style.metric("border")
-        radius = style.metric("radius")
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(QColor(style.colors["border"]), width))
-        painter.setBrush(QColor(style.colors["surface"]))
-        inset = width / 2
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), radius, radius)
-        painter.end()
 
 
 class CdwDialog(StyledWidgetMixin, QDialog):
@@ -1232,18 +1220,6 @@ class CdwAlertDialog(CdwDialog):
         default = self.buttons.cancel_button if action else self.submit_button
         default.setDefault(True)
         default.setFocus()
-
-    def paintEvent(self, event):
-        style = self.theme.current
-        stroke = style.metric("border")
-        radius = style.metric("radius")
-        inset = stroke / 2
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(QColor(style.colors["surface"]))
-        painter.setPen(QPen(QColor(style.colors["border"]), stroke))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), radius, radius)
-        painter.end()
 
     def _set_heading(self, title):
         self.heading.setText(title)

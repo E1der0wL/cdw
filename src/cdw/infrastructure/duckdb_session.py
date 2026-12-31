@@ -11,6 +11,7 @@ from cdw.domain.contracts import CdwError, ErrorCode, Preset, SOURCE_SCHEMA, Sto
 from cdw.domain.sql_names import FILE_CATALOG_PREFIX, MEMORY_CATALOG, catalog_name, display_qualified, quote_identifier
 from cdw.domain.workspace import WorkspaceSource, WorkspaceTable
 from cdw.i18n import tr
+from cdw.infrastructure.schema_comments import catalog_id
 
 INTERNAL_SCHEMA = "cdw_internal"
 COMMIT_TABLE = "cdw_internal.commits"
@@ -242,9 +243,14 @@ class WorkspaceCatalog:
     """Read ordered column metadata in one round trip, without opening each table."""
 
     COLUMNS_SQL = """
-        SELECT table_catalog, table_schema, table_name, column_name, data_type
-        FROM information_schema.columns WHERE {condition}
-        ORDER BY table_catalog, table_schema, table_name, ordinal_position"""
+        SELECT c.table_catalog, c.table_schema, c.table_name, c.column_name, c.data_type, t.comment
+        FROM (SELECT * FROM information_schema.columns WHERE {condition}) c
+        LEFT JOIN (
+            SELECT database_name, schema_name, table_name, 1 AS first_column, comment
+            FROM duckdb_tables() WHERE schema_name='main' AND comment IS NOT NULL
+        ) t ON c.ordinal_position=t.first_column AND c.table_catalog=t.database_name
+            AND c.table_schema=t.schema_name AND c.table_name=t.table_name
+        ORDER BY c.table_catalog, c.table_schema, c.table_name, c.ordinal_position"""
 
     def __init__(self, catalogs, updates):
         self._keys = {catalog: key for key, catalog in catalogs.items()}
@@ -253,14 +259,18 @@ class WorkspaceCatalog:
     @classmethod
     def _columns(cls, connection, condition, parameters):
         columns = {}
-        for catalog, schema, name, column, dtype in connection.execute(
+        identities = {}
+        for catalog, schema, name, column, dtype, comment in connection.execute(
                 cls.COLUMNS_SQL.format(condition=condition), parameters).fetchall():
-            columns.setdefault((catalog, schema, name), []).append((column, dtype))
-        return columns
+            key = catalog, schema, name
+            columns.setdefault(key, []).append((column, dtype))
+            if comment:
+                identities[key] = catalog_id(comment)
+        return columns, identities
 
     @classmethod
     def source_tables(cls, connection):
-        columns = cls._columns(connection, "table_catalog=current_database() AND table_schema=?", [SOURCE_SCHEMA])
+        columns, _ = cls._columns(connection, "table_catalog=current_database() AND table_schema=?", [SOURCE_SCHEMA])
         return [TableInfo(f"{SOURCE_SCHEMA}.{name}", tuple(items)) for (_, _, name), items in columns.items()]
 
     def tables(self, connection, sources, *, catalog=None):
@@ -269,7 +279,7 @@ class WorkspaceCatalog:
         if catalog is not None:
             condition += " AND table_catalog = ?"
             parameters.append(catalog)
-        columns = self._columns(connection, condition, parameters)
+        columns, identities = self._columns(connection, condition, parameters)
         lookup = {(s.storage.key, SOURCE_SCHEMA, s.table_name): s for s in sources}
         modified = {}
         for catalog, key in self._keys.items():
@@ -280,6 +290,9 @@ class WorkspaceCatalog:
                     continue
         result = []
         for (catalog, schema, name), fields in columns.items():
+            identity = identities.get((catalog, schema, name), "")
+            if identity is None:
+                continue
             key = self._keys.get(catalog)
             memory = catalog == MEMORY_CATALOG
             if not memory and key not in modified:
@@ -289,5 +302,6 @@ class WorkspaceCatalog:
                        (source.updated_at if source else None) or modified.get(key))
             sql_name = display_qualified(catalog, schema, name)
             result.append(WorkspaceTable(sql_name, StorageMode.MEMORY if memory else StorageMode.FILE,
-                                         updated, tuple(fields), key, name, source.id if source else None, schema))
+                                         updated, tuple(fields), key, name, source.id if source else None, schema,
+                                         identity))
         return result

@@ -212,10 +212,11 @@ class TasksPage(EditablePage):
             except CdwError as exc:
                 self.status_label.setText(exc.details or str(exc))
                 return
-            launched = dialog.exec() and self.controller.run_source_task(task.id, **dialog.source)
+            launched = dialog.exec() and self.controller.run_source_task(
+                task.id, expected_token=task.edit_token, **dialog.source)
             dialog.deleteLater()
         else:
-            launched = self.controller.run_task(task.id, None)
+            launched = self.controller.run_task(task.id, expected_token=task.edit_token)
         if launched:
             self.log_requested.emit(self.TEXT["running"].format(name=task.name))
 
@@ -283,7 +284,7 @@ class TasksPage(EditablePage):
         if CdwMessageBox.question(self, CdwMessageBox.Action.DELETE_TASK, prompt) != CdwMessageBox.Yes:
             return
         try:
-            self.service.delete_task(task.id)
+            self.service.delete_task(task.id, expected=task)
         except CdwError as exc:
             CdwMessageBox.warning(self, TasksPage.TEXT["error"], f"{exc}\n{exc.details}".strip())
             return

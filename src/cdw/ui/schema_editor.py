@@ -15,6 +15,7 @@ from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
 from cdw.ui.workspace_toolbar import (Toolbar, ToolbarActionEdit, ToolbarButton, ToolbarComboBox, ToolbarFieldButton,
                                       ToolbarLineEdit, ToolDivider)
+from cdw.ui.draft_history import DraftHistory
 from cdw.ui.row_editor import RowActions
 from cdw.ui.schema_columns import SchemaColumns
 from cdw.ui.widgets import (
@@ -44,7 +45,6 @@ class SchemaEditor(CdwWidget):
     def __init__(self, controller, sources, *, theme, plan_columns=()):
         super().__init__(theme=theme)
         self._restoring = True
-        self._undo, self._redo = [], []
         self.body = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
         self.toolbar = Toolbar(theme=theme, role=LayoutRole.ROW, surface="schemaBar")
         self.header = self.toolbar.row
@@ -189,16 +189,16 @@ class SchemaEditor(CdwWidget):
 
     @property
     def dirty(self):
-        return self.sql_dirty or self._initial != self._last
+        return self.sql_dirty or self._changes.dirty
 
     def _sync_save(self):
-        unchanged = self.original and self.original.revision and self._last == self._initial
+        unchanged = self.original and self.original.revision and not self._changes.dirty
         self.save_button.setEnabled(bool(self.path_edit.text()) and not unchanged)
 
     @property
     def catalog(self):
         name = self.name_edit.text().strip()
-        return {(name,): tuple(row[0] for row in self._last[2] if row[0])} if name else {}
+        return {(name,): tuple(row[0] for row in self._changes.current[2] if row[0])} if name else {}
 
     def confirm_discard(self):
         return not self.dirty or CdwMessageBox.question(
@@ -207,43 +207,33 @@ class SchemaEditor(CdwWidget):
         ) == CdwMessageBox.Yes
 
     def _loaded(self):
-        self._initial = self._last = self._state()
-        self._undo.clear()
-        self._redo.clear()
+        self._changes = DraftHistory(self._state())
         self._restoring = False
         self.pendingChanged.emit()
 
     def _record(self):
-        if self._restoring:
-            return
-        state = self._state()
-        if state != self._last:
-            self._undo.append(self._last)
-            del self._undo[:-100]
-            self._last = state
-            self._redo.clear()
+        if not self._restoring and self._changes.record(self._state()):
             self.pendingChanged.emit()
 
     @property
     def can_undo(self):
-        return bool(self._undo)
+        return self._changes.can_undo
 
     @property
     def can_redo(self):
-        return bool(self._redo)
+        return self._changes.can_redo
 
     def history(self, redo):
-        source, target = (self._redo, self._undo) if redo else (self._undo, self._redo)
-        if not source:
+        if not self._changes.move(redo):
             return
-        target.append(self._last)
-        self._last = source.pop()
-        name, mode, rows = self._last
+        name, mode, rows = self._changes.current
         self._restoring = True
-        self.name_edit.setText(name)
-        self.match_combo.setCurrentIndex(self.match_combo.findData(mode))
-        self.grid.restore(rows, self.original.columns if self.original else ())
-        self._restoring = False
+        try:
+            self.name_edit.setText(name)
+            self.match_combo.setCurrentIndex(self.match_combo.findData(mode))
+            self.grid.restore(rows, self.original.columns if self.original else ())
+        finally:
+            self._restoring = False
         self.pendingChanged.emit()
 
     def _submit(self, operation, work):
@@ -288,7 +278,7 @@ class SchemaEditor(CdwWidget):
         self._pending = None
         if operation == Operation.SCHEMA_IMPORT:
             name, (columns, keys, indexes) = value
-            initial = self._state() == self._initial and not self._imported_name
+            initial = self._state() == self._changes.initial and not self._imported_name
             self._apply_columns(columns, name, keys, indexes)
             if initial:
                 self._loaded()
@@ -437,7 +427,7 @@ class SchemaEditor(CdwWidget):
         lines = [tr("schema.change_target").format(path=self.path_edit.text(), table=previous.name)]
         if previous.name != schema.name:
             lines.append(tr("schema.change_name").format(old=previous.name, new=schema.name))
-            refs = self.service.metadata.table_references(self.path_edit.text(), previous.name)
+            refs = self.service.table_references(self.path_edit.text(), previous.name)
             for kind, label in (("task", tr("pages.tasks.title")), ("sql", tr("sqlpreset.title"))):
                 names = [name for group, name in refs if group == kind]
                 if names:

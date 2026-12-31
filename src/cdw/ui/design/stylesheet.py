@@ -14,9 +14,10 @@ QMainWindow, QDialog, QWidget[cdwSurface="window"] {{ background: {window}; }}
 QWidget[cdwSurface="page"] {{ background: {page_background}; }}
 QWidget[cdwSurface="filterSort"] {{ background: {subtle}; border-radius: {header_radius}px; }}
 QWidget[cdwSurface="filterSort"] QPushButton[cdwHeaderAction="true"]:checked {{ background: {selection}; color: {accent_text}; }}
-QDialog[cdwAlert="true"] {{ background: transparent; }}
 QWidget[cdwSurface="panel"] {{ background: {sidebar}; }}
 QWidget[cdwSurface="popup"] {{ background: {surface}; border: none; border-radius: {popup_radius}px; }}
+QDialog[cdwSurface="popup"], QDialog[cdwAlert="true"] {{
+    background: {surface}; border: {border_width}px solid {border}; border-radius: {popup_radius}px; }}
 QFrame[cdwSurface="card"] {{ background: {secondary_surface}; border: {border_width}px solid {border}; border-radius: {radius}px; }}
 QWidget[cdwSurface="pageBody"], QWidget[cdwSurface="workspaceEditor"] {{
     background: {window}; border: {border_width}px solid {border}; border-radius: {radius}px; }}

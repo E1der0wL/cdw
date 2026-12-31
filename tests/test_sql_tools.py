@@ -6,7 +6,7 @@ from cdw.i18n import tr
 from cdw.infrastructure.plan_sql import join_sql
 from cdw.ui.option_form import OptionForm, OptionHeading
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import KINDS, StepDialog
+from cdw.ui.sql_tools.dialog import KINDS, StepDialog
 from cdw.ui.result_table import CdwResultTableView
 from cdw.ui.task_editor import TaskEditor
 from cdw.ui.widgets import CdwDivider, OptionButtons
@@ -177,7 +177,7 @@ def test_task_tool_leaves_editor_preview_unchanged(application, window, sources,
             return dialog.result()
 
         monkeypatch.setattr(StepDialog, "exec", inspect)
-        editor.configure("join")
+        editor.tools.configure("join")
         assert "JOIN" in editor.sql.toPlainText() and not captured
         assert not editor.steps
     finally:

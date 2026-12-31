@@ -1,15 +1,18 @@
 """Rebuild a desktop SQL preset from captured command sources and attached catalogs."""
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from threading import Event
+from typing import Protocol
+
+from cdw.application.file_sources import bind_file_sources
+from cdw.application.workspace.catalog import WorkspaceCatalog
 
 from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, Progress, RunState
 from cdw.domain.plans import TaskPlan
 from cdw.domain.sql_presets import SqlPreset, SqlSource
 from cdw.i18n import tr
-from cdw.infrastructure.sql_presets import resolve_query, task_query, query_references, resolve_inputs
 
 
 @dataclass(frozen=True)
@@ -26,14 +29,52 @@ class BatchResult:
     stderr: tuple[str, ...]
 
 
+class SqlResolver(Protocol):
+    def resolve_query(self, sql, available): ...
+    def resolve_inputs(self, references, available): ...
+    def query_references(self, sql): ...
+    def task_query(self, sql, available): ...
+
+
+class RenameGuard(Protocol):
+    def guard(self) -> AbstractContextManager: ...
+
+
+class SqlDefinitions(Protocol):
+    renames: RenameGuard
+
+    def workspace_sources(self): ...
+    def sql_presets(self): ...
+    def save_sql_preset(self, preset): ...
+
+
+class SqlWorkspace(Protocol):
+    def get_preset(self, preset_id): ...
+    def collect(self, preset_id, cancel, *, parameters, table_name, extra_arguments): ...
+    def workspace_tables(self): ...
+    def attach_database(self, path): ...
+    def detach_database(self, path): ...
+    def linked_tables(self, path): ...
+
+
+class SqlDependencies(Protocol):
+    def linked_paths(self): ...
+    def table_identity(self, path, name): ...
+    def source_tables(self, path, *, include_views=False): ...
+
+
 class SqlPresets:
     MAX_WORKERS = 4
 
-    def __init__(self, service):
+    def __init__(self, service: SqlWorkspace, definitions: SqlDefinitions, catalog: WorkspaceCatalog,
+                 files: SqlDependencies, resolver: SqlResolver):
+        self.resolver = resolver
         self.service = service
-        self.metadata = service.metadata
+        self.metadata = definitions
+        self.catalog = catalog
+        self.files = files
         self.recent = {}
-        self._references = lru_cache(maxsize=4)(query_references)
+        self._references = lru_cache(maxsize=4)(resolver.query_references)
 
     def definitions(self):
         return {p.id: p for p in self.metadata.sql_presets()}
@@ -49,7 +90,8 @@ class SqlPresets:
             available.setdefault(item.parts, item)
         for table in tables:
             if table.storage_mode == StorageMode.FILE:
-                item = SqlSource(table.display_name, path=table.storage_key, schema=table.schema_name)
+                item = SqlSource(table.display_name, path=table.storage_key, schema=table.schema_name,
+                                 table_id=table.table_id)
             elif table.preset_id:
                 item = SqlSource(table.display_name, table.preset_id)
             else:
@@ -61,13 +103,13 @@ class SqlPresets:
 
     def discover(self, sql, tables, previous=()):
         presets = (SqlSource(s.table_name, s.id) for s in self.metadata.workspace_sources())
-        return resolve_query(sql, self._available(tables, previous, presets))[0]
+        return self.resolver.resolve_query(sql, self._available(tables, previous, presets))[0]
 
     def preview_inputs(self, sql, tables, sheets, previous, presets):
         """Resolve against the loaded catalog only, without touching storage while typing."""
         refs = self._references(sql)
         self._check_sheets(refs, tables, sheets)
-        return resolve_inputs(refs, self._available(tables, previous, presets))
+        return self.resolver.resolve_inputs(refs, self._available(tables, previous, presets))
 
     @staticmethod
     def _check_sheets(refs, tables, sheets):
@@ -88,9 +130,8 @@ class SqlPresets:
         inputs = self.persistent_inputs(sql, tables, sheets, previous)
         return self.plan_from_inputs(sql, inputs)
 
-    @staticmethod
-    def plan_from_inputs(sql, inputs):
-        sources, query = task_query(sql, inputs)
+    def plan_from_inputs(self, sql, inputs):
+        sources, query = self.resolver.task_query(sql, inputs)
         if not sources:
             raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.needs_source"))
         name = "SQL"
@@ -101,15 +142,16 @@ class SqlPresets:
         return TaskPlan(sources, (step,))
 
     def save(self, preset):
-        sources = tuple(replace(s, table_id=self.service._store.table_identity(s.path, s.table))
-                        if s.path and s.schema == "main" and not s.table_id else s for s in preset.sources)
-        preset = replace(preset, sources=sources)
-        self.service._check_owner(preset)
-        definitions = self.definitions()
-        definitions[preset.id] = preset
-        self.plan((SqlSource(preset.table_name, preset.id),), definitions)
-        self.metadata.save_sql_preset(preset)
-        return preset
+        has_files = any(s.path for s in preset.sources)
+        with self.metadata.renames.guard() if has_files else nullcontext():
+            if has_files:
+                sources = bind_file_sources(preset.sources, lambda path: self.files.source_tables(path, include_views=True))
+                preset = replace(preset, sources=sources)
+            self.catalog.ensure_owner(preset.table_name, preset.id)
+            definitions = self.definitions()
+            definitions[preset.id] = preset
+            self.plan((SqlSource(preset.table_name, preset.id),), definitions)
+            return self.metadata.save_sql_preset(preset)
 
     def plan(self, selections, definitions=None):
         """Deduplicate shared inputs and order derived tables after their dependencies."""
@@ -129,7 +171,7 @@ class SqlPresets:
                 sources.append(item)
                 return
             active.add(query.id)
-            inputs, bound = resolve_query(query.sql, query.sources)
+            inputs, bound = self.resolver.resolve_query(query.sql, query.sources)
             for child in inputs:
                 visit(child)
             active.remove(query.id)
@@ -154,8 +196,8 @@ class SqlPresets:
                 name, owner = item.table, item.preset_id
             else:
                 continue
-            if (name in names or owners.get(name, owner) != owner
-                    or self.service._collected_tables.get(name, owner) != owner):
+            self.catalog.ensure_owner(name, owner)
+            if name in names or owners.get(name, owner) != owner:
                 raise CdwError(ErrorCode.PRESET_CONFLICT, name)
             names.add(name)
 
@@ -192,7 +234,7 @@ class SqlPresets:
                 raise CdwError(ErrorCode.CANCELLED)
 
         check()
-        existing = set(self.service._store.linked_paths())
+        existing = set(self.files.linked_paths())
         attached = set()
         for item in plan.sources:
             if item.path:
@@ -202,7 +244,7 @@ class SqlPresets:
                         cleanup.callback(self.service.detach_database, path)
                     files[path] = readonly
                     attached.update(t.name for t in self.service.linked_tables(path))
-                if item.table_id and self.service._store.table_identity(item.path, item.table) != item.table_id:
+                if item.table_id and self.files.table_identity(item.path, item.table) != item.table_id:
                     raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=item.table))
                 if item.qualified not in attached:
                     raise CdwError(ErrorCode.NOT_FOUND, item.qualified)
@@ -227,7 +269,6 @@ class SqlPresets:
             check()
             if progress:
                 progress(Progress(query.id, RunState.RUNNING, tr("busy.query")))
-            self.service._store.materialize_sql(query.table_name, query.sql, cancel=cancel)
-            self.service._collected_tables[query.table_name] = query.id
+            self.catalog.materialize(query, cancel)
         outputs = tuple(q.qualified_table for q in plan.queries) or tuple(s.qualified for s in plan.sources)
         return BatchResult(self.service.workspace_tables(), files, outputs, tuple(messages))

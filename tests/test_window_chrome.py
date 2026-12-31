@@ -198,7 +198,10 @@ def test_compact_alert_chrome_and_explicit_actions(application, chrome_hosts):
         theme.set_preferences(AppearanceSettings(mode=mode))
         application.processEvents()
         frame = box.grab().toImage()
-        assert frame.pixelColor(0, 0).alpha() == 0
+        assert not box.testAttribute(Qt.WA_TranslucentBackground)
+        for x in (0, frame.width() - 1):
+            for y in (0, frame.height() - 1):
+                assert frame.pixelColor(x, y) == QColor(theme.current.colors["border"])
         assert frame.pixelColor(12, 12) == QColor(theme.current.colors["surface"])
     QTest.keyClick(box, Qt.Key_Return)
     assert not box.isVisible() and box.result() == QDialog.Rejected

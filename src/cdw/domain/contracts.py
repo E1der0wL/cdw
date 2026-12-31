@@ -51,6 +51,10 @@ class OutputFormat(StrEnum):
     CSV = "csv"
     TEXT = "text"
 
+    @property
+    def supports_rules(self):
+        return self in (OutputFormat.CSV, OutputFormat.JSON, OutputFormat.NDJSON)
+
 
 class WriteMode(StrEnum):
     REPLACE = "replace"
@@ -81,11 +85,13 @@ class RunState(StrEnum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
+    UNCONFIRMED = "unconfirmed"
 
 
 class ErrorCode(StrEnum):
     INVALID_PRESET = "invalid_preset"
     PRESET_CONFLICT = "preset_conflict"
+    EDIT_CONFLICT = "edit_conflict"
     NOT_FOUND = "not_found"
     COMMAND_FAILED = "command_failed"
     TIMEOUT = "timeout"
@@ -107,6 +113,7 @@ class CdwError(Exception):
     ERROR_MESSAGES = {
         ErrorCode.INVALID_PRESET: tr('domain.contracts.error_messages'),
         ErrorCode.PRESET_CONFLICT: tr('domain.contracts.error_messages_2'),
+        ErrorCode.EDIT_CONFLICT: tr("metadata.edit_conflict"),
         ErrorCode.NOT_FOUND: tr('domain.contracts.error_messages_3'),
         ErrorCode.COMMAND_FAILED: tr('domain.contracts.error_messages_4'),
         ErrorCode.TIMEOUT: tr('domain.contracts.error_messages_5'),
@@ -257,8 +264,14 @@ class KeyPolicy(UniqueKey):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
 
 
+@dataclass(frozen=True, kw_only=True)
+class EditableDefinition:
+    """Original ID and content fingerprint. A copy with a new ID starts a new definition."""
+    edit_token: tuple[str, str] | None = field(default=None, compare=False, repr=False)
+
+
 @dataclass(frozen=True)
-class Preset:
+class Preset(EditableDefinition):
     id: str
     name: str
     executable: str
@@ -297,9 +310,9 @@ class Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["table"])
         if not isinstance(self.parsing, ParseSpec):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("collection.parse.invalid_spec"))
-        if self.output_format is not OutputFormat.CSV and (
+        if not self.output_format.supports_rules and (
                 self.parsing.unit_rules_path or self.parsing.default_rules or self.parsing.column_types):
-            raise CdwError(ErrorCode.INVALID_PRESET, tr("units.delimited_only"))
+            raise CdwError(ErrorCode.INVALID_PRESET, tr("units.unsupported_format"))
         try:
             validate_csv_delimiter(self.csv_delimiter)
         except ValueError as exc:

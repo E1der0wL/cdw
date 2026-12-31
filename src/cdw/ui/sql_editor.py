@@ -7,7 +7,7 @@ from cdw.domain.calculations import Calculation, CalculationSchema
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
-from cdw.ui.plan_step import KINDS, StepDialog
+from cdw.ui.sql_tools.dialog import KINDS, StepDialog
 from cdw.ui.query_assist import AssistedQueryEditor
 from cdw.ui.widgets import CdwHBoxLayout, CdwIconButton, CdwLabel, CdwMenu, CdwSectionSplitter, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import AttachedToolbar

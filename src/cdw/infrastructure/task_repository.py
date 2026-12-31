@@ -10,6 +10,7 @@ import sqlite3
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.infrastructure.metadata_database import MetadataDatabase
+from cdw.infrastructure.definition_edits import check_removal, require_current, snapshot
 
 
 class TaskRepository:
@@ -29,7 +30,7 @@ class TaskRepository:
     @staticmethod
     def _decode(text: str) -> TaskDefinition:
         try:
-            return TaskDefinition.from_dict(json.loads(text))
+            return snapshot(TaskDefinition.from_dict(json.loads(text)), text)
         except (ValueError, TypeError, KeyError, CdwError) as exc:
             raise CdwError(ErrorCode.STORAGE_FAILED, TaskRepository.INVALID_SAVED_TASK) from exc
 
@@ -64,14 +65,16 @@ class TaskRepository:
         with self.database.connect() as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
+                require_current(connection, "workspace_tasks", task)
                 if task.plan:
                     self.database.require_sources(connection, task.plan.sources, allow_sql=True)
                 if task.requires_input and not task.plan and self._references(connection, task.id).fetchone():
                     raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
-                connection.execute(TaskRepository.SAVE_SQL, (task.id, task.name, json.dumps(task.to_dict(), ensure_ascii=False)))
+                raw = json.dumps(task.to_dict(), ensure_ascii=False)
+                connection.execute(TaskRepository.SAVE_SQL, (task.id, task.name, raw))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.STORAGE_FAILED, TaskRepository.DUPLICATE_TASK) from exc
-        return task
+        return snapshot(task, raw)
 
     @staticmethod
     def _references(connection, task_id):
@@ -79,9 +82,10 @@ class TaskRepository:
             FROM workflows w JOIN schedules s ON s.workflow_id = w.id
             WHERE json_extract(w.definition, '$.task_id')=?""", (task_id,))
 
-    def delete_task(self, task_id: str):
+    def delete_task(self, task_id: str, *, expected=None):
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            check_removal(connection, "workspace_tasks", task_id, expected)
             if self._references(connection, task_id).fetchone():
                 raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
             cursor = connection.execute(TaskRepository.DELETE_SQL, (task_id,))

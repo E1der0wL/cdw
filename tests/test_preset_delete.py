@@ -112,6 +112,38 @@ def test_trash_combined_and_preset_only(application, window, monkeypatch, sql):
     assert service.query_workspace(None, "from source.more_jobs").result.rows
 
 
+@pytest.mark.parametrize("collected", [False, True])
+def test_context_edit_command_preset(application, window, monkeypatch, collected):
+    page = window.page(PageId.SQL)
+    preset = command(window.service, "jobs")
+    if collected:
+        window.service.collect(preset.id)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    tree = page.schema_tree
+    item = tree.collected[preset.qualified_table] if collected else tree.preset_items[preset.id]
+
+    def choose_edit(menu, pos):
+        action = next(a for a in menu.actions() if a.text() == tr("preset.edit"))
+        assert not action.icon().isNull()
+        return action
+
+    monkeypatch.setattr(CdwCommandMenu, "exec", choose_edit)
+    tree._file_menu(tree.visualItemRect(item).center())
+    editor = page.editor
+    assert editor.name_edit.text() == preset.name
+    editor.tabs.setCurrentWidget(editor.parsing_page)
+    application.processEvents()
+    assert editor.parsing.type_row.isVisible()
+    assert not editor.parsing.header_combo.isVisible()
+    editor.infer_types_combo.setCurrentIndex(0)
+    assert editor.edit_rules_button.isEnabled()
+    editor.save_button.click()
+    idle(application, window)
+    assert window.service.get_preset(preset.id).parsing.default_rules
+    assert len(window.service.list_presets()) == 1
+
+
 @pytest.mark.parametrize("sql", [False, True])
 def test_context_delete_table_keeps_preset(application, window, monkeypatch, sql):
     service = window.service

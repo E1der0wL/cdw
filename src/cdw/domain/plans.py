@@ -2,7 +2,7 @@
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from cdw.domain.calculations import Calculation
+from cdw.domain.steps import PlanStep
 from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, TABLE_NAME_PATTERN, WriteMode
 from cdw.domain.parameters import extra_argv, valid_parameter_id
 from cdw.i18n import tr
@@ -98,38 +98,34 @@ class SheetUpload:
 @dataclass(frozen=True)
 class TaskPlan:
     sources: tuple[PlanSource, ...]
-    steps: tuple[dict, ...] = ()
+    steps: tuple[PlanStep, ...] = ()
     sql: str = ""
     destination: Destination | None = None
 
     def __post_init__(self):
-        if (not self.sources or not isinstance(self.sql, str)
+        sources = tuple(self.sources)
+        if (not sources or not isinstance(self.sql, str)
                 or self.destination is not None and not isinstance(self.destination, Destination)
-                or not all(isinstance(s, PlanSource) for s in self.sources)):
+                or not all(isinstance(s, PlanSource) for s in sources)):
             raise ValueError(tr("plan.invalid"))
-        names = {_name(source.alias) for source in self.sources}
+        object.__setattr__(self, "sources", sources)
+        names = {_name(source.alias): source.alias for source in self.sources}
         if len(names) != len(self.sources):
             raise ValueError(tr("plan.duplicate"))
-        for step in self.steps:
-            if (not isinstance(step, dict) or not step.get("kind")
-                    or type(step.get("enabled", True)) is not bool):
-                raise ValueError(tr("plan.invalid"))
-            if step["kind"] == "calculate":
-                Calculation.read(step.get("calculation"))
-            if step["kind"] == "sql" and (not isinstance(step.get("sql"), str) or not step["sql"].strip()):
-                raise ValueError(tr("plan.invalid"))
+        steps = []
+        for raw in self.steps:
+            step = PlanStep.read(raw, names)
             name = _name(step.get("name"))
             if name in names:
                 raise ValueError(tr("plan.duplicate"))
-            refs = [step.get("input")]
-            if step["kind"] in ("join", "merge"):
-                refs.append(step.get("right"))
-            if any(_name(ref) not in names for ref in refs):
-                raise ValueError(tr("plan.order"))
-            names.add(name)
+            names[name] = step["name"]
+            steps.append(step)
+        object.__setattr__(self, "steps", tuple(steps))
 
     def to_dict(self):
-        return asdict(self)
+        return dict(sources=tuple(asdict(source) for source in self.sources),
+                    steps=tuple(step.to_dict() for step in self.steps), sql=self.sql,
+                    destination=asdict(self.destination) if self.destination else None)
 
     def check_connections(self):
         required = {self.steps[-1]["name"] if self.steps else self.sources[0].alias}
@@ -139,9 +135,7 @@ class TaskPlan:
             if step["kind"] == "sql":
                 # As for a direct query, DuckDB resolves the SQL input references.
                 return
-            required.add(step["input"])
-            if "right" in step:
-                required.add(step["right"])
+            required.update(step[key] for key in step.references)
         if any(s.alias not in required for s in self.sources):
             raise ValueError(tr("plan.disconnected"))
 

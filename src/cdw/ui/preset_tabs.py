@@ -117,6 +117,7 @@ class ParsingTab(PresetTab):
         self.column_count_edit.editingFinished.connect(self._sync_column_names)
         self.column_names_edit.textChanged.connect(self._calculation_columns)
         self.column_mode_combo.currentIndexChanged.connect(self._calculation_columns)
+        self.format_combo.currentIndexChanged.connect(self._calculation_columns)
         self._sync_column_names()
         if preset:
             self._load(preset)
@@ -152,10 +153,13 @@ class ParsingTab(PresetTab):
         )
 
     def _parsing_changed(self, *_):
-        delimited = OutputFormat(self.format_combo.currentData()) is OutputFormat.CSV
+        output = OutputFormat(self.format_combo.currentData())
+        delimited = output is OutputFormat.CSV
+        self.form.setRowVisible(self.type_row, output.supports_rules)
+        self.infer_types_combo.setItemText(1, tr("units.string") if delimited else tr("units.original"))
         fixed = ColumnCountMode(self.column_mode_combo.currentData()) is ColumnCountMode.FIXED
         character = DelimiterMode(self.delimiter_mode_combo.currentData()) is DelimiterMode.CHARACTER
-        for widget in (self.header_combo, self.column_mode_combo, self.delimiter_mode_combo, self.type_row):
+        for widget in (self.header_combo, self.column_mode_combo, self.delimiter_mode_combo):
             self.form.setRowVisible(widget, delimited)
         for widget in (self.column_count_edit, self.column_names_edit):
             self.form.setRowVisible(widget, delimited and fixed)
@@ -164,7 +168,8 @@ class ParsingTab(PresetTab):
 
     def _edit_rules(self):
         columns = self.calculations.columns or self.preview.preview_table.columns
-        if self.column_mode_combo.currentData() == ColumnCountMode.FIXED:
+        if (self.format_combo.currentData() == OutputFormat.CSV
+                and self.column_mode_combo.currentData() == ColumnCountMode.FIXED):
             columns = self.column_names_edit.toPlainText().splitlines() or columns
         dialog = RulesDialog(self, self.rules.path, self.rules.min_match_ratio, self.rules.null_on_mismatch,
                              columns=columns, mappings=self.rules.value_mappings)
@@ -188,7 +193,8 @@ class ParsingTab(PresetTab):
         self.column_names_edit.setPlainText("\n".join(names))
 
     def _calculation_columns(self):
-        if self.column_mode_combo.currentData() == ColumnCountMode.FIXED:
+        if (self.format_combo.currentData() == OutputFormat.CSV
+                and self.column_mode_combo.currentData() == ColumnCountMode.FIXED):
             self.calculations.columns = tuple(self.column_names_edit.toPlainText().splitlines())
         else:
             self.calculations.columns = ()

@@ -376,7 +376,7 @@ def test_preview_votes_beyond_limit_and_recollection_replaces_units(tmp_path):
     storage = StorageTarget(StorageMode.MEMORY, None)
     preset = collection_preset(raw, parsing=policy, storage=storage)
     try:
-        service.save_preset(preset)
+        preset = service.save_preset(preset)
         preview = service.preview(preset)
         assert len(preview.rows) == 500 and preview.total_rows == 501
         assert preview.units[0].category == "time" and preview.rows[0] == (60,)
@@ -384,7 +384,7 @@ def test_preview_votes_beyond_limit_and_recollection_replaces_units(tmp_path):
         service.collect(preset.id)
         other = collection_preset("value\n2km\n", id=preset.id, storage=storage,
                                   parsing=policy)
-        service.save_preset(other)
+        service.save_preset(replace(other, edit_token=preset.edit_token))
         assert service.collect(other.id).total_rows == 1
         path.write_text("{}", encoding="utf-8")
         with pytest.raises(CdwError) as err:

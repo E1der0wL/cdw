@@ -528,12 +528,19 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
         application.processEvents()
 
 
-def test_click_preview_header_retypes_cached_output_and_persists_by_name(application, desktop_service, tmp_path):
+@pytest.mark.parametrize(("fmt", "raw"), [
+    (OutputFormat.CSV, "id,duration\n001,1m\n003,2m"),
+    (OutputFormat.JSON, '{"id":["001","003"],"duration":["1m","2m"]}'),
+    (OutputFormat.NDJSON, '{"id":"001","duration":"1m"}\n{"id":"003","duration":"2m"}'),
+])
+def test_click_preview_header_retypes_cached_output_and_persists_by_name(application, desktop_service, tmp_path, fmt, raw):
     dialog = PresetEditor(desktop_service)
     dialog.name_edit.setText("manual")
     marker = tmp_path / "invocations.txt"
     dialog.cwd_edit.setText(str(tmp_path))
-    program = "open('invocations.txt','a').write('x');print('id,duration\\n001,1m\\n003,2m')"
+    dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(fmt))
+    assert dialog.infer_types_combo.itemText(1) == (tr("units.string") if fmt == OutputFormat.CSV else tr("units.original"))
+    program = f"open('invocations.txt','a').write('x');print({raw!r})"
     dialog.command_edit.setText(shlex.join((sys.executable, "-c", program)))
     dialog.show()
 
@@ -700,8 +707,9 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
             application.processEvents()
             assert window.grab().save(str(directory / "home.png"))
             window.show_page(PageId.SQL)
-        # A deletion applies only to the named open sheet.
-        window.page(PageId.SQL).sql_editor.setPlainText("DELETE FROM host_inventory")
+        # Editing another sheet must not overwrite its own SQL draft.
+        submitted_from = page.result_tabs.current_pane()
+        page.sql_editor.setPlainText("DELETE FROM host_inventory")
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)
         deleted = page.result_tabs.current_pane()
@@ -710,7 +718,11 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
         assert deleted.source_model.rowCount() == 5 and not deleted.dirty
         assert len(window.service.query(window.page(PageId.SQL).selected_preset_id,
                                         "SELECT * FROM source.host_inventory").rows) == 5
-        assert window.page(PageId.SQL).query_button.isEnabled()
+        assert deleted is not submitted_from
+        assert not page.sql_editor.toPlainText() and not page.query_button.isEnabled()
+        page.result_tabs.setCurrentWidget(submitted_from)
+        assert page.sql_editor.toPlainText() == "DELETE FROM host_inventory"
+        assert page.query_button.isEnabled()
     finally:
         wait_idle(application, window)
         window.close()
@@ -862,6 +874,8 @@ def test_literal_unique_column_names_belong_to_schema(application, desktop_servi
     try:
         dialog.destination.path_edit.setText(path)
         dialog.destination.load()
+        from test_task_plans import wait_for
+        wait_for(lambda: not dialog.destination.busy)
         combo = dialog.destination.conflict_combo
         assert combo.isVisible() and combo.currentData() == DuplicatePolicy.ERROR
         combo.setCurrentIndex(combo.findData(DuplicatePolicy.IGNORE))
@@ -882,10 +896,13 @@ def test_upload_rejects_unmanaged_or_missing_files(application, desktop_service,
     dialog = SaveDatabaseDialog(desktop_service)
     path = tmp_path / "sample.duckdb"
     dialog.destination.path_edit.setText(str(path))
+    from test_task_plans import wait_for
     dialog._save()
+    wait_for(lambda: not dialog.destination.busy)
     assert dialog.feedback.text() and not path.exists()
     desktop_service.create_database(path)
     dialog._save()
+    wait_for(lambda: not dialog.destination.busy)
     assert dialog.feedback.text() == tr("schema.empty")
     assert not dialog.destination.table_combo.count()
     assert not hasattr(dialog.destination, "write")

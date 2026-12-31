@@ -53,14 +53,14 @@ class InteractiveTasks:
             self.reservations.release(key)
 
     def run_source_task(self, task_id, preset_id=None, path=None, table=None, *, cancel=None, progress=None,
-                        parameters=None, extra_arguments=()):
+                        parameters=None, extra_arguments=(), expected_token=None):
         with self.tasks.history.record(task_id) as run:
             run.stage = "source"
-            return self._run_source(run, task_id, preset_id, path, table, cancel or threading.Event(),
+            task = self.tasks.get_task(task_id, expected_token=expected_token)
+            return self._run_source(run, task, preset_id, path, table, cancel or threading.Event(),
                                     progress, parameters, extra_arguments)
 
-    def _run_source(self, run, task_id, preset_id, path, table, cancel, progress, parameters, extra_arguments):
-        task = self.tasks.get_task(task_id)
+    def _run_source(self, run, task, preset_id, path, table, cancel, progress, parameters, extra_arguments):
         if task.plan or not task.requires_input or bool(preset_id) == bool(path):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.input"))
         if path:

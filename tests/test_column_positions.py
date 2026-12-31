@@ -11,9 +11,11 @@ from cdw.domain.contracts import CdwError
 from cdw.domain.plans import PlanSource, TaskPlan
 from cdw.domain.sheets import Grid
 from cdw.infrastructure.plan_engine import PlanEngine
+from cdw.infrastructure.runner import SubprocessRunner
+from cdw.infrastructure.parsers import OutputParser
 from cdw.ui.calculations import CalculationDialog
 from cdw.ui.pages.base import PageId
-from cdw.ui.plan_step import StepDialog
+from cdw.ui.sql_tools.dialog import StepDialog
 from test_calculations import EXPIRY, PY, calculated
 from test_result_workflow_ui import application, window
 from test_sql_editor import helper
@@ -55,7 +57,7 @@ def test_same_positions_dependencies_hidden_and_storage(service, tmp_path):
     result, schemas, _, _ = service.tasks.preview_plan(plan)
     assert result.columns == names and tuple(result.rows) == preview.rows
     assert schemas["s7"].hidden == {"result"}
-    engine = PlanEngine(service.get_preset, service.config)
+    engine = PlanEngine(service.get_preset, service.config, runner=SubprocessRunner(), parser=OutputParser())
     cancel = Event()
     path = tmp_path / "result.duckdb"
     engine.evaluate(plan, engine.capture(plan.sources, cancel), cancel, database=path)

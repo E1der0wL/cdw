@@ -302,6 +302,8 @@ def test_sheet_schema_and_direct_upload(application, window, tmp_path):
     def choose(dialog):
         dialog.destination.path_edit.setText(str(path))
         dialog.destination.path_edit.editingFinished.emit()
+        from test_task_plans import wait_for
+        wait_for(lambda: not dialog.destination.busy)
     modal(application, page.database_button.click, SaveDatabaseDialog, choose)
     idle(application, window)
     assert pane.dirty and pane.source_model.can_undo
@@ -367,6 +369,8 @@ def test_linked_table_is_unchanged_until_upload(application, window, tmp_path, m
     def choose(dialog):
         dialog.destination.path_edit.setText(str(path))
         dialog.destination.path_edit.editingFinished.emit()
+        from test_task_plans import wait_for
+        wait_for(lambda: not dialog.destination.busy)
         mode = dialog.destination.mode_combo
         mode.setCurrentIndex(mode.findData(WriteMode.REPLACE))
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)

@@ -155,6 +155,15 @@ def _list_column(column, spec, rules, policy, mappings):
 
 def _convert_column(column, rules, policy, mappings):
     kind = policy.column_types.get(column.name)
+    if column.dtype != pl.String:
+        # JSON readers already supply typed scalars and nested arrays/objects.
+        # Only reinterpret scalars when an override or a matching mapping asks for it.
+        if column.dtype.is_nested() or (kind is None and not mappings):
+            return column, None
+        text = column.cast(pl.String)
+        if kind is None and not text.is_in(list(mappings)).any():
+            return column, None
+        column = text
     if isinstance(kind, ListSpec):
         return _list_column(column, kind, rules, policy, mappings)
     if kind == "string" and not mappings:
