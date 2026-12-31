@@ -607,7 +607,7 @@ def test_collect_arguments_into_two_tables(application, window):
         assert page.result_tabs.current_pane().current_result().rows[0][0] == "user " + str(i)
     assert {t.display_name: t.preset_id for t in s.workspace_tables()} == {"jobs1": p.id, "jobs2": p.id}
     assert s.query(p.id, "select who from source.jobs1").rows == (("user 1",),)
-    assert page.schema_tree.topLevelItem(0).childCount() >= 2
+    assert page.schema_tree.preset_items[p.id].childCount() == 2
 
 
 def test_task_inputs_distinct_and_restored(application, window, tmp_path):

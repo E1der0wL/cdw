@@ -54,8 +54,11 @@ class PresetEditor(WorkspaceEditor):
                 self.parsing.encoding_edit.text(), self.parsing.inputs(), self.parsing.rules)
 
     def _build_tabs(self, preset):
-        self.command = CommandTab(preset, theme=self.theme)
+        self.command = CommandTab(preset, theme=self.theme, environments=getattr(self.service, "environments", None))
         self.parsing = ParsingTab(preset, theme=self.theme)
+        self.parsing.calculations.environments = self.command.picker.repository
+        self.parsing.calculations.inherit = self.command.picker.effective_environment
+        self.environment_picker = self.command.picker
         self.command_page = self._add_tab(self.command, tr("collection.preset.command_tab"))
         self.parsing_page = self._add_tab(self.parsing, tr("collection.preset.parsing_tab"))
         self.parsing.conversion_changed.connect(self._refresh_conversion)
@@ -79,8 +82,7 @@ class PresetEditor(WorkspaceEditor):
     def _candidate(self, *, preview=False):
         try:
             inputs = PresetInputs(
-                name=self.name_edit.text(), command=self.command_edit.command(), directory=self.cwd_edit.text(),
-                environment=self.environment_editor.environment(),
+                name=self.name_edit.text(), command=self.command_edit.command(), **self.environment_picker.options(),
                 encoding=self.parsing.encoding_edit.text(), parsing=self.parsing.inputs(),
             )
             candidate = inputs.build(self._preset_id, preview=preview)
@@ -140,7 +142,8 @@ class PresetEditor(WorkspaceEditor):
             self._preview_result = None
         self._preview_controller.start(candidate, previous)
         self._set_preview_running(True)
-        self.busy_overlay.present(tr("busy.preview") if previous is None else tr("busy.parse"), previous is None)
+        self.busy_overlay.present(tr("busy.preview") if previous is None else tr("busy.parse"), previous is None or
+                                  any(s.mode == "command" for s in candidate.parsing.calculations))
         self.preview_panel.begin(reinterpret=previous is not None)
         self.tabs.setCurrentWidget(self.parsing_page)
         QTimer.singleShot(0, self, lambda: self.parsing_page.ensureWidgetVisible(self.preview_panel))

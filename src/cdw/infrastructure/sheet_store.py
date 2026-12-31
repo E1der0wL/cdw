@@ -55,26 +55,36 @@ def materialize(db, table, ordinal, grid, *, check_cancel=None):
             db.execute(f"INSERT INTO {table} SELECT * FROM {alias}")
 
 
-def _calculated_chunks(grid, spec, title):
+def _calculated_chunks(grid, spec, title, context=None):
     grid = replace(grid, fields=grid.calculation_fields, helpers=())
     needed = inputs(spec)
     refs = [i for i, f in enumerate(grid.fields) if f.name.casefold() in needed]
     fields = [f"CAST(c{i} AS {column_type(grid.fields[i].dtype)}) AS {qi(grid.fields[i].name)}" for i in refs]
     # A dummy input keeps constants at one value per row, even without references.
     projection = ", ".join(fields) or f"pos AS {qi('_row_' + uuid4().hex)}"
-    context = CalculationContext(title)
+    context = context or CalculationContext(title)
     with private_engine() as db:
         offset = 0
+        command_inputs = []
         for data in chunks(grid, refs):
+            if context.cancel is not None and context.cancel.is_set():
+                raise CdwError(ErrorCode.CANCELLED)
             with batch(db, data) as alias:
                 table = db.execute(f"SELECT {projection} FROM {alias}").fetch_arrow_table()
+            if spec.mode == "command":
+                # Keep only the referenced columns. One distinct set spans all sheet batches.
+                command_inputs.append(table)
+                continue
             result = calculate_table(db, table, spec, context, offset)
             yield from result.column(-1).chunks
             offset += table.num_rows
+        if command_inputs:
+            result = calculate_table(db, pa.concat_tables(command_inputs), spec, context)
+            yield from result.column(-1).chunks
 
 
-def _calculated_values(grid, spec, title):
-    for chunk in _calculated_chunks(grid, spec, title):
+def _calculated_values(grid, spec, title, context):
+    for chunk in _calculated_chunks(grid, spec, title, context):
         yield from chunk.to_pylist()
 
 
@@ -93,13 +103,13 @@ def _place_output(grid, spec):
     return grid.columns(fields)
 
 
-def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=None, title=""):
+def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=None, title="", context=None):
     if calculation and calculation.dtype == AUTO_TYPE:
         # Keep only the new column between batches. Resolve ambiguous units
         # once across all rows before constructing the typed sheet field.
         try:
             raw = replace(calculation, dtype="VARCHAR")
-            parts = list(_calculated_chunks(grid, raw, title))
+            parts = list(_calculated_chunks(grid, raw, title, context))
             values, _ = interpret_calculated(pa.chunked_array(parts, type=pa.string()), calculation)
             del parts
             resolved = str(db.from_arrow(pa.table({"v": values})).types[0])
@@ -121,7 +131,7 @@ def transform(db, grid, name, dtype, col=None, expression=None, *, calculation=N
         return output
     try:
         spec = calculation or Calculation(name, dtype, "formula", expression)
-        output = output.write(range(len(grid)), [len(grid.fields)], [_calculated_values(grid, spec, title)])
+        output = output.write(range(len(grid)), [len(grid.fields)], [_calculated_values(grid, spec, title, context)])
         return _place_output(output, spec)
     except (ValueError, duckdb.Error) as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc

@@ -10,7 +10,7 @@ from qtpy.QtWidgets import QAbstractItemView, QStyle, QStyleOptionTab, QTabBar
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.sheets import blank
 from cdw.domain.sql_names import unique_name, valid_name
-from cdw.domain.workspace import EditorSheet, QuerySnapshot
+from cdw.domain.workspace import EditorSheet, EditorTables, QuerySnapshot
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant
@@ -32,6 +32,8 @@ class ResultTab(ResultTablePane):
 
     def __init__(self, snapshot, parent=None, *, theme=None):
         self.snapshot = snapshot
+        self.source = ""
+        self.label = ""
         self.sheet_key = snapshot.id
         self.preset_inputs = ()
         super().__init__(snapshot.result, parent, theme=theme)
@@ -65,7 +67,7 @@ class ResultTab(ResultTablePane):
 
     def confirm_discard(self):
         return not self.dirty or CdwMessageBox.question(
-            self, CdwMessageBox.Action.DISCARD, tr("data.unsaved")) == CdwMessageBox.Yes
+            self, CdwMessageBox.Action.DISCARD, tr("data.unsaved").format(name=self.label)) == CdwMessageBox.Yes
 
 
 class ResultCloseButton(CdwButton):
@@ -134,6 +136,8 @@ class QueryResultsTabs(CdwTabWidget):
     def __init__(self, *args, theme=None, **kwargs):
         super().__init__(*args, theme=theme, **kwargs)
         self._last_data = None
+        self._tables = {}
+        self.catalog = ()
         self.currentChanged.connect(self._remember_data)
         self.tabBarDoubleClicked.connect(self.rename_sheet)
         self.setMovable(True)
@@ -161,7 +165,7 @@ class QueryResultsTabs(CdwTabWidget):
 
     def rename_sheet(self, index):
         pane = self.widget(index)
-        if not isinstance(pane, ResultTab):
+        if not isinstance(pane, ResultTab) or pane.source:
             return
         dialog = ResultActionDialog(tr("sheet.tab_name"), self, theme=self.theme, compact_form=True)
         edit = CdwLineEdit(self.tabBar().tabData(index), theme=self.theme)
@@ -170,14 +174,14 @@ class QueryResultsTabs(CdwTabWidget):
 
         def apply():
             name = edit.text().strip()
-            used = {self.tabBar().tabData(i).casefold() for i in range(self.count())
-                    if i != self.indexOf(pane) and self.tabBar().tabData(i)}
+            used = {n.casefold() for n in self._used_names(pane)}
             if not valid_name(name):
                 dialog.feedback.setText(tr("sql.invalid_name"))
                 return
             if name in used:
                 dialog.feedback.setText(tr("sheet.tab_used"))
                 return
+            pane.label = name
             self.tabBar().setTabData(index, name)
             self.setTabText(index, name.replace("&", "&&") + (" *" if pane.dirty else ""))
             self.pendingChanged.emit()
@@ -188,10 +192,19 @@ class QueryResultsTabs(CdwTabWidget):
         dialog.exec()
         dialog.deleteLater()
 
-    def _available_label(self, title):
-        # Tab data follows a moved tab and excludes its unsaved-edit marker.
-        bar = self.tabBar()
-        return unique_name(title, (bar.tabData(index) for index in range(bar.count())))
+    def _used_names(self, exclude=None):
+        for pane in self._tables.values():
+            if pane is not exclude:
+                yield pane.label
+        for index in range(self.count()):
+            if isinstance(self.widget(index), PendingTab):
+                yield self.tabBar().tabData(index)
+        for table in self.catalog:
+            if not exclude or table.name != exclude.source:
+                yield table.display_name
+
+    def _available_label(self, title, pane=None):
+        return unique_name(title, self._used_names(pane))
 
     def _remember_data(self):
         if pane := self.current_pane():
@@ -200,10 +213,18 @@ class QueryResultsTabs(CdwTabWidget):
     def data_panes(self):
         return [self.widget(i) for i in range(self.count()) if isinstance(self.widget(i), ResultTab)]
 
+    def retained(self):
+        return tuple(self._tables.values())
+
+    def table(self, name):
+        return next((p for p in self.retained() if (p.source or p.label) == name), None)
+
+    def sql_tables(self):
+        return EditorTables(self.catalog, self.editor_sheets())
+
     def editor_sheets(self, bindings=None):
-        sheets = tuple(EditorSheet(self.tabBar().tabData(self.indexOf(p)), p.snapshot, p.source_model.grid,
-                                   p.sheet_key, p.preset_inputs)
-                       for p in self.data_panes() if self.tabBar().tabData(self.indexOf(p)))
+        sheets = tuple(EditorSheet(p.label, p.snapshot, p.source_model.grid,
+                                   p.sheet_key, p.preset_inputs, p.source) for p in self.retained())
         if bindings is None:
             return sheets
         # Never substitute an unrelated tab that has reused a closed sheet's name.
@@ -259,11 +280,39 @@ class QueryResultsTabs(CdwTabWidget):
         self.tabBar().setTabButton(index, QTabBar.RightSide, close)
         self.setCurrentIndex(index)
 
+    def show_table(self, pane):
+        index = self.indexOf(pane)
+        if index < 0:
+            title = pane.label + (" *" if pane.dirty else "")
+            index = self.addTab(pane, self._tab_icon(pane, self.theme.current), title)
+            self.tabBar().setTabData(index, pane.label)
+            self._add_close(index, pane)
+        else:
+            self.setCurrentIndex(index)
+        return pane
+
+    def hide_table(self, pane):
+        pane.output_grid()
+        if self._last_data is pane:
+            self._last_data = None
+        index = self.indexOf(pane)
+        if index >= 0:
+            self.removeTab(index)
+
     def add_snapshot(self, snapshot):
-        label = self._available_label(snapshot.title or self.UNTITLED_RESULT)
+        if existing := self._tables.get(snapshot.id):
+            return self.show_table(existing)
         pane = ResultTab(snapshot, theme=self.theme)
-        index = self.addTab(pane, self._tab_icon(pane, self.theme.current), label.replace("&", "&&"))
-        self.tabBar().setTabData(index, label)
+        pane.source = snapshot.source_name or next(
+            (t.name for t in self.catalog if snapshot.whole_table and
+             snapshot.editable_table in (t.name, t.quoted_name)), "")
+        if pane.source and self.table(pane.source):
+            # An explicit "open latest" during conflict review must not replace the edited grid.
+            pane.source = ""
+            pane.snapshot = replace(snapshot, source_name="", editable_file="", editable_table="",
+                                    main_table="", whole_table=False)
+        pane.label = self._available_label(snapshot.title or self.UNTITLED_RESULT, pane)
+        self._tables[snapshot.id] = pane
 
         def modified():
             indicator = " *" if pane.dirty else ""
@@ -272,26 +321,29 @@ class QueryResultsTabs(CdwTabWidget):
                 self.setTabText(index, self.tabBar().tabData(index).replace("&", "&&") + indicator)
             self.pendingChanged.emit()
         pane.source_model.pendingChanged.connect(modified)
-        self._add_close(index, pane)
+        self.show_table(pane)
         self.added.emit(pane)
         return pane
 
     def remove_snapshot(self, snapshot_id):
-        for index in range(self.count()):
-            pane = self.widget(index)
-            if isinstance(pane, ResultTab) and pane.snapshot.id == snapshot_id:
-                if self._last_data is pane:
-                    self._last_data = None
-                self.removeTab(index)
-                self.pendingChanged.emit()
-                if hasattr(pane, "sheet_actions"):
-                    pane.sheet_actions.handle.actions = None
-                    pane.sheet_actions = None
-                pane.deleteLater()
-                return
+        if pane := self._tables.pop(snapshot_id, None):
+            self.hide_table(pane)
+            self.pendingChanged.emit()
+            if hasattr(pane, "sheet_actions"):
+                pane.sheet_actions.handle.actions = None
+                pane.sheet_actions = None
+            pane.deleteLater()
 
     def file_panes(self, path):
-        return [p for p in self.data_panes() if p.snapshot.editable_file == path]
+        return [p for p in self.retained() if p.snapshot.editable_file == path]
+
+    def unlink(self, pane):
+        pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="", executed_sql="",
+                                source_name="", main_table="", whole_table=False)
+        pane.source = ""
+        pane.preset_inputs = ()
+        pane.preset_id = None
+        self.pendingChanged.emit()
 
     def rename_table(self, path, previous, name):
         for pane in self.file_panes(path):
@@ -299,13 +351,15 @@ class QueryResultsTabs(CdwTabWidget):
                 continue
             original = pane.snapshot
             pane.snapshot = original.renamed(name)
+            pane.source = pane.snapshot.source_name
             if (pane.snapshot.editor_sql and hasattr(pane, "sql_buffer")
                     and pane.sql_buffer.document.toPlainText() == original.editor_sql):
                 pane.sql_buffer.reset_query(pane.snapshot.editor_sql)
             index = self.indexOf(pane)
-            if self.tabBar().tabData(index) != previous:
+            label = self._available_label(name, pane)
+            pane.label = label
+            if index < 0:
                 continue
-            label = self._available_label(name)
             self.tabBar().setTabData(index, label)
             self.setTabText(index, label + (" *" if pane.dirty else ""))
 
@@ -313,10 +367,10 @@ class QueryResultsTabs(CdwTabWidget):
 
     def detach_database(self, path):
         for pane in self.file_panes(path):
-            pane.snapshot = replace(pane.snapshot, editable_file="", editable_table="", executed_sql="")
+            self.unlink(pane)
 
     def confirm_discard(self):
-        return all(self.widget(i).confirm_discard() for i in range(self.count()))
+        return all(p.confirm_discard() for p in (*self.retained(), *self.properties_tabs()))
 
     def current_pane(self):
         pane = self.currentWidget()

@@ -77,13 +77,16 @@ def validate_query(db, sql):
 
 
 def build_plan_engine(metadata, config, file_store=None, *, runner=None, parser=None):
+    environments = metadata.environments
+    runner = runner if runner is not None else SubprocessRunner()
     return PlanEngine(metadata.get_preset, config, file_store, metadata.sql_presets,
-                      runner=runner if runner is not None else SubprocessRunner(),
-                      parser=parser if parser is not None else OutputParser())
+                      runner=runner, environments=environments,
+                      parser=parser if parser is not None else OutputParser(environments=environments, runner=runner))
 
 
 class PlanEngine:
-    def __init__(self, get_preset, config, file_store=None, sql_presets=None, *, runner, parser):
+    def __init__(self, get_preset, config, file_store=None, sql_presets=None, *, runner, parser, environments=None):
+        self.environments = environments
         self.sql_presets = sql_presets
         self.get_preset = get_preset
         self.config = config
@@ -120,10 +123,14 @@ class PlanEngine:
                     frames[key] = db.execute(sql).fetch_arrow_table()
             elif source.preset_id:
                 preset = self.get_preset(source.preset_id).bind(source.parameters, extra_arguments=source.extra_arguments)
+                if preset.environment_id:
+                    preset = self.environments.bind(preset)
                 rules = self.parser.load_rules(preset)
                 output = self.runner.run(preset.command, cancel)
                 check(cancel)
-                frame, _ = self.parser.parse_with_units(output.stdout, preset, rules, run_id=run_id, started=started)
+                options = {"cancel": cancel} if any(s.mode == "command" for s in preset.parsing.calculations) else {}
+                frame, _ = self.parser.parse_with_units(output.stdout, preset, rules, run_id=run_id,
+                                                        started=started, **options)
                 frames[key] = input_table(frame)
             elif self.file_store is not None:
                 frames[key] = self.file_store.read_arrow(source.path, source.schema, source.table, source.table_id)
@@ -213,7 +220,7 @@ class PlanEngine:
         return query, prefix + query if generated else ""
 
     def evaluate(self, plan, inputs, cancel, *, preview=False, saving=None, source_index=0, database=None,
-                 schema_only=False, run_id=None, clock=None, required=None):
+                 schema_only=False, run_id=None, clock=None, required=None, command_progress=None):
         started = time.monotonic()
         with computing(cancel, database) as db:
             schemas = {} if preview else None
@@ -222,7 +229,10 @@ class PlanEngine:
                 db.register(alias, table)
                 if preview:
                     schemas[alias] = relation_schema(db.sql(f"SELECT * FROM {col(alias)}"))
-            context = CalculationContext(plan.sources[source_index].alias)
+            context = CalculationContext(plan.sources[source_index].alias, cancel=cancel, runner=self.runner,
+                                         environments=self.environments, command_progress=command_progress)
+            if self.environments is not None:
+                context.environment = self.environments.launch
             if run_id:
                 context.run_id = run_id
             if clock:

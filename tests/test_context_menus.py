@@ -52,7 +52,7 @@ def test_common_frame_and_native_editor_commands(application):
         edit.deleteLater()
 
 
-def test_sheet_headers_cells_and_tab_discard(application, window, monkeypatch):
+def test_sheet_headers_cells_and_tab_close_retains_edits(application, window, monkeypatch):
     tabs = window.page(PageId.SQL).result_tabs
     first = tabs.new_sheet()
     first.sheet_actions.append_row()
@@ -71,8 +71,12 @@ def test_sheet_headers_cells_and_tab_discard(application, window, monkeypatch):
     assert not seen[1][1][tr("sheet.left")]
     assert tr("sheet.above") in seen[2][1]
     assert tr("sheet.tab_name") in seen[3][1]
-    assert questions and tabs.currentWidget() is first
+    assert not questions and tabs.indexOf(first) == -1
+    assert first in tabs.retained() and first.dirty
     assert tabs.indexOf(second) >= 0
+    assert not tabs.confirm_discard() and len(questions) == 1
+    assert tabs.show_table(first) is first and tabs.currentWidget() is first
+    assert first.dirty
 
 
 def test_task_sources_steps_and_preview(application, window, sources, monkeypatch):

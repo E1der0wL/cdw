@@ -28,18 +28,26 @@ def query_to_dict(result: QueryResult) -> dict[str, Any]:
 
 
 def preset_to_dict(preset: Preset, *, include_environment: bool = True) -> dict[str, Any]:
+    parsing = preset.parsing.to_dict()
+    if not include_environment:
+        for spec in parsing["calculations"]:
+            if spec["mode"] == "command":
+                spec["expression"].pop("changes", None)
+                spec["expression"].pop("environment_id", None)
     return {
         "version": PRESET_FORMAT_VERSION,
         "id": preset.id, "name": preset.name, "executable": preset.executable,
         "arguments": list(preset.arguments),
         **({"parameters": [asdict(p) for p in preset.parameters]} if preset.parameters else {}),
         **({"tokens": [asdict(t) for t in preset.tokens]} if preset.tokens else {}),
+        **({"environment_id": preset.environment_id, "removed_variables": list(preset.removed_variables)}
+           if preset.environment_id and include_environment else {}),
         "working_directory": preset.working_directory,
         "environment": dict(preset.environment) if include_environment else {},
         "output_format": preset.output_format.value, "encoding": preset.encoding,
         "csv_delimiter": preset.csv_delimiter,
         "table_name": preset.table_name,
-        "parsing": preset.parsing.to_dict(),
+        "parsing": parsing,
     }
 
 
@@ -49,7 +57,7 @@ def preset_from_dict(data: dict[str, Any]) -> Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, UNSUPPORTED_VERSION_MESSAGE)
         if not isinstance(data["arguments"], list):
             raise CdwError(ErrorCode.INVALID_PRESET, INVALID_ARGUMENTS_MESSAGE)
-        if set(data) - {"parameters", "tokens", "table_name"} != {
+        if set(data) - {"parameters", "tokens", "table_name", "environment_id", "removed_variables"} != {
             "version", "id", "name", "executable", "arguments", "working_directory", "environment",
             "output_format", "encoding", "csv_delimiter", "parsing",
         } or any("id" not in item for item in data.get("parameters", ())):
@@ -57,6 +65,7 @@ def preset_from_dict(data: dict[str, Any]) -> Preset:
         return Preset(
             id=data["id"], name=data["name"], executable=data["executable"],
             arguments=tuple(data["arguments"]), working_directory=data["working_directory"],
+            environment_id=data.get("environment_id", ""), removed_variables=data.get("removed_variables", ()),
             environment=data["environment"], output_format=OutputFormat(data["output_format"]),
             encoding=data["encoding"], csv_delimiter=data["csv_delimiter"],
             storage=StorageTarget(StorageMode.MEMORY, None), table_name=data.get("table_name", data["name"]),

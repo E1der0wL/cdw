@@ -13,6 +13,8 @@ from cdw.domain.contracts import CdwError
 from cdw.domain.temporal import DATE_PARTS, TEMPORAL_FIELDS, TEMPORAL_INFO, TEMPORAL_TYPES, TIME_PARTS
 from cdw.i18n import tr
 from cdw.ui.calculation_operations import DateOffset, OperationFields, option_box
+from cdw.ui.column_command import ColumnCommandEdit
+from cdw.ui.execution_environments import EnvironmentPicker
 from cdw.ui.column_values import CombinationFields, ConditionFields, RegexFields
 from cdw.ui.formatting import TEMPORAL_LABELS
 from cdw.ui.design.icons import IconName
@@ -28,10 +30,10 @@ from cdw.ui.widgets import (
 
 GROUPS = {"operation": tr("calc.operation"), "concat": tr("calc.concat"), "condition": tr("calc.condition"),
           "value": tr("calc.value"), "advanced": tr("calc.advanced")}
-SUBMODES = {"value": ("fixed", "info", "env"), "advanced": ("sql", "formula", "python")}
+SUBMODES = {"value": ("fixed", "info", "env"), "advanced": ("sql", "formula", "python", "command")}
 MODES = {"operation": tr("calc.operation"), "sql": "SQL", "concat": tr("calc.concat"), "condition": tr("calc.condition"),
          "date": tr("calc.date"), "formula": tr("calc.formula"), "fixed": tr("calc.fixed"),
-         "python": "Python", "info": tr("calc.info"), "env": tr("calc.environment")}
+         "command": tr("collection.preset.command_tab"), "python": "Python", "info": tr("calc.info"), "env": tr("calc.environment")}
 INFO = {field.info_key: tr("calc.run_value").format(label=TEMPORAL_LABELS[field.kind])
         for field in TEMPORAL_FIELDS}
 INFO.update(id=tr("calc.id"), table=tr("calc.table"), host=tr("calc.host"), user=tr("calc.user"))
@@ -109,7 +111,8 @@ class PositionField(CdwWidget):
 
 
 class CalculationFields:
-    def __init__(self, form, columns, theme, initial=None, *, runtime=True, sample=None):
+    def __init__(self, form, columns, theme, initial=None, *, runtime=True, sample=None, environments=None):
+        self.environments = environments
         self.form = form
         self.sample = sample
         self.columns = tuple(columns)
@@ -179,13 +182,19 @@ class CalculationFields:
         self.controls = {"regex": self.regex, "sql": self.sql, "formula": self.formula, "python": self.python,
                          "fixed": self.fixed, "info": self.info, "date": self.date_row, "env": self.env,
                          "concat": self.concat}
-        labels = {"date": tr("calc.period"), "regex": tr("calc.pattern"),
+        if runtime:
+            self.command = ColumnCommandEdit(self.types, theme=theme)
+            self.controls["command"] = self.command
+        labels = {"command": tr("collection.preset.command_tab"), "date": tr("calc.period"), "regex": tr("calc.pattern"),
                   "info": tr("calc.value"), "fixed": tr("calc.value"), "env": tr("calc.environment")}
         for key, widget in self.controls.items():
             if widget is self.concat:
                 self.concat.add_to(form)
             else:
                 form.addRow(labels.get(key, tr("sheet.expression")), widget)
+        if runtime:
+            self.environment_picker = EnvironmentPicker(self.environments, theme=theme)
+            form.addRow(tr("execution.title"), self.environment_picker)
         form.addRow(tr("calc.value"), self.operand)
         self.preview = OptionValue("", theme=theme)
         self.preview.setTextFormat(Qt.RichText)
@@ -209,6 +218,12 @@ class CalculationFields:
         self.mode.setCurrentIndex(self.mode.findData("operation" if group in ("date", "regex") else group))
         if spec.mode == "info":
             self.info.setCurrentIndex(self.info.findData(spec.expression))
+        elif spec.mode == "command":
+            self.command.load_command(spec.expression)
+            self.environment_picker.changes = spec.expression.changes
+            identifier = spec.expression.environment_id
+            if identifier or spec.expression.changes.variables or spec.expression.changes.removed or spec.expression.changes.directory:
+                self.environment_picker.select(identifier)
         elif spec.mode in ("python", "sql"):
             self.controls[spec.mode].setPlainText(spec.expression)
         elif spec.mode in ("fixed", "env", "formula"):
@@ -253,6 +268,8 @@ class CalculationFields:
         for picker, name in zip(pickers, selected_names):
             picker.setCurrentText(name if name in self.columns else "")
         self.sql.set_catalog({("input",): self.columns})
+        if self.runtime:
+            self.command.columns = self.types
         self.operation.set_columns(self.types)
         self._sync()
         self._condition_type()
@@ -289,6 +306,8 @@ class CalculationFields:
         self.form.setRowVisible(self.source_row, group == "operation")
         self.form.setRowVisible(self.operator, group == "operation")
         self.condition.set_visible(mode == "condition")
+        if self.runtime:
+            self.form.setRowVisible(self.environment_picker, mode == "command")
         for key, widget in self.controls.items():
             self.form.setRowVisible(widget, key == mode)
         if mode == "operation":
@@ -331,6 +350,7 @@ class CalculationFields:
         return self.source.currentText().strip()
 
     VALUE_READERS = MappingProxyType({
+        "command": lambda form, opts: form.command.value(form.environment_picker),
         "operation": lambda form, opts: form.operation.value(),
         "regex": _regex_value,
         "date": _date_value,
@@ -359,9 +379,9 @@ class CalculationFields:
 
 
 class CalculationDialog(ResultActionDialog):
-    def __init__(self, parent, columns, initial=None, *, sample=None):
+    def __init__(self, parent, columns, initial=None, *, sample=None, environments=None):
         super().__init__(tr("plan.calculate"), parent, theme=parent.theme, first_section=tr("calc.settings"))
-        self.fields = CalculationFields(self.form, columns, parent.theme, initial, sample=sample)
+        self.fields = CalculationFields(self.form, columns, parent.theme, initial, sample=sample, environments=environments)
         self.spec = None
         self.finish(tr("plan.apply") if initial else tr("common.add"), self._submit,
                     icon=IconName.CHECK if initial else IconName.ADD)

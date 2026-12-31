@@ -45,6 +45,8 @@ class CalculationList(CdwWidget):
     def __init__(self, specs, *, theme):
         super().__init__(theme=theme)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.environments = None
+        self.inherit = None
         self.specs = tuple(specs)
         self.columns = ()
         self.types = {}
@@ -133,7 +135,9 @@ class CalculationList(CdwWidget):
         if not self.has_preview:
             names = dict.fromkeys(names, "")
         columns = CalculationSchema(names, hidden=(spec.name for spec in items[:stop] if spec.hidden))
-        dialog = CalculationDialog(self, columns, items[index] if index >= 0 else None, sample=self.sample)
+        dialog = CalculationDialog(self, columns, items[index] if index >= 0 else None, sample=self.sample,
+                                   environments=self.environments)
+        dialog.fields.environment_picker.inherit = self.inherit
         try:
             if dialog.exec():
                 items[stop:stop + 1] = [dialog.spec]

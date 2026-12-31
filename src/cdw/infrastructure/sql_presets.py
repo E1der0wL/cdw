@@ -133,12 +133,29 @@ def _match(reference, available):
     return candidates[0]
 
 
+def validate_table_functions(parsed):
+    """Workspace queries may generate rows but cannot look up another table by string or path."""
+    pending = [parsed]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            if item.get("type") == "TABLE_FUNCTION":
+                function = item["function"].get("function_name", "").casefold()
+                if function not in {"range", "generate_series", "unnest", "repeat", "repeat_row",
+                                    "json_each", "json_tree", "histogram", "histogram_values"}:
+                    raise CdwError(ErrorCode.INVALID_QUERY, tr("data.open_target"))
+            pending.extend(item.values())
+
+
 def query_references(sql):
     """Parse only. Use a private cursor so a readiness check cannot consume another result."""
     try:
         with duckdb.default_connection().cursor() as cursor:
             parsed = json.loads(cursor.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
         if not parsed.get("error"):
+            validate_table_functions(parsed)
             return tuple(_reference(node) for node in _tables(parsed))
     except (duckdb.Error, RecursionError):
         pass
@@ -153,40 +170,45 @@ def resolve_query(sql, available, *, remap=None, reserved=None):
     """Return unique physical inputs in SQL order and a catalog-bound SELECT."""
     try:
         with duckdb.connect(config=DuckDBSession.CONNECTION_OPTIONS) as db:
-            statements = db.extract_statements(sql)
-            if len(statements) != 1 or statements[0].type.name != "SELECT":
-                raise CdwError(ErrorCode.INVALID_QUERY, tr("sqlpreset.select"))
-            parsed = json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
-            if parsed.get("error"):
-                raise CdwError(ErrorCode.INVALID_QUERY, parsed.get("error_message", ""))
-            if reserved is not None:
-                reserved.update(_cte_names(parsed))
-            used = {}
-            rewrite = False
-            qualifiers = {}
-            tables = sorted(_tables(parsed), key=lambda n: n["query_location"])
-            for node in tables:
-                catalog, schema, table = _reference(node)
-                source = _match((catalog, schema, table), available)
-                used[source.parts] = source
-                if remap and source.parts in remap:
-                    dest = remap[source.parts]
-                    if not node.get("alias") and (dest[-1] != node["table_name"] or schema or catalog):
-                        parts = tuple(part.casefold() for part in source.parts)
-                        qualifiers[id(node)] = (parts, node["table_name"])
-                    if (catalog, schema, table) != dest:
-                        node["catalog_name"], node["schema_name"], node["table_name"] = dest
-                        rewrite = True
-                elif not catalog:
-                    node["catalog_name"], node["schema_name"], node["table_name"] = source.parts
-                    rewrite = True
-            if qualifiers:
-                explicit = {node["alias"].casefold() for node in tables if node.get("alias")}
-                _shorten_qualifiers(parsed, qualifiers, explicit, {})
-            bound = db.execute("SELECT json_deserialize_sql(?)", [json.dumps(parsed)]).fetchone()[0] if rewrite else sql
-            return tuple(used.values()), query_body(bound)
+            return bind_select(db, sql, available, remap=remap, reserved=reserved)
     except duckdb.Error as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, str(exc)) from exc
+
+
+def bind_select(db, sql, available, *, remap=None, reserved=None, parsed=None):
+    """Bind on an existing connection, optionally reusing the editor's parsed SELECT."""
+    statements = db.extract_statements(sql)
+    if len(statements) != 1 or statements[0].type.name != "SELECT":
+        raise CdwError(ErrorCode.INVALID_QUERY, tr("sqlpreset.select"))
+    parsed = parsed or json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+    if parsed.get("error"):
+        raise CdwError(ErrorCode.INVALID_QUERY, parsed.get("error_message", ""))
+    if reserved is not None:
+        reserved.update(_cte_names(parsed))
+    used = {}
+    rewrite = False
+    qualifiers = {}
+    tables = sorted(_tables(parsed), key=lambda n: n["query_location"])
+    for node in tables:
+        catalog, schema, table = _reference(node)
+        source = _match((catalog, schema, table), available)
+        used[source.parts] = source
+        if remap and source.parts in remap:
+            dest = remap[source.parts]
+            if not node.get("alias") and (dest[-1] != node["table_name"] or schema or catalog):
+                parts = tuple(part.casefold() for part in source.parts)
+                qualifiers[id(node)] = (parts, node["table_name"])
+            if (catalog, schema, table) != dest:
+                node["catalog_name"], node["schema_name"], node["table_name"] = dest
+                rewrite = True
+        elif not catalog:
+            node["catalog_name"], node["schema_name"], node["table_name"] = source.parts
+            rewrite = True
+    if qualifiers:
+        explicit = {node["alias"].casefold() for node in tables if node.get("alias")}
+        _shorten_qualifiers(parsed, qualifiers, explicit, {})
+    bound = db.execute("SELECT json_deserialize_sql(?)", [json.dumps(parsed)]).fetchone()[0] if rewrite else sql
+    return tuple(used.values()), query_body(bound)
 
 
 def task_query(sql, available):

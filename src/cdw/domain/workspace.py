@@ -47,6 +47,7 @@ class QuerySnapshot:
     executed_sql: str = ""
     from_editor: bool = False
     sheet_inputs: tuple[tuple[str, str], ...] = ()
+    source_name: str = ""
 
     @property
     def editor_sql(self):
@@ -61,7 +62,8 @@ class QuerySnapshot:
         direct = not self.from_editor or self.executed_sql.strip().removesuffix(";") in (
             f"SELECT * FROM {previous}", f"SELECT * FROM {self.editable_table}")
         sql = f"SELECT * FROM {display_qualified(catalog, 'main', name)};" if direct else ""
-        return replace(self, title=name, main_table=name, editable_table=table, executed_sql=sql)
+        return replace(self, title=name, main_table=name, editable_table=table, executed_sql=sql,
+                       source_name=display_qualified(catalog, "main", name))
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +74,11 @@ class EditorSheet:
     # Stable across reloads, unlike the backing DuckDB snapshot.
     key: str = ""
     preset_inputs: tuple[tuple[str, str], ...] = ()
+    source: str = ""
+
+    @property
+    def parts(self):
+        return "temp", "main", self.name
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,5 +110,25 @@ class WorkspaceTable:
     table_id: str = ""
 
     @property
+    def parts(self):
+        return catalog_name(self.storage_key), self.schema_name, self.display_name
+
+    @property
     def quoted_name(self):
-        return ".".join(map(quote_identifier, (catalog_name(self.storage_key), self.schema_name, self.display_name)))
+        return ".".join(map(quote_identifier, self.parts))
+
+
+@dataclass(frozen=True, slots=True)
+class EditorTables:
+    """Only panel tables are SQL inputs. Open and closed views share the same grid."""
+    tables: tuple[WorkspaceTable, ...]
+    sheets: tuple[EditorSheet, ...]
+
+    @property
+    def available(self):
+        return (*self.tables, *(s for s in self.sheets if not s.source))
+
+    def sheet_for(self, source):
+        if isinstance(source, EditorSheet):
+            return source
+        return next((s for s in self.sheets if s.source == source.name), None)

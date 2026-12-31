@@ -24,7 +24,8 @@ class SheetPrompts:
         "add_right": tr("sheet.add_right"),
     }
 
-    def __init__(self, pane):
+    def __init__(self, pane, environments=None):
+        self.environments = environments
         self.pane = pane
         self.theme = pane.theme
 
@@ -39,7 +40,7 @@ class SheetPrompts:
                 sample = {field.name: source.cell(row, col) for col, field in enumerate(fields)
                           if operation_kind(field.dtype) in ("date", "datetime")}
             columns = CalculationSchema({f.name: f.dtype for f in fields}, hidden=(f.name for f in grid.helpers))
-            dialog = CalculationDialog(self.pane, columns, sample=sample)
+            dialog = CalculationDialog(self.pane, columns, sample=sample, environments=self.environments)
             try:
                 if dialog.exec():
                     spec = dialog.spec

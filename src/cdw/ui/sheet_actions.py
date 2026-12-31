@@ -33,7 +33,7 @@ class SheetActions(QObject):
         super().__init__(pane)
         self.pane = pane
         self.section = section
-        self.ask = SheetPrompts(pane)
+        self.ask = SheetPrompts(pane, getattr(section.controller.service, "environments", None))
         self.view = pane.view
         self.proxy = pane.proxy
         self.proxy.run_view = WeakMethod(self.run)
@@ -338,15 +338,20 @@ class SheetActions(QObject):
         service = self.section.controller.service
         title = self.pane.snapshot.title
 
-        def transform(g):
+        def transform(g, **options):
             output = service.transform_sheet(g, name=name, dtype=result["dtype"],
                                              col=col if command == "type" else None,
                                              expression=result.get("expression"), title=title,
-                                             calculation=result.get("calculation"))
+                                             calculation=result.get("calculation"), **options)
             if command.startswith("add"):
                 return output.move(len(g.fields), col + int(command == "add_right"))
             return output
-        self.change(transform, size=self.ASYNC_CELLS)
+        if result.get("calculation") and result["calculation"].mode == "command":
+            grid = self.model.grid
+            self.section.controller.calculate_command(
+                self.pane.snapshot.id, lambda **options: Outcome(transform(grid, **options)))
+        else:
+            self.change(transform, size=self.ASYNC_CELLS)
 
     def search(self, replace=False):
         self.section.find_bar.open_find(replace)

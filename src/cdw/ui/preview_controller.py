@@ -37,7 +37,8 @@ class PreviewController(QObject):
             if previous is None:
                 future = executor.submit(self._service.preview, candidate, self._cancel)
             else:
-                future = executor.submit(self._service.reinterpret, candidate, previous)
+                options = {"cancel": self._cancel} if any(c.mode == "command" for c in candidate.parsing.calculations) else {}
+                future = executor.submit(self._service.reinterpret, candidate, previous, **options)
             future.add_done_callback(self._deliver)
         except Exception as error:
             self._completed.emit(None, error)

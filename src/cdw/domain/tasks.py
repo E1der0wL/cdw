@@ -13,6 +13,7 @@ from cdw.domain.contracts import (
 )
 from cdw.domain.workspace import validate_delimiter
 from cdw.domain.plans import TaskPlan
+from cdw.domain.environments import EnvironmentChanges, check_environment_id
 from cdw.i18n import tr
 
 INPUT_PLACEHOLDER = "{input}"
@@ -87,8 +88,13 @@ class TaskDefinition(EditableDefinition):
     command_mode: CommandMode = CommandMode.DIRECT
     script: str = ""
     plan: TaskPlan | None = None
+    environment_id: str = ""
+    removed_variables: tuple[str, ...] = ()
 
     def __post_init__(self):
+        check_environment_id(self.environment_id)
+        removed = EnvironmentChanges(removed=self.removed_variables).removed
+        object.__setattr__(self, "removed_variables", removed)
         if self.execution is not None and not isinstance(self.execution, ExecutionPolicy):
             raise ValueError(self.INVALID_TASK)
         if not isinstance(self.input_format, TaskInputFormat):
@@ -171,6 +177,8 @@ class TaskDefinition(EditableDefinition):
             "execution": None if self.execution is None else {"timeout_seconds": self.execution.timeout_seconds,
                           "max_output_bytes": self.execution.max_output_bytes},
         }
+        if self.environment_id:
+            data.update(environment_id=self.environment_id, removed_variables=list(self.removed_variables))
         if self.plan:
             data["plan"] = self.plan.to_dict()
         return data
@@ -183,7 +191,7 @@ class TaskDefinition(EditableDefinition):
         values = dict(data)
         del values["version"]
         plan = TaskPlan.from_dict(values.pop("plan")) if "plan" in values else None
-        if set(values) != cls.TASK_FIELDS:
+        if set(values) - {"environment_id", "removed_variables"} != cls.TASK_FIELDS:
             raise ValueError(cls.INVALID_TASK)
         values["input_format"] = TaskInputFormat(values["input_format"])
         values["command_mode"] = CommandMode(values["command_mode"])

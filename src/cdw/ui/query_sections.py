@@ -36,8 +36,10 @@ class CatalogTree(CdwTreeWidget):
     detach_requested = Signal()
     edit_preset_requested = Signal()
     copy_preset_requested = Signal()
-    delete_table_requested = Signal()
-    delete_preset_requested = Signal()
+    delete_requested = Signal()
+    rename_requested = Signal(str)
+    TEMP_ROLE = Qt.UserRole + 3
+    TEMP_GROUP = ":temporary:"
     FILE_ROLE = Qt.UserRole + 1
     PRESET_ROLE = Qt.UserRole + 2
     CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
@@ -55,12 +57,17 @@ class CatalogTree(CdwTreeWidget):
         self.groups = {}
         self.preset_items = {}
         self.collected = {}
+        self.temporary_items = {}
+        self.unowned = {}
+        self._working_columns = {}
         self.presets = ()
         self.sql_presets = {}
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tables = ()
         self.setHeaderLabels(self.CATALOG_COLUMNS)
         self.setRootIsDecorated(True)
+        self.setExpandsOnDoubleClick(False)
+        self.itemDoubleClicked.connect(self._activate)
         self.setTreePosition(1)
         self.setUniformRowHeights(True)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -89,7 +96,7 @@ class CatalogTree(CdwTreeWidget):
     def drawBranches(self, painter, rect, index):
         super().drawBranches(painter, rect, index)
         item = self.itemFromIndex(index)
-        if not item.data(0, self.PRESET_ROLE) or item.data(0, Qt.UserRole):
+        if item.childCount() or not item.data(0, self.PRESET_ROLE):
             return
         # Use the same indentation slot as the disclosure arrow after collection.
         slot = self.indentation()
@@ -101,6 +108,29 @@ class CatalogTree(CdwTreeWidget):
         painter.setBrush(QColor(self.theme.current.colors["muted"]))
         painter.drawEllipse(center, radius, radius)
         painter.restore()
+
+    def _activate(self, item, column):
+        if item.data(0, Qt.UserRole):
+            self.open_requested.emit(item)
+        elif item.childCount():
+            item.setExpanded(not item.isExpanded())
+
+    def preset_id(self, item):
+        """Only presets and their immediate result tables are collection targets."""
+        if item.data(0, Qt.UserRole):
+            item = item.parent()
+        return item.data(0, self.PRESET_ROLE) if item is not None else None
+
+    def reveal_outputs(self, names):
+        for name in names:
+            if item := self.collected.get(name):
+                item.parent().setExpanded(True)
+                self.groups[None].setExpanded(True)
+        if names and (item := self.collected.get(names[-1])):
+            self.clearSelection()
+            self.setCurrentItem(item)
+            self.scrollToItem(item)
+            self.open_requested.emit(item)
 
     def selected_file(self):
         selected = self.selectedItems()
@@ -134,13 +164,16 @@ class CatalogTree(CdwTreeWidget):
         if preset_id:
             label = tr("sqlpreset.edit") if saved else tr("preset.edit")
             commands.append(Command(label, IconName.EDIT, self.edit_preset_requested.emit))
-        if table:
+        temporary = item.data(0, self.TEMP_ROLE)
+        if table or temporary:
             commands.extend([
                 Command(tr("data.open_table"), IconName.TABLE, lambda: self.open_requested.emit(item)),
                 Command(tr("data.open_sql"), IconName.TERMINAL, lambda: self.sql_requested.emit(item)),
                 None,
             ])
-            if self.can_edit_schema(table):
+            if temporary:
+                commands.append(Command(tr("sheet.tab_name"), IconName.EDIT, lambda: self.rename_requested.emit(name)))
+            elif self.preset_id(item) or self.can_edit_schema(table):
                 commands.append(Command(tr("schema.edit"), IconName.SETTINGS, lambda: self.schema_requested.emit(table)))
             else:
                 commands.append(Command(tr("schema.new"), IconName.DATABASE_ADD, lambda: self.schema_requested.emit(table)))
@@ -150,22 +183,27 @@ class CatalogTree(CdwTreeWidget):
         commands.append(Command(tr("common.refresh"), IconName.REFRESH, self.refresh_requested.emit))
         if path:
             commands.extend([None, Command(tr("dbfile.detach"), IconName.CLOSE, self.detach_requested.emit)])
-        elif table or preset_id:
+        elif table or preset_id or temporary:
             commands.append(None)
-            if table:
-                writable = not self.linked_files.get(table.storage_key, False)
-                commands.append(Command(tr("data.drop"), IconName.DELETE, self.delete_table_requested.emit, writable))
+            if table or temporary:
+                writable = bool(temporary) or not self.linked_files.get(table.storage_key, False)
+                commands.append(Command(tr("data.drop"), IconName.DELETE, self.delete_requested.emit, writable))
             if preset_id:
-                commands.append(Command(tr("preset.delete"), IconName.DELETE, self.delete_preset_requested.emit))
+                commands.append(Command(tr("preset.delete"), IconName.DELETE, self.delete_requested.emit))
         show_menu(self, self.viewport().mapToGlobal(pos), commands, valid=lambda: self.currentItem() is item)
 
     def _build_groups(self):
         self.groups.clear()
-        if self.presets or any(t.preset_id and t.storage_key not in self.linked_files for t in self.tables):
+        if self.presets:
             group = QTreeWidgetItem([self.MEMORY_TYPE, tr("common.preset"), ""])
             group.setSizeHint(1, QSize(0, self._row_height))
             self.addTopLevelItem(group)
             self.groups[None] = group
+            for identifier, label, *_ in self.presets:
+                item = QTreeWidgetItem([self._preset_type(identifier), label, tr("data.uncollected")])
+                item.setData(0, self.PRESET_ROLE, identifier)
+                group.addChild(item)
+                self.preset_items[identifier] = item
         names = Counter(Path(path).name.casefold() for path in self.linked_files)
         for path, readonly in self.linked_files.items():
             name = Path(path).name
@@ -189,52 +227,81 @@ class CatalogTree(CdwTreeWidget):
         name = table.display_name
         if group is not None and table.schema_name != "main":
             name = f"{table.schema_name}.{name}"
-        if group is None and table.preset_id:
-            group = self.groups[None]
-        kind = self.TABLE_TYPE if linked or not table.preset_id else self._preset_type(table.preset_id)
-        item = QTreeWidgetItem([kind, name, format_time(table.updated_at)])
+        preset = None if linked else self.preset_items.get(table.preset_id)
+        if preset is not None:
+            group = preset
+            preset.setText(2, "")
+        item = QTreeWidgetItem([self.TABLE_TYPE, name, format_time(table.updated_at)])
         item.setData(0, Qt.UserRole, table.name)
         item.setData(1, Qt.AccessibleDescriptionRole, f"{table.name}\n{table.storage_key}")
         for field, dtype in table.columns:
             item.addChild(QTreeWidgetItem([dtype, field, ""]))
         if group is None:
-            self.addTopLevelItem(item)
-        else:
-            group.addChild(item)
+            group = self._temporary_group()
+        group.addChild(item)
         if linked:
             self.linked_items[table.name] = item
-        elif table.preset_id:
-            item.setData(0, self.PRESET_ROLE, table.preset_id)
+        elif preset is not None:
             self.collected[table.name] = item
-            self.preset_items.setdefault(table.preset_id, item)
+        else:
+            self.unowned[table.name] = item
         return item
 
-    def _include_presets(self):
-        for identifier, label, _, default_table in self.presets:
-            item = self.collected.get(default_table)
-            if item is None or item.data(0, self.PRESET_ROLE) != identifier:
-                item = self.preset_items.get(identifier)
-            if item is None:
-                item = QTreeWidgetItem([self._preset_type(identifier), label, tr("data.uncollected")])
-                item.setData(0, self.PRESET_ROLE, identifier)
-                self.groups[None].addChild(item)
-            self.preset_items[identifier] = item
-        labels = {key: label for key, label, *_ in self.presets}
-        for item in self.collected.values():
-            label = labels.get(item.data(0, self.PRESET_ROLE))
-            if label and item.text(1) != label:
-                item.setText(1, f"{item.text(1)} · {label}")
+    def _temporary_group(self):
+        if self.TEMP_GROUP not in self.groups:
+            group = QTreeWidgetItem([self.MEMORY_TYPE, tr("data.temporary"), ""])
+            self.addTopLevelItem(group)
+            self.groups[self.TEMP_GROUP] = group
+            group.setExpanded(True)
+        return self.groups[self.TEMP_GROUP]
+
+    def sync_working_tables(self, sheets):
+        """Touch only changed branches. Editing a cell must not rebuild the catalog."""
+        live = {s.name for s in sheets if not s.source}
+        with QSignalBlocker(self):
+            for name in self.temporary_items.keys() - live:
+                item = self.temporary_items.pop(name)
+                item.parent().removeChild(item)
+                self._working_columns.pop(name, None)
+            for sheet in sheets:
+                name = sheet.source or sheet.name
+                if sheet.source:
+                    item = self.collected.get(name) or self.linked_items.get(name) or self.unowned.get(name)
+                    if item is None:
+                        continue
+                else:
+                    item = self.temporary_items.get(name)
+                    if not item:
+                        item = QTreeWidgetItem([self.TABLE_TYPE, name, format_time(sheet.snapshot.created_at)])
+                        item.setData(0, Qt.UserRole, name)
+                        item.setData(0, self.TEMP_ROLE, sheet.snapshot.id)
+                        self._temporary_group().addChild(item)
+                        self.temporary_items[name] = item
+                fields = tuple((f.name, f.dtype) for f in sheet.grid.fields)
+                if self._working_columns.get(name) == fields:
+                    continue
+                self._working_columns[name] = fields
+                expanded = item.isExpanded()
+                item.takeChildren()
+                for field in sheet.grid.fields:
+                    item.addChild(QTreeWidgetItem([field.dtype, field.name, ""]))
+                item.setExpanded(expanded)
+            group = self.groups.get(self.TEMP_GROUP)
+            if group and not group.childCount():
+                self.takeTopLevelItem(self.indexOfTopLevelItem(group))
+                del self.groups[self.TEMP_GROUP]
 
     def _replace_file_tables(self, path, tables):
         group = self.groups[path]
         for item in group.takeChildren():
+            self._working_columns.pop(item.data(0, Qt.UserRole), None)
             self.linked_items.pop(item.data(0, Qt.UserRole))
         # Keep this file in its original position in the table and schema pickers.
         start = next((i for i, t in enumerate(self.tables) if t.storage_key == path), len(self.tables))
         others = tuple(t for t in self.tables if t.storage_key != path)
         self.tables = others[:start] + tables + others[start:]
 
-    def show_tables(self, tables, *, path=None) -> None:
+    def show_tables(self, tables, *, path=None, sheets=()) -> None:
         """Refresh one attached branch or the full catalog, keeping the user's place."""
         selected = self.selectedItems()
         selected_file = self.selected_file()
@@ -242,17 +309,13 @@ class CatalogTree(CdwTreeWidget):
         field = None
         if current and current.parent() and current.parent().data(0, Qt.UserRole):
             field, current = current.text(1), current.parent()
-        selected_id = current.data(0, self.PRESET_ROLE) if current else None
+        selected_id = self.preset_id(current) if current else None
         selected_table = current.data(0, Qt.UserRole) if current else None
-        collapsed, expanded = set(), set()
-        for key in self.groups if path is None else (path,):
-            group = self.groups[key]
-            if not group.isExpanded() and group.childCount():
-                collapsed.add(key)
-            for i in range(group.childCount()):
-                item = group.child(i)
-                if item.isExpanded():
-                    expanded.add(item.data(0, Qt.UserRole))
+        selected_group = current is not None and current is self.groups.get(None)
+        collapsed_groups = {key for key, group in self.groups.items() if not group.isExpanded() and group.childCount()}
+        collapsed_presets = {key for key, item in self.preset_items.items() if item.childCount() and not item.isExpanded()}
+        expanded = {key for items in (self.linked_items, self.collected, self.temporary_items, self.unowned)
+                    for key, item in items.items() if item.isExpanded()}
         tables = tuple(tables)
         with QSignalBlocker(self):
             if path is None:
@@ -260,11 +323,14 @@ class CatalogTree(CdwTreeWidget):
                 self.linked_items.clear()
                 self.preset_items.clear()
                 self.collected.clear()
+                self.temporary_items.clear()
+                self.unowned.clear()
+                self._working_columns.clear()
                 self.clear()
                 self._build_groups()
             else:
                 self._replace_file_tables(path, tables)
-            restore = self.groups.get(selected_file) if selected else None
+            restore = self.groups.get(selected_file) if selected_file or selected_group else None
             for table in tables:
                 item = self._add_table(table)
                 item.setExpanded(table.name in expanded)
@@ -273,14 +339,22 @@ class CatalogTree(CdwTreeWidget):
                     if field:
                         restore = next((item.child(i) for i in range(item.childCount())
                                         if item.child(i).text(1) == field), item)
-            if path is None:
-                self._include_presets()
-                if selected_id and not field and selected_table not in self.collected:
-                    restore = self.preset_items.get(selected_id)
-            for key in self.groups if path is None else (path,):
-                self.groups[key].setExpanded(key not in collapsed)
+            if path is None and sheets:
+                self.sync_working_tables(sheets)
+                for key, item in self.temporary_items.items():
+                    item.setExpanded(key in expanded)
+                if selected_table in self.temporary_items:
+                    restore = self.temporary_items[selected_table]
+            if path is None and selected_id and restore is None:
+                restore = self.preset_items.get(selected_id)
             if restore is not None:
                 self.setCurrentItem(restore)
+            if path is None:
+                for identifier, item in self.preset_items.items():
+                    if item.childCount():
+                        item.setExpanded(identifier not in collapsed_presets)
+            for key in self.groups if path is None else (path,):
+                self.groups[key].setExpanded(key not in collapsed_groups)
 
 
 class QueryResultsSection(CdwWidget):
@@ -404,7 +478,7 @@ class QueryResultsSection(CdwWidget):
             return
         menu = CdwMenu(self, theme=self.theme)
         discard = menu.addAction(tr("data.revert")) if pane.dirty else None
-        rename = menu.addAction(tr("sheet.tab_name"))
+        rename = menu.addAction(tr("sheet.tab_name")) if not pane.source else None
         actions = pane.sheet_actions.tools(menu)
         menu.addSeparator()
         snapshot = pane.snapshot
@@ -417,7 +491,7 @@ class QueryResultsSection(CdwWidget):
         menu.deleteLater()
         if choice and choice is discard and pane.confirm_discard():
             pane.source_model.finish()
-        elif choice is rename:
+        elif rename and choice is rename:
             self.result_tabs.rename_sheet(self.result_tabs.indexOf(pane))
         elif properties and choice is properties:
             self.properties_requested.emit(snapshot.editable_file, snapshot.main_table)
@@ -439,10 +513,9 @@ class QueryResultsSection(CdwWidget):
         pane = tabs.currentWidget()
         commands = [self.toolbar.new_button, None]
         if tabs.current_pane():
-            commands.extend([
-                Command(tr("sheet.tab_name"), IconName.EDIT, lambda: tabs.rename_sheet(tabs.indexOf(pane))),
-                Command(tr("sheet.copy_sheet"), IconName.COPY, pane.sheet_actions.copy_sheet),
-            ])
+            if not pane.source:
+                commands.append(Command(tr("sheet.tab_name"), IconName.EDIT, lambda: tabs.rename_sheet(tabs.indexOf(pane))))
+            commands.append(Command(tr("sheet.copy_sheet"), IconName.COPY, pane.sheet_actions.copy_sheet))
             snapshot = pane.snapshot
             if snapshot.editable_file and snapshot.main_table:
                 commands.append(Command(tr("schema.properties"), IconName.SETTINGS,
@@ -460,11 +533,11 @@ class QueryResultsSection(CdwWidget):
         if self.controller.busy or index < 0:
             return
         pane = self.result_tabs.widget(index)
-        if pane is not None and pane.confirm_discard():
+        if pane in self.result_tabs.data_panes():
+            self.result_tabs.hide_table(pane)
+        elif pane is not None and pane.confirm_discard():
             if pane in self.result_tabs.properties_tabs():
                 self.result_tabs.remove_properties(pane)
-            elif pane in self.result_tabs.data_panes():
-                self.controller.release_result(pane.snapshot.id)
             else:
                 self.result_tabs.remove_pending(pane)
 
@@ -531,13 +604,8 @@ class QueryResultsSection(CdwWidget):
         if not self.controller.accepting:
             return
         if operation == Operation.QUERY and isinstance(value, StagedChange):
-            pane = next((p for p in self.result_tabs.data_panes() if p.snapshot.id == value.snapshot.id), None)
-            if pane is None:
-                pane = self.result_tabs.add_snapshot(value.snapshot)
-                if value.grid.dirty:
-                    pane.source_model.apply(value.grid)
-            else:
-                self.result_tabs.setCurrentWidget(pane)
+            pane = self.result_tabs.add_snapshot(value.snapshot)
+            if pane.source_model.grid is not value.grid:
                 pane.source_model.apply(value.grid)
             self.log.emit(tr("data.staged").format(count=value.count))
         elif operation == Operation.QUERY:

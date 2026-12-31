@@ -168,7 +168,8 @@ class JoinRows(FieldRows):
 
 
 class StepForm(CdwWidget):
-    def __init__(self, kind, schemas, initial, *, theme, standalone, preparing, labels, register):
+    def __init__(self, kind, schemas, initial, *, theme, standalone, preparing, labels, register, environments=None):
+        self.environments = environments
         super().__init__(theme=theme)
         self.form = OptionForm(theme=theme)
         self.setLayout(self.form)
@@ -378,7 +379,7 @@ class StepForm(CdwWidget):
 
     def _build_calculate(self, schema):
         self.calculation = CalculationFields(self.form, schema, self.theme, self.initial.get("calculation"),
-                                             runtime=self.runtime)
+                                             runtime=self.runtime, environments=self.environments)
 
     BUILDERS = MappingProxyType({
         "join": _build_join,

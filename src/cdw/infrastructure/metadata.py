@@ -18,6 +18,7 @@ from cdw.domain.sql_presets import SqlPreset
 from cdw.domain.serialization import preset_from_dict, preset_to_dict
 from cdw.domain.appearance import AppearanceSettings
 from cdw.domain.workspace import WorkspaceSource
+from cdw.infrastructure.environments import EnvironmentRepository
 
 
 class MetadataRepository:
@@ -61,12 +62,15 @@ class MetadataRepository:
 
     def __init__(self, database: MetadataDatabase):
         self.database = database
+        self.environments = EnvironmentRepository(database)
         self.renames = TableRenames(database)
 
     def save_preset(self, preset: Preset) -> Preset:
-        raw = json.dumps(preset_to_dict(preset), ensure_ascii=False)
+        definition = preset_to_dict(preset)
+        raw = json.dumps(definition, ensure_ascii=False)
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            self.environments.require(connection, definition)
             previous = require_current(connection, "presets", preset)
             if connection.execute("SELECT 1 FROM sql_presets WHERE id=? OR name=? OR table_name=?",
                                   (preset.id, preset.name, preset.table_name)).fetchone():

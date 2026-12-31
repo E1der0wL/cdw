@@ -71,12 +71,15 @@ def _references(db, sql):
 
 
 def _prepare_schema(db, catalog, names):
-    attached = {"memory"}
+    attached = {"memory", "temp"}
+    short = {}
     for parts, columns in catalog.items():
         if parts[-1].casefold() not in names:
             continue
         if not columns:
             return False  # Source still loading.
+        key = parts[-1].casefold()
+        short[key] = parts if key not in short and len(parts) == 3 else None
         if len(parts) == 3:
             database, schema, _ = parts
             if database not in attached:
@@ -85,8 +88,12 @@ def _prepare_schema(db, catalog, names):
             if schema != "main":
                 db.execute(f"CREATE SCHEMA IF NOT EXISTS {qualified(database, schema)}")
         fields = ", ".join(f"{quote_identifier(name)} VARCHAR" for name in columns)
-        storage = "TEMP TABLE" if len(parts) == 1 else "TABLE"
+        storage = "TEMP TABLE" if len(parts) == 1 or parts[:2] == ("temp", "main") else "TABLE"
         db.execute(f"CREATE {storage} {qualified(*parts)} ({fields})")
+    # Mirror the editor's unambiguous short names without duplicating suggestions.
+    for parts in short.values():
+        if parts and parts[:2] not in (("memory", "main"), ("temp", "main")):
+            db.execute(f"CREATE TEMP VIEW {quote_identifier(parts[-1])} AS FROM {qualified(*parts)}")
     return True
 
 

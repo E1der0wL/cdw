@@ -31,6 +31,7 @@ def build_pages(service, task_service, controller, theme):
         PageRegistration(PivotPage(theme=theme)),
         PageRegistration(SchedulerPage(service.schedules, service, task_service, theme=theme)),
         PageRegistration(tasks),
-        PageRegistration(SettingsPage(theme=theme, workspace=sql.session, history=service.history_retention), bottom=True),
+        PageRegistration(SettingsPage(theme=theme, workspace=sql.session, history=service.history_retention,
+                                      environments=getattr(service, "environments", None)), bottom=True),
         PageRegistration(ProfilePage(service.config, theme=theme), bottom=True),
     )

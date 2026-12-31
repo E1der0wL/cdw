@@ -27,6 +27,7 @@ class WorkspaceOperations(QObject):
         page.controller.failed.connect(self.failed)
 
     def failed(self, operation, error):
+        self.page._discarded_sources.clear()
         self.page.sheet_sql.submitted_from = None
         self.closing_properties = ()
         if operation == Operation.BATCH and self.page.controller.accepting:
@@ -99,22 +100,15 @@ class WorkspaceOperations(QObject):
         page.log(tr("sqlpreset.complete").format(count=len(value.outputs)))
         for message in value.stderr:
             page.log_details_requested.emit(message)
-        item = page.schema_tree.collected.get(value.outputs[-1]) if value.outputs else None
-        if item:
-            page.schema_tree.clearSelection()
-            page.schema_tree.setCurrentItem(item)
-            page._open_table(item)
+        page.schema_tree.reveal_outputs(value.outputs)
 
     def _collect(self, value):
         page = self.page
         result, tables = value
         page._show_tables(tables)
         page.log(page.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
-        item = page.schema_tree.collected.get(page.collection.pending_table)
+        page.schema_tree.reveal_outputs((page.collection.pending_table,))
         page.collection.pending_table = None
-        if item:
-            page.schema_tree.setCurrentItem(item)
-            page._open_table(item)
         if result.stderr:
             page.log_details_requested.emit(result.stderr)
 

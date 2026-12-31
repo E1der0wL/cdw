@@ -13,6 +13,7 @@ from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, Progress, Run
 from cdw.domain.plans import TaskPlan
 from cdw.domain.sql_names import MEMORY_CATALOG, unique_name
 from cdw.domain.sql_presets import SqlPreset, SqlSource
+from cdw.domain.workspace import EditorSheet, EditorTables
 from cdw.i18n import tr
 
 
@@ -138,11 +139,28 @@ class SqlPresets:
         except CdwError:
             return True, None
 
-    def preview_inputs(self, sql, tables, sheets, previous, presets, *, references=None):
-        """Resolve against the loaded catalog only, without touching storage while typing."""
+    def preview_inputs(self, sql, tables, sheets=(), previous=(), *, references=None):
+        """Only collected inputs from this panel can be saved for automatic collection."""
         refs = self._references(sql) if references is None else references
-        self._check_sheets(refs, tables, sheets)
-        return self.resolver.resolve_inputs(refs, self._available(tables, previous, presets))
+        if not refs:
+            return ()
+        catalog = EditorTables(tables, sheets)
+        sources = {s.parts: s for s in self._available(tables, (), ())}
+        captured = {s.parts: s for s in previous}
+        inputs = {}
+        for table in self.resolver.resolve_inputs(refs, catalog.available):
+            source = sources.get(table.parts)
+            sheet = catalog.sheet_for(table)
+            if isinstance(table, EditorSheet) or not source or (sheet and sheet.grid.dirty):
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.transient").format(name=table.name))
+            if (sheet and source.preset_id and (source.table, source.preset_id) not in sheet.preset_inputs):
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("session.source_changed"))
+            original = captured.get(source.parts, source)
+            if (original.preset_id != source.preset_id or
+                    original.table_id and original.table_id != source.table_id):
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("session.source_changed"))
+            inputs[source.parts] = original
+        return tuple(inputs.values())
 
     @staticmethod
     def _check_sheets(refs, tables, sheets):
@@ -270,7 +288,15 @@ class SqlPresets:
             if cancel.is_set():
                 raise CdwError(ErrorCode.CANCELLED)
 
+        total = len(commands) + len(plan.queries)
+
+        def report(identifier, message, completed):
+            if progress:
+                percent = completed * 100 // total if total else 100
+                progress(Progress(identifier, RunState.RUNNING, message, percent))
+
         check()
+        report("", tr("busy.collect") if commands else tr("busy.query"), 0)
         existing = set(self.files.linked_paths())
         attached = set()
         for item in plan.sources:
@@ -294,17 +320,17 @@ class SqlPresets:
                         source = futures[future]
                         if result.stderr:
                             messages.append(f"{source.table}\n{result.stderr}")
-                        if progress:
-                            progress(Progress(result.run_id, RunState.RUNNING, f"{source.table} ({index}/{len(commands)})"))
+                        report(result.run_id, f"{source.table} ({index}/{len(commands)})", index)
                 except Exception:
                     for future in futures:
                         future.cancel()
                     cancel.set()
                     raise
         check()
-        for query in plan.queries:
+        for index, query in enumerate(plan.queries, 1):
             check()
-            if progress:
-                progress(Progress(query.id, RunState.RUNNING, tr("busy.query")))
+            message = f'{tr("busy.query")} ({index}/{len(plan.queries)})'
+            report(query.id, message, len(commands) + index - 1)
             self.catalog.materialize(query, cancel)
+            report(query.id, query.table_name, len(commands) + index)
         return BatchResult(self.service.workspace_tables(), files, plan.outputs, tuple(messages))

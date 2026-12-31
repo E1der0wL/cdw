@@ -24,7 +24,9 @@ class OutputParser:
     TEXT_LINE_COLUMN = "line_number"
     TEXT_VALUE_COLUMN = "text"
 
-    def __init__(self, *, readers=None):
+    def __init__(self, *, readers=None, environments=None, runner=None):
+        self.environments = environments
+        self.runner = runner
         self._readers = {
             OutputFormat.JSON: self._json,
             OutputFormat.NDJSON: self._ndjson,
@@ -60,7 +62,7 @@ class OutputParser:
         return self.parse_with_units(raw, preset, self.load_rules(preset))[0]
 
     def parse_with_units(self, raw: bytes | str, preset: Preset, rules: UnitRules | None, *,
-                         run_id=None, started=None, hidden_types=None):
+                         run_id=None, started=None, hidden_types=None, cancel=None, command_progress=None):
         if not raw.strip():
             raise CdwError(ErrorCode.EMPTY_OUTPUT)
         try:
@@ -76,6 +78,9 @@ class OutputParser:
                 frame, units = convert_columns(frame, rules, preset.parsing)
             if preset.parsing.calculations:
                 context = CalculationContext(preset.table_name, preset.environment, rules=rules,
+                                             directory=preset.working_directory, encoding=preset.encoding,
+                                             runner=self.runner, environments=self.environments,
+                                             cancel=cancel, command_progress=command_progress,
                                              policy=preset.parsing if rules else None)
                 if run_id:
                     context.run_id = run_id

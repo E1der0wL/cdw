@@ -9,7 +9,7 @@ from qtpy.QtTest import QTest
 from cdw.application.sql_assist import SqlCatalog
 from cdw.ui.pages.base import PageId
 from cdw.ui.design.icons import IconName
-from test_result_workflow_ui import application, idle, window
+from test_result_workflow_ui import application, idle, window, query
 from test_task_plans import wait_for
 
 
@@ -116,14 +116,16 @@ def test_workspace_completion_distinguishes_sheet_and_original(application, wind
     page.collect_button.click()
     idle(application, window)
     editor = page.sql_editor
+    assert ("host_inventory",) not in editor.catalog.tables
+    query(application, window, "SELECT hostname FROM memory.source.host_inventory")
     editor.clear()
     editor.setFocus()
     QTest.keyClicks(editor, "SELECT * FROM host_inv")
     application.processEvents()
     popup = editor.completer.popup()
     assert popup.isVisible() and not popup.grab().isNull()
-    assert set(editor._suggestions.stringList()) == {"host_inventory", "memory.source.host_inventory"}
-    assert popup.itemDelegate().kind("host_inventory") == ("sheet", IconName.TABLE)
+    assert set(editor._suggestions.stringList()) == {"host_inventory_2", "memory.source.host_inventory"}
+    assert popup.itemDelegate().kind("host_inventory_2") == ("sheet", IconName.TABLE)
     assert popup.itemDelegate().kind("memory.source.host_inventory") == ("source", IconName.DATABASE)
     QTest.keyClick(popup, Qt.Key_Escape)
 

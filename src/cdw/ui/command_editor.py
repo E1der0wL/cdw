@@ -122,6 +122,10 @@ class EnvironmentEditor(CdwWidget):
         self.undo_button.setEnabled(self.table.history.canUndo())
         self.redo_button.setEnabled(self.table.history.canRedo())
 
+    def launch_values(self):
+        values = self._launch_values()
+        return {k: v for k, v in values.items() if not self.reserve_cdw or not k.upper().startswith("CDW_")}
+
     def _launch_values(self):
         return getattr(QApplication.instance(), self.LAUNCH_ENVIRONMENT, os.environ)
 

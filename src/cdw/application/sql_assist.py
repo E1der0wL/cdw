@@ -67,8 +67,9 @@ class SqlCatalog:
         self._short = {path for path, _, _ in self._paths if len(path) == 1}
         self.table_labels = frozenset(display_qualified(*parts) if len(parts) == 3 else _identifier(parts[0])
                                       for parts in tables)
-        self.sheet_labels = frozenset(_identifier(parts[0]) for parts in tables
-                                      if workspace and len(parts) == 1)
+        self.sheet_labels = frozenset(
+            _identifier(parts[0]) if len(parts) == 1 else display_qualified(*parts)
+            for parts in tables if workspace and (len(parts) == 1 or parts[:2] == ("temp", "main")))
         # Many files expose the same schema. Deduplicate once per catalog update.
         self._columns = tuple(dict.fromkeys(name for fields in tables.values() for name in fields))
 

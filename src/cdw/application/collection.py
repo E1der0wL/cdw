@@ -119,7 +119,9 @@ class CollectionService:
         RunState.SAVING: tr('application.service.stage_messages_3'),
     }
 
-    def __init__(self, journal: RunJournal, store: CollectionStore, runner: CommandRunner, parser: OutputReader):
+    def __init__(self, journal: RunJournal, store: CollectionStore, runner: CommandRunner, parser: OutputReader,
+                 bind_environment: Callable[[Preset], Preset]):
+        self._bind_environment = bind_environment
         self._journal = journal
         self._runner = runner
         self._parser = parser
@@ -153,11 +155,20 @@ class CollectionService:
 
         try:
             stage(RunState.RUNNING)
+            preset = self._bind_environment(preset)
             rules = self._parser.load_rules(preset)
             output = self._runner.run(preset.command, cancellation)
             stderr = output.stderr.decode(preset.encoding, errors="replace")
             stage(RunState.PARSING)
             options = dict(run_id=run_id, started=started_at) if preset.parsing.calculations else {}
+            commands = [s.name for s in preset.parsing.calculations if s.mode == "command"]
+            if commands:
+                def report(name, done, total):
+                    if on_progress:
+                        message = tr("command.progress").format(name=name, done=done, total=total)
+                        percent = 50 + 25 * (commands.index(name) * total + done) // (len(commands) * total)
+                        on_progress(Progress(run_id, RunState.PARSING, message, percent))
+                options.update(cancel=cancellation, command_progress=report)
             frame, units = self._parser.parse_with_units(output.stdout, preset, rules, **options)
             stage(RunState.SAVING)
             inserted, total = self._recovery.write(preset, frame, run_id, units)

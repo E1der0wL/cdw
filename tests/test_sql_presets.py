@@ -194,9 +194,13 @@ def test_bounded_parallel_and_reuse(tmp_path, monkeypatch):
 
         with monkeypatch.context() as patch:
             patch.setattr(service._runner, "run", synchronized)
-            run(service, saved)
+            events = []
+            run(service, saved, progress=events.append)
+        assert list(dict.fromkeys(event.percent for event in events)) == [0, 33, 66, 100]
         assert len(service.list_runs()) == 2
-        run(service, saved, reuse={a.qualified_table, b.qualified_table})
+        events.clear()
+        run(service, saved, reuse={a.qualified_table, b.qualified_table}, progress=events.append)
+        assert list(dict.fromkeys(event.percent for event in events)) == [0, 100]
         assert len(service.list_runs()) == 2
         cancelled = Event()
         cancelled.set()
@@ -266,13 +270,60 @@ def test_sql_preset_only_collected_under_alias_has_no_uncollected_row(applicatio
     tree = page.schema_tree
     assert tree.groups[None].childCount() == 1
     item = tree.preset_items[preset.id]
-    assert item is tree.collected["memory.source.alias_sql"]
-    assert item.text(0) == "SQL" and item.text(2) != "미수집"
+    assert item.child(0) is tree.collected["memory.source.alias_sql"]
+    assert item.text(0) == "SQL" and item.text(1) == "summary" and not item.text(2)
+    assert item.child(0).text(1) == "alias_sql"
     run(service, preset)
     page.refresh_presets(preset.id)
     idle(application, window)
-    assert tree.groups[None].childCount() == 2
-    assert tree.preset_items[preset.id] is tree.collected[preset.qualified_table]
+    assert tree.groups[None].childCount() == 1
+    item = tree.preset_items[preset.id]
+    assert item.childCount() == 2
+    assert item is tree.collected[preset.qualified_table].parent()
+
+
+def test_preset_toggle_refresh_and_default_collection(application, window):
+    page, service = window.page(PageId.SQL), window.service
+    preset = save(service, "SELECT 1 AS n", "summary")
+    registry = service.sql_presets
+    registry.run(registry.plan((SqlSource("alias_sql", preset.id),)))
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    tree = page.schema_tree
+    root = tree.preset_items[preset.id]
+    assert root.isExpanded()
+    alias = tree.collected["memory.source.alias_sql"]
+    alias.setExpanded(True)
+    tree.itemDoubleClicked.emit(root, 1)
+    assert not root.isExpanded() and not page.sql_editor.toPlainText() and not page.result_tabs.count()
+    page.refresh_tables()
+    idle(application, window)
+    parent = tree.preset_items[preset.id]
+    assert not parent.isExpanded() and tree.currentItem() is parent
+
+    page.collect_button.click()
+    idle(application, window)
+    parent = tree.preset_items[preset.id]
+    assert parent.isExpanded() and parent.childCount() == 2
+    assert tree.currentItem() is tree.collected[preset.qualified_table]
+    assert page.collect_button.text() == "재수집" and page.edit_button.toolTip() == "속성"
+    alias = tree.collected["memory.source.alias_sql"]
+    assert alias.isExpanded()
+    field = alias.child(0)
+    tree.setCurrentItem(field)
+    assert not page.collect_button.isEnabled() and not page.drop_button.isEnabled()
+    page.refresh_tables()
+    idle(application, window)
+    alias = tree.collected["memory.source.alias_sql"]
+    assert tree.currentItem() is alias.child(0) and alias.isExpanded()
+    tree.setCurrentItem(alias)
+    tree.itemDoubleClicked.emit(alias, 1)
+    idle(application, window)
+    assert tree.currentItem().isExpanded()
+    assert page.result_tabs.current_pane().snapshot.title == "alias_sql"
+    page.edit_button.click()
+    idle(application, window)
+    assert page.properties.source_key == "memory.source.alias_sql"
 
 
 def test_sql_preset_ui_and_manual_multi_selection(application, window):
@@ -285,6 +336,11 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
     assert not page.save_sql_button.isEnabled()
     query = "SELECT * FROM memory.source.first_table UNION ALL SELECT * FROM source.second_table"
     page.sql_editor.setPlainText(query)
+    assert not page.save_sql_button.isEnabled() and not page.create_task_action.isEnabled()
+    for preset in (first, second):
+        service.collect(preset.id)
+    page.refresh_presets(first.id)
+    idle(application, window)
     assert page.save_sql_button.isEnabled()
 
     def register(d):
@@ -299,7 +355,7 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
     sources = ((first, "명령어"), (second, "명령어"), (preset, "SQL"))
     for source, kind in sources:
         item = tree.preset_items[source.id]
-        assert (item.text(0), item.text(2)) == (kind, "미수집")
+        assert (item.text(0), item.text(2)) == (kind, "미수집" if source is preset else "")
     assert all(not s.parameters and not s.extra_arguments for s in preset.sources)
     page.sql_editor.clear()
     page.edit_button.click()
@@ -314,12 +370,15 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
 
     modal(application, page.collect_button.click, BatchDialog, collect)
     idle(application, window)
-    assert len(service.list_runs()) == 2
+    assert len(service.list_runs()) == 4
     assert page.result_tabs.current_pane().snapshot.title == "all_hosts"
     updated = {table.name: format_time(table.updated_at) for table in tree.tables if table.updated_at}
     for source, kind in sources:
         item = tree.preset_items[source.id]
-        assert (item.text(0), item.text(2)) == (kind, updated[source.qualified_table])
+        assert (item.text(0), item.text(2)) == (kind, "")
+        child = tree.collected[source.qualified_table]
+        assert child.parent() is item and child.text(1) == source.name
+        assert (child.text(0), child.text(2)) == ("테이블", updated[source.qualified_table])
     tree.setCurrentItem(tree.preset_items[first.id])
     tree.preset_items[second.id].setSelected(True)
     assert not page.drop_button.isEnabled() and not page.edit_button.isEnabled()
@@ -333,9 +392,9 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
 
     modal(application, page.collect_button.click, BatchDialog, manual)
     idle(application, window)
-    assert len(service.list_runs()) == 3
+    assert len(service.list_runs()) == 5
     assert "memory.source.another_table" in tree.collected
-    assert tree.collected["memory.source.another_table"].text(0) == "명령어"
+    assert tree.collected["memory.source.another_table"].text(0) == "테이블"
 
 
 def test_aliases_independent_arguments_and_opt_in(application, window):

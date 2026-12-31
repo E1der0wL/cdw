@@ -10,12 +10,11 @@ from cdw.i18n import tr
 
 
 class WorkspaceTools:
-    def __init__(self, panel, tree, tabs, controller, selected_preset_id, preview_sql, log):
+    def __init__(self, panel, tree, tabs, controller, preview_sql, log):
         self.panel = panel
         self.tree = tree
         self.tabs = tabs
         self.controller = controller
-        self.selected_preset_id = selected_preset_id
         self.preview_sql = preview_sql
         self.log = log
         self.actions = panel.menu.actions()
@@ -33,7 +32,7 @@ class WorkspaceTools:
         # The catalog already contains columns for the default table query.
         base = next((t.name for t in tables if sql == self.preview_sql.format(table=t.name)), None)
         if sql.strip() and not base:
-            self.controller.query_columns(self.selected_preset_id(), sql, kind, self.tabs.editor_sheets())
+            self.controller.query_columns(None, sql, kind, self.tabs.sql_tables())
         else:
             self.prepare(kind, sql, base=base)
 
@@ -56,11 +55,12 @@ class WorkspaceTools:
             used.add(label)
         pane = self.tabs.current_pane()
         for sheet in self.tabs.editor_sheets():
-            if sheet.name not in schemas:
-                if not sql.strip() and pane and pane.snapshot is sheet.snapshot:
-                    base = sheet.name
-                schemas[sheet.name] = {f.name: f.dtype for f in sheet.grid.fields}
-                labels[sheet.name] = f"{sheet.name} · {tr('ui.pages.sql.text.workspace')}"
+            name = sheet.source or sheet.name
+            if not sql.strip() and pane and pane.snapshot is sheet.snapshot:
+                base = name
+            schemas[name] = {f.name: f.dtype for f in sheet.grid.fields}
+            if not sheet.source:
+                labels[name] = f"{name} · {tr('data.temporary')}"
         item = self.tree.currentItem()
         selected = item.data(0, Qt.UserRole) if item else None
         draft = []

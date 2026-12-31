@@ -122,7 +122,7 @@ class SqlEditorPanel(CdwWidget):
         if right in schemas and right != base:
             initial["right"] = right
         dialog = StepDialog(kind, schemas, initial, self, preparing=True, labels=labels,
-                            register=on_register is not None, names=names)
+                            register=on_register is not None, names=names, environments=getattr(self, "environments", None))
         try:
             if not dialog.exec():
                 return None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from cdw.domain.environments import EnvironmentChanges, check_environment_id
 from cdw.i18n import tr
 
 import codecs
@@ -296,8 +297,13 @@ class Preset(EditableDefinition):
     parsing: ParseSpec = field(default_factory=ParseSpec)
     parameters: tuple[Parameter, ...] = ()
     tokens: tuple[ArgumentToken, ...] = ()
+    environment_id: str = ""
+    removed_variables: tuple[str, ...] = ()
 
     def __post_init__(self):
+        check_environment_id(self.environment_id)
+        removed = EnvironmentChanges(removed=self.removed_variables).removed
+        object.__setattr__(self, "removed_variables", removed)
         name = validate_definition_identity(self.id, self.name)
         command = self.command
         if not isinstance(self.parameters, (tuple, list)) or not isinstance(self.tokens, (tuple, list)):
@@ -363,6 +369,7 @@ class Progress:
     run_id: str
     state: RunState
     message: str
+    percent: int | None = None
 
 
 @dataclass(frozen=True)

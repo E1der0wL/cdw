@@ -218,7 +218,9 @@ class ExecutionOverlay(BusyOverlay):
             message = tr("busy.cancel")
         elif state.stage == RunState.PARSING:
             message = tr("busy.parse")
-        percent = None
-        if state.operation == Operation.COLLECT and not state.cancellation_requested:
+        percent = None if state.cancellation_requested else state.percent
+        if percent is not None and state.message:
+            message = state.message
+        elif state.operation == Operation.COLLECT and not state.cancellation_requested:
             percent = self._COLLECTION_PERCENT.get(state.stage)
         self.present(message, state.can_cancel, percent=percent)

@@ -13,7 +13,8 @@ from cdw.domain.contracts import (
     CdwError, ErrorCode, Preset, QueryPolicy, QueryResult, StorageTarget,
 )
 from cdw.domain.plans import TableStamp
-from cdw.domain.workspace import QuerySnapshot, WorkspaceSource
+from cdw.domain.sql_names import display_qualified
+from cdw.domain.workspace import EditorTables, QuerySnapshot, WorkspaceSource
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import (
     DuckDBSession, MEMORY_CATALOG, RESULT_SCHEMA,
@@ -24,6 +25,7 @@ from cdw.infrastructure.result_pages import PagedRows, supports_pages
 from cdw.infrastructure.plan_sql import grouped
 from cdw.infrastructure.duckdb_mutations import Target, editable_source, save_cells, _target
 from cdw.infrastructure.editor_sql import execute_staged, sheet_views
+from cdw.infrastructure.table_sql import bind_read, stage_table
 from cdw.infrastructure.duckdb_session import MEMORY_TARGET, transaction
 from cdw.infrastructure.table_schema import check_changes, table_stamp
 from cdw.infrastructure.sheet_store import apply_rows, materialize, transform
@@ -116,9 +118,11 @@ class SnapshotStore:
     def state(self, identifier):
         return self._snapshots.get(identifier)
 
-    def create(self, relation, title, started, cancel, target=None, *, complete=False, sql="", views=None) -> QuerySnapshot:
+    def create(self, relation, title, started, cancel, target=None, *, complete=False, sql="", views=None, source_name="") -> QuerySnapshot:
         connection = self._session.engine
         path = self._session.linked_file(target.catalog) if target else ""
+        if target and complete and not source_name:
+            source_name = display_qualified(*target.parts)
         if path and self._session.is_read_only(path):
             target, path = None, ""
         snapshot_id = uuid4().hex
@@ -145,7 +149,7 @@ class SnapshotStore:
             result = fetch_result(cursor, started, cancel, paged=True)
             snapshot = QuerySnapshot(snapshot_id, title, result, utc_now(), target.sql if target else "", path,
                                      main_table=target.name if path and target.schema == "main" else "",
-                                     whole_table=complete, executed_sql=sql, from_editor=views is not None,
+                                     whole_table=complete, source_name=source_name, executed_sql=sql, from_editor=views is not None,
                                      sheet_inputs=tuple((name, view.sheet.key or view.sheet.snapshot.id)
                                                         for name, view in (views or {}).items()))
             # Full results already keep the original rows. Only partial views need a separate baseline.
@@ -394,6 +398,8 @@ class QueryExecutor:
         try:
             db = self._session.workspace_connection(target, sources)
             _check_cancel(cancel)
+            if isinstance(sheets, EditorTables):
+                return self._table_query(db, target, sources, cancel, sql, sheets, statement, columns)
             if statement and len(statement.parts) != 1:
                 raise CdwError(ErrorCode.INVALID_QUERY, tr("data.open_target"))
             with sheet_views(db, sql, sheets, self._snapshots.state, lambda: _check_cancel(cancel)) as views:
@@ -410,6 +416,33 @@ class QueryExecutor:
             raise CdwError(ErrorCode.CANCELLED) from exc
         except duckdb.Error as exc:
             raise CdwError(ErrorCode.QUERY_FAILED, str(exc)) from exc
+
+    def _table_query(self, db, target, sources, cancel, sql, catalog, statement, columns):
+        def check():
+            _check_cancel(cancel)
+
+        def open_table(source):
+            query = f"SELECT * FROM {source.quoted_name}"
+            with self._query(target, query, cancel, sources) as (connection, started):
+                _, editable, complete = self._query_info(connection, query)
+                return self._snapshots.create(connection.sql(query), source.display_name, started, cancel, editable,
+                                              complete=complete, sql=query if statement else sql,
+                                              views=None if statement else {}, source_name=source.name)
+
+        if statement:
+            return stage_table(db, catalog, statement, self._snapshots, open_table, check)
+        bound, sheets, direct = bind_read(db, sql, catalog)
+        if direct and not columns:
+            sheet = catalog.sheet_for(direct)
+            return sheet.snapshot if sheet else open_table(direct)
+        with sheet_views(db, bound, sheets, self._snapshots.state, check) as views:
+            with self._query(target, bound, cancel, sources) as (connection, started):
+                relation = connection.sql(bound)
+                if columns:
+                    return relation_schema(relation)
+                title, _, _ = self._query_info(connection, sql)
+                temporary = {key: value for key, value in views.items() if not value.sheet.source}
+                return self._snapshots.create(relation, title, started, cancel, sql=sql, views=temporary)
 
     def query_workspace(self, target: StorageTarget | None, sql: str, presets: list[WorkspaceSource | Preset],
                         cancel: threading.Event | None = None, *, views=None) -> QuerySnapshot:

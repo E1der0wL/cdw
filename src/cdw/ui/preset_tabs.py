@@ -7,6 +7,7 @@ from cdw.domain.contracts import OutputFormat
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ParseSpec
 from cdw.i18n import tr
 from cdw.ui.calculation_list import CalculationList
+from cdw.ui.execution_environments import EnvironmentPicker
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
@@ -29,20 +30,20 @@ class PresetTab(CdwWidget):
 
 
 class CommandTab(PresetTab):
-    def __init__(self, preset, *, theme):
+    def __init__(self, preset, *, theme, environments=None):
         super().__init__(theme=theme)
         self.command_edit = CommandTokenEdit(theme=theme)
         self.fields = CommandFields(self.form, theme, editor=self.command_edit)
         self.cwd_edit = self.fields.cwd_edit
         self.environment_editor = EnvironmentEditor(theme=self.theme)
-        self.content.addWidget(self.environment_editor, 1)
+        self.picker = EnvironmentPicker.attach(environments, self.form, self.content, self.cwd_edit,
+                                               self.environment_editor)
         if preset:
             self._load(preset)
 
     def _load(self, preset):
         self.command_edit.load(preset)
-        self.cwd_edit.setText(preset.working_directory or "")
-        self.environment_editor.load_environment(preset.environment)
+        self.picker.load(preset)
 
 
 class ParsingTab(PresetTab):

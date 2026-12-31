@@ -48,7 +48,7 @@ class PlanTools:
                 self.insert_sql([*draft, step])
                 editor.sql_panel.focus_editor()
             return
-        dialog = StepDialog(kind, schemas, editor.steps[index], editor)
+        dialog = StepDialog(kind, schemas, editor.steps[index], editor, environments=editor.sql_panel.environments)
         try:
             if dialog.exec():
                 steps = editor._renamed(editor.steps, editor.steps[index]["name"], dialog.step["name"], index + 1)

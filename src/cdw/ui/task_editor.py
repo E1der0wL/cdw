@@ -16,6 +16,7 @@ from cdw.ui.plan.editor import PlanEditor
 from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER
 from cdw.i18n import tr
+from cdw.ui.execution_environments import EnvironmentPicker
 from cdw.ui.command_editor import CommandFields, EnvironmentEditor
 from cdw.ui.preset_inputs import TAB_LITERAL
 from cdw.ui.design.spec import LayoutRole
@@ -79,6 +80,8 @@ class TaskEditor(WorkspaceEditor):
         self.command_editor = CommandFields(inputs, self.theme)
         self.command_edit = self.command_editor.command_edit
         self.cwd_edit = self.command_editor.cwd_edit
+        self.environment_picker = EnvironmentPicker.attach(getattr(service, "environments", None), inputs, program,
+                                                           self.cwd_edit, self.environment_editor)
         self.format_combo = CdwComboBox(theme=self.theme)
         self.format_combo.setObjectName("task_input_mode")
         for value, label in self.INPUT_LABELS.items():
@@ -87,7 +90,6 @@ class TaskEditor(WorkspaceEditor):
         self.delimiter_edit.setObjectName("task_csv_delimiter")
         inputs.addRow(self.TEXT["input_mode"], self.format_combo)
         inputs.addRow(self.TEXT["delimiter"], self.delimiter_edit)
-        program.addWidget(self.environment_editor, 1)
         self.action_combo.currentIndexChanged.connect(self._action_changed)
         self.tabs.currentChanged.connect(self._tab_changed)
         self._action_changed()
@@ -163,7 +165,7 @@ class TaskEditor(WorkspaceEditor):
         if task.plan and task.plan.destination:
             return
         self.command_editor.load(task.command)
-        self.environment_editor.load_environment(task.environment)
+        self.environment_picker.load(task)
         self.format_combo.setCurrentIndex(self.format_combo.findData(task.input_format))
         self.delimiter_edit.setText(TAB_LITERAL if task.csv_delimiter == "\t" else task.csv_delimiter)
 
@@ -178,7 +180,7 @@ class TaskEditor(WorkspaceEditor):
         delimiter = self.delimiter_edit.text() if fmt == TaskInputFormat.CSV else DEFAULT_EXPORT_DELIMITER
         return TaskDefinition(
             id=identifier, name=self.name_edit.text(), executable=argv[0], arguments=argv[1:],
-            working_directory=self.cwd_edit.text().strip() or None, environment=self.environment_editor.environment(),
+            **self.environment_picker.options(),
             input_format=fmt, csv_delimiter="\t" if delimiter == TAB_LITERAL else delimiter,
             plan=self.data_editor.plan(),
         )

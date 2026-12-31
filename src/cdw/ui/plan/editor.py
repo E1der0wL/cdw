@@ -43,6 +43,7 @@ class PlanEditor(CdwWidget):
     def _build(self):
         layout = CdwVBoxLayout(self, role=LayoutRole.SECTION, theme=self.theme)
         self.sql_panel = SqlEditorPanel(theme=self.theme)
+        self.sql_panel.environments = getattr(self.service, "environments", None)
         self.draft = StepDraft(self.sql_panel, self, editable_sql=self.service.editable_step_sql,
                                rename_steps=self._renamed)
         self.sidebar = PlanSidebar(theme=self.theme)

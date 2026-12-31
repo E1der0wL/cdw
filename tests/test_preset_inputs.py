@@ -29,7 +29,7 @@ def test_hidden_fields_and_preview_defaults():
         count="unused", names="unused", delimiter_mode=DelimiterMode.WHITESPACE, delimiter="unused", rules=None,
     )
     inputs = PresetInputs(
-        name=" ", command='"some executable" "two words" ""', directory=" ", environment={},
+        name=" ", command='"some executable" "two words" ""', working_directory=" ", environment={},
         encoding=" utf-8 ", parsing=parsing,
     )
     preset_id = str(uuid4())

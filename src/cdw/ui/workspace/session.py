@@ -228,6 +228,7 @@ class WorkspaceSession:
         for splitter, sizes in ((page.workspace_split, state["panel"]), (page.query_split, state["split"])):
             if len(sizes) == 2 and sum(sizes):
                 splitter.setSizes(sizes)
+        page._sync_catalog()
         if failures:
             page.log(tr("session.failed"))
 
@@ -258,7 +259,8 @@ class WorkspaceSession:
             return
         sql = tab.record["executed"]
         try:
-            sheets = page.result_tabs.editor_sheets(tab.record["inputs"])
+            page.result_tabs.editor_sheets(tab.record["inputs"])
+            sheets = page.result_tabs.sql_tables()
         except CdwError as error:
             page.log(error.details)
             return
@@ -288,8 +290,11 @@ class WorkspaceSession:
     def _rename(self, pane, name):
         tabs = self.page.result_tabs
         i = tabs.indexOf(pane)
+        if hasattr(pane, "label"):
+            pane.label = name
         tabs.tabBar().setTabData(i, name)
         tabs.setTabText(i, name.replace("&", "&&"))
+        tabs.pendingChanged.emit()
 
     @staticmethod
     def _widths(pane, record):

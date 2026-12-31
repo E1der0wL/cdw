@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from cdw.i18n import tr
+from cdw.infrastructure.environments import EnvironmentRepository
 
 import json
 import sqlite3
@@ -70,7 +71,9 @@ class TaskRepository:
                     self.database.require_sources(connection, task.plan.sources, allow_sql=True)
                 if task.requires_input and not task.plan and self._references(connection, task.id).fetchone():
                     raise CdwError(ErrorCode.STORAGE_FAILED, tr("plan.in_use"))
-                raw = json.dumps(task.to_dict(), ensure_ascii=False)
+                definition = task.to_dict()
+                EnvironmentRepository.require(connection, definition)
+                raw = json.dumps(definition, ensure_ascii=False)
                 connection.execute(TaskRepository.SAVE_SQL, (task.id, task.name, raw))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.STORAGE_FAILED, TaskRepository.DUPLICATE_TASK) from exc

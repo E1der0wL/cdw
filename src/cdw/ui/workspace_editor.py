@@ -169,7 +169,8 @@ class WorkspaceEditor(EmbeddedEditor):
         return scroll
 
     def _state(self):
-        return (self.name_edit.text(), self.cwd_edit.text(), self.environment_editor.table.snapshot())
+        return (self.name_edit.text(), self.cwd_edit.text(), self.environment_editor.table.snapshot(),
+                self.environment_picker.combo.currentData())
 
 
 class EditablePage(BasePage):

@@ -2,7 +2,7 @@ import duckdb
 import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QLabel, QStyle, QStyleOptionButton
+from qtpy.QtWidgets import QCheckBox, QLabel
 
 from cdw.config import build_config
 from cdw.desktop import DesktopService
@@ -13,7 +13,6 @@ from cdw.domain.tasks import TaskDefinition, TaskInputFormat
 from cdw.i18n import tr
 from cdw.ui.pages.base import PageId
 from cdw.ui.preset_delete import CatalogDeleteDialog
-from cdw.ui.option_form import OptionLabel
 from cdw.ui.widgets import CdwCommandMenu
 from test_result_workflow_ui import application, idle, modal, window
 from test_sql_presets import command, run, save
@@ -90,7 +89,7 @@ def test_kept_table_does_not_inherit_new_preset(application, window, sql):
 
 
 @pytest.mark.parametrize("sql", [False, True])
-def test_trash_combined_and_preset_only(application, window, monkeypatch, sql):
+def test_trash_on_preset_preserves_all_tables(application, window, monkeypatch, sql):
     service = window.service
     page = window.page(PageId.SQL)
     p = command(service, "jobs")
@@ -103,23 +102,18 @@ def test_trash_combined_and_preset_only(application, window, monkeypatch, sql):
     page.refresh_presets(p.id)
     idle(application, window)
 
-    def both(d):
-        assert d.also.isEnabled() and not d.also.isChecked()
-        assert not d.submit_button.isDefault()
-        option = QStyleOptionButton()
-        d.also.initStyleOption(option)
-        mark = d.also.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, d.also)
-        heading = d.findChild(OptionLabel)
-        assert d.also.mapTo(d, mark.topLeft()).x() == heading.mapTo(d, heading.rect().topLeft()).x()
-        d.also.setChecked(True)
-        assert d.delete_preset
+    def confirm(d):
+        assert d.preset == p.name and d.table is None
+        assert not d.submit_button.isDefault() and not d.findChildren(QCheckBox)
+        assert any(label.text() == tr("preset.keep_tables") for label in d.findChildren(QLabel))
 
-    modal(application, page.drop_button.click, CatalogDeleteDialog, both)
+    modal(application, page.drop_button.click, CatalogDeleteDialog, confirm)
     idle(application, window)
     tree = page.schema_tree
     assert p.id not in tree.preset_items
-    assert p.qualified_table not in {t.name for t in tree.tables}
+    assert p.qualified_table in {t.name for t in tree.tables}
     assert not any(t.preset_id == p.id for t in tree.tables)
+    assert service.query_workspace(None, f"FROM {p.qualified_table}").result.rows
     if not sql:
         assert service.query_workspace(None, "from source.another").result.rows
         assert not service.sql_presets.recent
@@ -131,7 +125,7 @@ def test_trash_combined_and_preset_only(application, window, monkeypatch, sql):
     monkeypatch.setattr(CdwCommandMenu, "exec", lambda menu, pos: menu.actions()[-1])
 
     def only(d):
-        assert d.also is None and d.delete_preset and d.table is None
+        assert d.preset == p.name and d.table is None and not d.findChildren(QCheckBox)
 
     modal(application, lambda: tree._file_menu(tree.visualItemRect(item).center()), CatalogDeleteDialog, only)
     idle(application, window)
@@ -148,7 +142,7 @@ def test_context_edit_command_preset(application, window, monkeypatch, collected
     page.refresh_presets(preset.id)
     idle(application, window)
     tree = page.schema_tree
-    item = tree.collected[preset.qualified_table] if collected else tree.preset_items[preset.id]
+    item = tree.preset_items[preset.id]
 
     def choose_edit(menu, pos):
         action = next(a for a in menu.actions() if a.text() == tr("preset.edit"))
@@ -189,12 +183,13 @@ def test_context_delete_table_keeps_preset(application, window, monkeypatch, sql
 
     def choose_table(menu, pos):
         actions = {a.text(): a for a in menu.actions()}
-        assert actions[drop].isEnabled() and actions[delete].isEnabled()
+        assert actions[drop].isEnabled() and delete not in actions
+        assert tr("preset.edit") not in actions and tr("preset.copy") not in actions
         return actions[drop]
 
     def confirm(dialog):
         assert dialog.table == preset.qualified_table
-        assert dialog.also is None and not dialog.delete_preset
+        assert dialog.preset is None and not dialog.findChildren(QCheckBox)
 
     monkeypatch.setattr(CdwCommandMenu, "exec", choose_table)
     modal(application, lambda: tree._file_menu(tree.visualItemRect(item).center()), CatalogDeleteDialog, confirm)
@@ -223,13 +218,15 @@ def test_used_preset_disables_definition_only_and_enter_cancels(application, win
     assert not dialog.submit_button.isEnabled()
     QTest.keyClick(dialog, Qt.Key_Return)
     assert not dialog.isVisible() and not dialog.result()
+    assert any(label.text() == "summary" for label in dialog.findChildren(QLabel))
     dialog.deleteLater()
+    page.schema_tree.setCurrentItem(page.schema_tree.collected[p.qualified_table])
 
-    def used(d):
-        assert not d.also.isEnabled() and not d.delete_preset
-        assert any(label.text() == "summary" for label in d.findChildren(QLabel))
+    def table_only(d):
+        assert d.table == p.qualified_table and d.preset is None
+        assert not any(label.text() == "summary" for label in d.findChildren(QLabel))
 
-    modal(application, page.drop_button.click, CatalogDeleteDialog, used)
+    modal(application, page.drop_button.click, CatalogDeleteDialog, table_only)
     idle(application, window)
     assert not service.workspace_tables() and service.get_preset(p.id) == p
 
@@ -247,7 +244,7 @@ def test_file_delete_only_removes_selected_table(application, window, tmp_path, 
     tree.setCurrentItem(tree.linked_items[table.name])
 
     def file_only(d):
-        assert d.also is None and not d.delete_preset
+        assert d.preset is None and not d.findChildren(QCheckBox)
         assert any(label.text() == str(path) for label in d.findChildren(QLabel))
 
     def choose(menu, pos):

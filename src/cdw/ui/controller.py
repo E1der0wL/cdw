@@ -11,7 +11,7 @@ from typing import Callable
 
 from qtpy.QtCore import QObject, QThread, Qt, Signal, Slot
 from cdw.ui.workspace.ports import TaskCommands, WorkspaceCommands
-from cdw.domain.contracts import CdwError, ErrorCode, RunState
+from cdw.domain.contracts import CdwError, ErrorCode, Progress, RunState
 from cdw.domain.workspace import CopyFormat
 
 
@@ -46,6 +46,9 @@ class ExecutionState:
     operation: Operation | None = None
     stage: RunState | None = None
     cancellation_requested: bool = False
+    percent: int | None = None
+    message: str = ""
+    command_column: bool = False
 
     @property
     def busy(self):
@@ -53,7 +56,7 @@ class ExecutionState:
 
     @property
     def can_cancel(self):
-        return (self.operation in self.CANCELLABLE_OPERATIONS
+        return ((self.operation in self.CANCELLABLE_OPERATIONS or self.command_column)
                 and self.stage is not RunState.SAVING and not self.cancellation_requested)
 
 
@@ -102,12 +105,13 @@ class Controller(QObject):
         if QThread.currentThread() != self.thread():
             raise RuntimeError(self.THREAD_ERROR)
 
-    def submit(self, operation: Operation, work: Callable) -> bool:
+    def submit(self, operation: Operation, work: Callable, *, command_column=False) -> bool:
         self._assert_owner()
         if self.busy or not self.accepting:
             return False
         self._cancel = threading.Event()
-        self._set_state(ExecutionState(operation=Operation(operation)))
+        self._set_state(ExecutionState(operation=Operation(operation), command_column=command_column,
+                                       percent=0 if command_column or operation == Operation.BATCH else None))
         try:
             future = self._executor.submit(work)
         except RuntimeError as exc:
@@ -139,8 +143,18 @@ class Controller(QObject):
     def _update_progress(self, progress):
         if self._closed:
             return
-        self._set_state(replace(self.state, stage=progress.state))
-        self.progress.emit(progress)
+        self._set_state(replace(self.state, stage=progress.state, percent=progress.percent, message=progress.message))
+        # Intermediate counts belong in the overlay, not the persistent log.
+        if progress.percent is None or progress.percent in (0, 100) or self.state.operation == Operation.BATCH:
+            self.progress.emit(progress)
+
+    def calculate_command(self, identifier, work):
+        def report(name, done, total):
+            message = tr("command.progress").format(name=name, done=done, total=total)
+            self._progress_received.emit(Progress(identifier, RunState.RUNNING, message, done * 100 // total))
+
+        return self.submit(Operation.SHEET, lambda: (identifier, work(cancel=self._cancel, command_progress=report)),
+                           command_column=True)
 
     def collect(self, preset_id, **options):
         def work():
@@ -225,6 +239,12 @@ class Controller(QObject):
     def run_result_task(self, task_id, snapshot_id, row_indices, *, grid=None):
         return self._submit_result(Operation.TASK, snapshot_id, row_indices, grid, lambda identifier, indices: self._run_result_task(
             task_id, identifier, indices, self._cancel))
+
+    def retire_result(self, snapshot_id):
+        """Release a superseded snapshot before the next query on the same worker."""
+        self._assert_owner()
+        if self.accepting:
+            self._executor.submit(self.service.release_result, snapshot_id)
 
     def release_result(self, snapshot_id):
         def release():

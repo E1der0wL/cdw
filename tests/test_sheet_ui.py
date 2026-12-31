@@ -361,9 +361,10 @@ def test_linked_table_is_unchanged_until_upload(application, window, tmp_path, m
     service.save_schema(path, TableSchema("items", (Column("id", "INTEGER"), Column("label", "VARCHAR"))))
     with duckdb.connect(str(path)) as db:
         db.execute("insert into items values (1,'before'),(2,'discard')")
-    service.attach_database(path)
+    window.controller.attach_database(path)
+    idle(application, window)
     table = service.workspace_tables()[0].name
-    pane = query(application, window, f"select * from {table} order by id")
+    pane = query(application, window, f"select * from {table}")
     pane.sheet_actions.change(lambda g: g.delete([1]).fill([0], [1], "after").insert(1).paste([["3","new"]], [1], [0]))
     assert service.read_database(path, "main", "items", cancel).rows == ((1, "before"), (2, "discard"))
     def choose(dialog):

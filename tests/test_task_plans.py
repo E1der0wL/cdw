@@ -1075,7 +1075,10 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     page.schema_tree.setCurrentItem(page.schema_tree.topLevelItem(0))
     page.detach_action.trigger()
     idle(application, window)
-    assert not page.schema_tree.topLevelItemCount() and pane.source_model.editable
+    assert page.schema_tree.topLevelItemCount() == 1 and pane.source_model.editable
+    assert page.schema_tree.topLevelItem(0).text(1) == "임시"
+    assert page.schema_tree.temporary_items[pane.label].parent() is page.schema_tree.topLevelItem(0)
+    assert not pane.source and not pane.snapshot.editable_file
     assert pane.proxy.index(0, 1).data() == "edited"
     assert pane.proxy.setData(pane.proxy.index(0, 1), "local")
     with duckdb.connect(str(path)) as db:
@@ -1086,7 +1089,14 @@ def test_connect_task_output_edit_locally_and_detach(application, window, source
     idle(application, window)
     with pytest.raises(CdwError):
         service.save_edits(pane.snapshot.id, [(0, 1, "stale")])
-    assert query(application, window, sql).source_model.editable
+    assert ("temp", "main", "people") in page.sql_editor.catalog.tables
+    page._open_sql(page.schema_tree.temporary_items["people"])
+    assert 'temp.main."people"' in page.sql_editor.toPlainText()
+    assert page.sql_editor.catalog.diagnose(page.sql_editor.toPlainText()) is None
+    temporary = query(application, window, "SELECT * FROM temp.main.people WHERE id=3")
+    assert temporary.source_model.grid[0] == (3, "new")
+    reconnected = query(application, window, sql)
+    assert reconnected.source_model.editable and reconnected.source_model.grid[0][1] == original
 
 
 def test_task_splitter_can_collapse_sql_without_hiding_tools(application, window):

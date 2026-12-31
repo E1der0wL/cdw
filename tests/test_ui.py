@@ -263,7 +263,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         assert dialog.findChildren(CdwTabWidget) == [dialog.tabs]
         assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == [
             tr("collection.preset.command_tab"), tr("collection.preset.parsing_tab")]
-        assert not dialog.command_page.findChildren(CdwComboBox)
+        assert dialog.command_page.findChildren(CdwComboBox) == [dialog.environment_picker.combo]
         assert all(widget.isVisible() for widget in (dialog.command_edit, dialog.cwd_edit, dialog.environment_editor))
         dialog.command_edit.setText(f'''"{sys.executable}" -c "print('host,count\\nalpha,2\\nbeta,3')"''')
         dialog.cwd_edit.clear()
@@ -685,7 +685,7 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
         page = window.page(PageId.SQL)
         assert not page.sql_editor.toPlainText()
         assert page.result_tabs.current_pane().source_model.rowCount() == 5
-        page.schema_tree.sql_requested.emit(page.schema_tree.preset_items[selected.id])
+        page.schema_tree.sql_requested.emit(page.schema_tree.collected[selected.qualified_table])
         assert page.sql_editor.toPlainText() == f"SELECT * FROM memory.source.{selected.table_name};"
         QTest.mouseClick(window.page(PageId.SQL).query_button, Qt.LeftButton)
         wait_idle(application, window)

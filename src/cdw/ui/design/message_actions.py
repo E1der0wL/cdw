@@ -33,6 +33,7 @@ class MessageAction:
     TRIM_HISTORY = Confirmation(tr("history.limit"), tr("alert.apply"), IconName.CHECK, destructive=True)
     APPLY_CHANGES = Confirmation(tr("alert.changes_title"), tr("alert.apply"), IconName.CHECK, destructive=True)
     UPLOAD = Confirmation(tr("alert.upload_title"), tr("dbfile.upload"), IconName.DATABASE)
+    DELETE_ENVIRONMENT = Confirmation(tr("execution.title"), tr("common.delete"), IconName.DELETE, destructive=True)
     DELETE_TASK = Confirmation(tr("alert.delete_task"), tr("common.delete"), IconName.DELETE, destructive=True)
     DELETE_SCHEDULE = Confirmation(tr("alert.delete_schedule"), tr("common.delete"), IconName.DELETE, destructive=True)
     APPLY_SCHEMA = Confirmation(tr("schema.change_title"), tr("schema.apply"), IconName.CHECK,

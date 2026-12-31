@@ -60,6 +60,7 @@ def run_gui(data_directory: Path | None = None) -> int:
         if service is None:
             return 1
         try:
+            service.environments.launch = launch_environment
             window = MainWindow(service)
             window.show()
             exit_code = application.exec()

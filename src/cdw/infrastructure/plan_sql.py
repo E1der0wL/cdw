@@ -259,7 +259,16 @@ def plan_sql(sources, steps, *, base=None, schemas=None):
 def workspace_sql(tables, steps):
     """Use catalog-qualified identifiers only for known workspace tables."""
     qualified = {table.name for table in tables}
-    return _render_query(steps, None, lambda name: name if name in qualified else col(name))
+    names = {table.display_name.casefold() for table in tables}
+
+    def relation(name):
+        if name in qualified:
+            return name
+        if name.casefold() in names:
+            return f"temp.main.{col(name)}"
+        return col(name)
+
+    return _render_query(steps, None, relation)
 
 
 def _render_query(steps, name, relation):

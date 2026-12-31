@@ -9,7 +9,7 @@ from cdw.config import build_config
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.schema import Column, TableSchema
 from cdw.domain.sheets import Grid
-from cdw.domain.workspace import EditorSheet
+from cdw.domain.workspace import EditorSheet, EditorTables
 from cdw.infrastructure.editor_sql import parse_editor_sql
 from cdw.ui.database_dialogs import SaveDatabaseDialog
 from cdw.ui.pages.base import PageId
@@ -109,10 +109,11 @@ def test_editor_combines_sheet_edits_and_dml_then_uploads_once(application, wind
     service.save_schema(path, TableSchema("items", (Column("id", "INTEGER"), Column("label", "VARCHAR"))))
     with duckdb.connect(str(path)) as conn:
         conn.execute("INSERT INTO items VALUES (1, 'before'), (2, 'discard')")
-    service.attach_database(path)
+    window.controller.attach_database(path)
+    idle(application, window)
     table = service.workspace_tables()[0].name
     page = window.page(PageId.SQL)
-    pane = query(application, window, f"SELECT * FROM {table} ORDER BY id")
+    pane = query(application, window, f"SELECT * FROM {table}")
     model = pane.source_model
     pane.sheet_actions.change(lambda g: g.fill([0], [1], "manual"))
 
@@ -173,3 +174,91 @@ def test_staged_list_values_survive_the_next_edit(db):
                                     sheets=(EditorSheet("nodes", first.snapshot, first.grid),))
     assert second.grid[0] == (2, ["a", None, "b"])
     assert conn.execute("SELECT * FROM nodes").fetchone() == (1, ["old"])
+
+
+def test_editor_catalog_binds_only_real_tables_and_uses_one_grid(db):
+    service, connection = db
+    connection.execute("CREATE TABLE source.items AS SELECT 1 id, 'before' AS label")
+    connection.execute("CREATE TABLE source.more AS SELECT 2 id, 'second' AS label")
+    tables = tuple(t for t in service.workspace_tables() if t.schema_name == "source")
+    catalog = EditorTables(tables, ())
+    snapshots = service._store._snapshots._snapshots
+    before = set(snapshots)
+    for sql in ("SELECT * FROM jobs", "UPDATE jobs SET status='bad'", "SELECT * FROM read_csv('x.csv')",
+                "INSERT INTO source.items SELECT * FROM jobs", "INSERT INTO source.items FROM 'other.csv'",
+                "SELECT * FROM query_table('jobs')", "UPDATE source.items SET id='bad'"):
+        with pytest.raises(CdwError):
+            service.run_editor_sql(None, sql, sheets=catalog)
+    assert set(snapshots) == before
+
+    # UPDATE opens the working table even if no tab was opened first.
+    change = service.run_editor_sql(None, "UPDATE memory.source.items SET label='local'", sheets=catalog)
+    snapshot = change.snapshot
+    assert change.grid[0] == (1, "local")
+    assert snapshot.source_name == "memory.source.items"
+    sheet = EditorSheet("items", snapshot, change.grid, source=snapshot.source_name)
+    catalog = EditorTables(tables, (sheet,))
+
+    def run(sql):
+        return service.run_editor_sql(None, sql, sheets=catalog)
+
+    for name in ("items", "source.items", "memory.source.items"):
+        assert run("SELECT * FROM " + name).id == snapshot.id
+        result = run(f"SELECT {name}.label FROM {name} WHERE id=1")
+        assert not result.source_name and not result.editable_file
+        assert result.result.rows[0] == ("local",)
+    assert run("WITH items AS (SELECT 12 AS id) SELECT * FROM items").result.rows[0] == (12,)
+    assert run("INSERT INTO more SELECT * FROM memory.source.items").grid[1] == (1, "local")
+    assert run("WITH x AS (FROM items) INSERT INTO more FROM x").grid[1] == (1, "local")
+    assert run("UPDATE more SET label=items.label FROM items").grid[0] == (2, "local")
+    assert run("DELETE FROM items WHERE id IN (SELECT id - 1 FROM more)").count == 1
+    assert run("UPDATE items SET label=substring(label FROM id+1)").grid[0] == (1, "ocal")
+    assert run("UPDATE items SET id=extract(year FROM DATE '2026-04-01')").grid[0] == (2026, "local")
+    assert connection.execute("SELECT * FROM source.items").fetchall() == [(1, "before")]
+    assert connection.execute("SELECT * FROM source.more").fetchall() == [(2, "second")]
+
+
+def test_closed_table_edits_are_shared_with_panel_sql_and_undo(application, window, monkeypatch):
+    from test_sql_presets import command
+    page = window.page(PageId.SQL)
+    preset = command(window.service, "nodes")
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    sql = "SELECT * FROM memory.source.nodes"
+    page.sql_editor.setPlainText(sql)
+    page.run_query()
+    idle(application, window)
+    assert not page.result_tabs.count() and not window.service.list_runs()
+    assert not page.save_sql_button.isEnabled() and not page.sql_editor.catalog.tables
+    page.collect()
+    idle(application, window)
+    tabs, tree = page.result_tabs, page.schema_tree
+    pane = tabs.current_pane()
+    before = pane.source_model.grid[0][0]
+    assert pane.source == preset.qualified_table and tree.TEMP_GROUP not in tree.groups
+    pane.sheet_actions.change(lambda g: g.fill([0], [0], "changed"))
+    tabs.closeRequested.emit(0)
+    assert tabs.count() == 0 and tabs.table(preset.qualified_table) is pane
+    result = query(application, window, "SELECT hostname FROM memory.source.nodes WHERE hostname='changed'")
+    assert result.current_result().rows[0] == ("changed",)
+    assert result.label == "nodes_2" and tree.temporary_items[result.label].parent() is tree.groups[tree.TEMP_GROUP]
+    assert not page.save_sql_button.isEnabled()
+    tabs.closeRequested.emit(0)
+    page.sql_editor.setPlainText("SELECT * FROM nodes")
+    page.run_query()
+    idle(application, window)
+    assert tabs.current_pane() is pane and pane.dirty
+    page._open_table(tree.collected[preset.qualified_table])
+    assert tabs.count() == 1 and tabs.current_pane() is pane
+    monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.No)
+    page.collect()
+    assert not window.controller.busy and tabs.current_pane() is pane
+    page.undo_button.click()
+    assert pane.source_model.grid[0][0] == before
+    page.sql_editor.setPlainText("SELECT * FROM nodes_2")
+    assert not page.create_task_action.isEnabled() and not page.save_sql_button.isEnabled()
+    page.run_query()
+    idle(application, window)
+    assert tabs.current_pane() is result
+    assert page.sql_editor.toPlainText().startswith("SELECT hostname")
+    assert result.source_model.grid[0] == ("changed",)

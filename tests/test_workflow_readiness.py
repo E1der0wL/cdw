@@ -30,10 +30,11 @@ def linked(application, window, tmp_path):
         Column("tag", "VARCHAR", required=True))))
     target = Destination(path, "items", table_id=schema.table_id)
     upload(app, target, "SELECT * FROM (VALUES ('a'), ('b'), ('c')) t(tag)")
-    app.attach_database(path)
+    window.controller.attach_database(path)
+    idle(application, window)
     table = next(t for t in app.workspace_tables() if t.display_name == "items")
     sql = f"SELECT * FROM {table.name} ORDER BY id"
-    pane = query(application, window, sql)
+    pane = query(application, window, f"SELECT * FROM {table.name}")
     return pane, sql, SheetUpload(target, schema.revision, 3, changes_only=True)
 
 
@@ -307,7 +308,7 @@ def test_active_sheet_and_current_query_have_distinct_priority(application, wind
 
     monkeypatch.setattr(StepDialog, "exec", inspect)
     page.tools.configure("sort")
-    assert observed == [("items", "items · " + tr("ui.pages.sql.text.workspace"))]
+    assert observed == [(pane.source, "items")]
     page.sql_editor.setPlainText(sql)
     page.tools.configure("sort")
     idle(application, window)

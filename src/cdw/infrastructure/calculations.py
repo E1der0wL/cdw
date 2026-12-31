@@ -25,6 +25,7 @@ from cdw.i18n import tr
 from cdw.infrastructure.column_types import interpret_calculated
 from cdw.infrastructure.duckdb_session import DuckDBSession, quote_identifier as qi, quote_literal
 from cdw.infrastructure.row_function import RowFunction
+from cdw.infrastructure.column_commands import ColumnCommands
 
 
 @dataclass
@@ -36,6 +37,12 @@ class CalculationContext:
     rules: UnitRules | None = None
     policy: ParseSpec | None = None
     reports: list[ColumnUnit] = field(default_factory=list)
+    directory: str | None = None
+    encoding: str = "utf-8"
+    environments: object = None
+    runner: object = None
+    cancel: object = None
+    command_progress: object = None
 
     def info(self, key):
         if key == "host":
@@ -251,6 +258,8 @@ def expression(spec: Calculation, context=None, *, types=None):
 
 
 def inputs(spec):
+    if spec.mode == "command":
+        return {key.casefold() for key in spec.expression.columns}
     if spec.mode == "python":
         return {key.casefold() for key in RowFunction(spec.expression).columns}
     if spec.mode in ("env", "info", "fixed"):
@@ -273,7 +282,7 @@ def validate_calculation(spec: Calculation):
         column_type(spec.dtype)
     if spec.mode == "python":
         RowFunction(spec.expression)
-    elif spec.mode not in ("env", "info"):
+    elif spec.mode not in ("env", "info", "command"):
         expression(replace(spec, dtype="VARCHAR") if spec.interpret else spec)
 
 
@@ -287,9 +296,12 @@ def calculate_table(db, table, spec, context, offset=0):
             types = {f.name: str(f.type) for f in table.schema}
             spec.check_types(types)
         raw = replace(spec, dtype="VARCHAR") if spec.interpret else spec
-        if spec.mode == "python":
-            function = RowFunction(spec.expression)
-            values = pa.array(function.values(table, spec, offset), type=pa.string())
+        if spec.mode in ("python", "command"):
+            if spec.mode == "command":
+                values = ColumnCommands(spec, context).values(table, offset)
+            else:
+                function = RowFunction(spec.expression)
+                values = pa.array(function.values(table, spec, offset), type=pa.string())
             source = pa.table({"v": values})
             sql = _typed(raw, "v")
         else:

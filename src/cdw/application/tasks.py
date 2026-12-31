@@ -58,6 +58,7 @@ class TaskService:
         self.history = TaskHistory(database)
         self._repository = repository if repository is not None else TaskRepository(database)
         self.metadata = metadata if metadata is not None else MetadataRepository(database)
+        self.environments = getattr(self.metadata, "environments", None)
         self._runner = runner if runner is not None else TableTaskRunner()
         self._file_store = file_store
         self._plans = plan_engine if plan_engine is not None else build_plan_engine(self.metadata, config, file_store)
@@ -191,6 +192,14 @@ class TaskService:
 
             run.stage = "transform"
 
+            def report(name, done, total):
+                if progress:
+                    if done < total:
+                        message = tr("command.progress").format(name=name, done=done, total=total)
+                        progress(Progress(run_id, RunState.RUNNING, message, done * 100 // total))
+                    else:
+                        progress(Progress(run_id, RunState.RUNNING, task.name))
+
             def saving(rows):
                 run.stage = "save"
                 run.rows = rows
@@ -199,14 +208,14 @@ class TaskService:
 
             def write_database(path):
                 run.rows = self._plans.evaluate(task.plan, inputs, cancel, database=path, run_id=run_id,
-                                               clock=clock, required=required)
+                                               clock=clock, required=required, command_progress=report)
                 run.stage = "program"
 
             context = TaskInputContext(run_id, task.name, datetime.now(timezone.utc).isoformat())
             if task.input_format is TaskInputFormat.DUCKDB:
                 return self.run_database(task, write_database, cancel, context=context)
             data = self._plans.evaluate(task.plan, inputs, cancel, saving=saving, run_id=run_id,
-                                        clock=clock, required=required)
+                                        clock=clock, required=required, command_progress=report)
             if task.plan.destination:
                 return TaskRunResult(task.id, task.name, data, "", time.monotonic() - started, 0)
             run.stage = "program"
@@ -217,9 +226,13 @@ class TaskService:
                 self._active.discard(task.id)
 
     def run_database(self, task, writer, cancel, *, context=None):
+        if task.environment_id:
+            task = self.environments.bind(task)
         return self._runner.run(task, cancel=cancel, context=context, write_database=writer)
 
     def run_definition(self, task: TaskDefinition, result: QueryResult | None = None,
                        cancel: threading.Event | None = None, *, context: TaskInputContext | None = None) -> TaskRunResult:
         """Run outside the DB worker; input lasts until success, failure or cancellation."""
+        if task.environment_id:
+            task = self.environments.bind(task)
         return self._runner.run(task, result, cancel, context=context)

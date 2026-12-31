@@ -17,6 +17,7 @@ from cdw.domain.contracts import (
     CollectionPreview, CollectionResult, Preset, Progress,
     QueryResult, RunRecord, TableInfo,
 )
+from cdw.infrastructure.calculations import CalculationContext
 from cdw.infrastructure.duckdb_store import DuckDBStore
 from cdw.infrastructure.editor_sql import parse_editor_sql
 from cdw.infrastructure.history import HistoryRetention
@@ -45,12 +46,14 @@ class ApplicationService:
         self.config = config
         self.database = database if database is not None else MetadataDatabase(config.metadata_database)
         self.metadata = MetadataRepository(self.database)
+        self.environments = self.metadata.environments
         self.history_retention = HistoryRetention(self.database)
         self._runner = runner if runner is not None else SubprocessRunner()
-        self._parser = parser if parser is not None else OutputParser()
+        self._parser = parser if parser is not None else OutputParser(environments=self.environments, runner=self._runner)
         self._store = store if store is not None else DuckDBStore()
         self.catalog = WorkspaceCatalog(self.metadata, self._store)
-        self._collection = CollectionService(self.metadata, self._store, self._runner, self._parser)
+        self._collection = CollectionService(self.metadata, self._store, self._runner, self._parser,
+                                             self.environments.bind)
         self.presets = PresetService(self.metadata, self.catalog, self._runner, self._parser,
                                      self._collection, config.query_policy.preview_rows)
         self.queries = QueryService(self._store, self.metadata, self.catalog, config.query_policy, parse_editor_sql)
@@ -61,8 +64,8 @@ class ApplicationService:
     def preview(self, preset: Preset, cancel: threading.Event | None = None) -> CollectionPreview:
         return self.presets.preview(preset, cancel)
 
-    def reinterpret(self, preset: Preset, previous: CollectionPreview) -> CollectionPreview:
-        return self.presets.reinterpret(preset, previous)
+    def reinterpret(self, preset: Preset, previous: CollectionPreview, cancel=None) -> CollectionPreview:
+        return self.presets.reinterpret(preset, previous, cancel)
 
     def save_preset(self, preset: Preset) -> Preset:
         return self.presets.save_preset(preset)
@@ -193,7 +196,12 @@ class ApplicationService:
     def upload_grid(self, grid, target, indices, revision):
         return self.files.upload_grid(grid, target, indices, revision)
 
-    def transform_sheet(self, grid, **options):
+    def transform_sheet(self, grid, *, cancel=None, command_progress=None, **options):
+        spec = options.get("calculation")
+        if spec and spec.mode == "command":
+            options["context"] = CalculationContext(options.get("title", ""), self.environments.launch,
+                                                    environments=self.environments, runner=self._runner,
+                                                    cancel=cancel, command_progress=command_progress)
         return self.results.transform_sheet(grid, **options)
 
     def save_edits(self, snapshot_id, edits):

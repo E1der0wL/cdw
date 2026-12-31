@@ -21,7 +21,7 @@ def test_transformations_have_matching_domain_ui_and_engine_support():
     assert set(STEP_TYPES) == set(STEP_RENDERERS)
     assert set(STEP_TYPES) - {"sql"} == set(KINDS) == set(StepForm.BUILDERS)
     assert set(CALCULATION_MODES) == set(CalculationFields.VALUE_READERS)
-    assert set(CALCULATION_MODES) - {"python"} == set(SQL_EXPRESSIONS)
+    assert set(CALCULATION_MODES) - {"python", "command"} == set(SQL_EXPRESSIONS)
 
 
 def test_desktop_combines_local_dashboard_with_server_status():

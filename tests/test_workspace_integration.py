@@ -138,6 +138,7 @@ def test_sql_to_task_draft_and_picker(application, window):
     page, app = window.page(PageId.SQL), window.service
     command(app, "nodes")
     preset = save(app, "FROM nodes", "report")
+    run(app, preset)
     page.refresh_presets()
     idle(application, window)
     sql = "SELECT count(*) AS total FROM memory.source.report"
@@ -211,7 +212,8 @@ def test_draft_and_sheet_name(application, window):
     idle(application, window)
     assert page.sql_editor.toPlainText() == "SELECT 777 AS unsaved"
     assert not page.drafts.settings.contains("sql/drafts")
-    assert ("local",) not in page.sql_editor.catalog.tables
+    assert ("local",) in page.sql_editor.catalog.tables
+    assert page.result_tabs.table("local") is pane
 
 
 def test_draft_restore_opt_in(application, tmp_path):

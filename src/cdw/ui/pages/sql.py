@@ -5,6 +5,7 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QKeySequence, QShortcut
 
 from cdw.domain.contracts import CdwError
+from cdw.domain.sql_names import quote_identifier
 from cdw.ui.workspace.operations import WorkspaceOperations
 from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.workspace.drafts import SqlDrafts
@@ -68,7 +69,7 @@ class SqlPage(EditablePage):
         super().__init__(parent, theme=theme)
         self.build_content()
         self.tools = WorkspaceTools(self.sql_panel, self.schema_tree, self.result_tabs, self.controller,
-                                    lambda: self.selected_preset_id, self.PREVIEW_SQL, self.log)
+                                    self.PREVIEW_SQL, self.log)
         self.sql_panel.menu.addSeparator()
         self.create_task_action = self.sql_panel.menu.addAction(tr("plan.from_sql"))
         self.create_task_action.triggered.connect(lambda: self.workspace_presets.create_task(from_editor=True))
@@ -85,7 +86,7 @@ class SqlPage(EditablePage):
     @property
     def selected_preset_id(self):
         items = self.schema_tree.selectedItems()
-        return items[0].data(0, self.schema_tree.PRESET_ROLE) if items else None
+        return self.schema_tree.preset_id(items[0]) if items else None
 
     def build_content(self):
         self.catalog = catalog = Panel(SqlPage.TEXT["tables"], side=True, theme=self.theme)
@@ -100,7 +101,7 @@ class SqlPage(EditablePage):
         self.new_button.setObjectName("new_preset")
         self.new_button.clicked.connect(self.create_preset)
         self.edit_button = PaneIconButton(theme=self.theme, label=SqlPage.TEXT["edit"], icon=IconName.EDIT)
-        self.edit_button.clicked.connect(self.edit_preset)
+        self.edit_button.clicked.connect(self._edit_selected)
         self.collect_button = CdwButton(SqlPage.TEXT["collect"], variant=ButtonVariant.PRIMARY, icon=IconName.PLAY)
         self.collect_button.setObjectName("collect")
         self.collect_button.setProperty("cdwSplit", "main")
@@ -119,9 +120,9 @@ class SqlPage(EditablePage):
         self.schema_tree = CatalogTree(theme=self.theme)
         self.schema_tree.refresh_requested.connect(self.refresh_tables)
         self.schema_tree.detach_requested.connect(self.detach_database)
-        self.schema_tree.itemDoubleClicked.connect(self._open_table)
         self.schema_tree.open_requested.connect(self._open_table)
         self.schema_tree.sql_requested.connect(self._open_sql)
+        self.schema_tree.rename_requested.connect(self._rename_temporary)
         self.schema_tree.itemSelectionChanged.connect(self._set_busy)
         catalog.content.addWidget(self.schema_tree, 1)
         collect_row = CdwHBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
@@ -153,6 +154,7 @@ class SqlPage(EditablePage):
         self.sql_mode.hide()
         self.sheet_sql = SheetSqlSession(self)
         self._data_catalog = {}
+        self._discarded_sources = set()
         self.result_tabs.currentChanged.connect(self.sheet_sql.switch)
         self.result_tabs.added.connect(self.workspace_presets.bind_sheet)
         self.result_tabs.added.connect(self._sync_catalog)
@@ -184,9 +186,11 @@ class SqlPage(EditablePage):
         self.controller.context()
 
     def _show_tables(self, tables, *, path=None):
-        self.schema_tree.show_tables(tables, path=path)
+        self.schema_tree.show_tables(tables, path=path, sheets=self.result_tabs.editor_sheets())
+        self.result_tabs.catalog = self.schema_tree.tables
+        self._reconcile_tables()
         self._data_catalog = {
-            (t.name.split(".", 1)[0], t.schema_name, t.display_name): tuple(name for name, _ in t.columns)
+            t.parts: tuple(name for name, _ in t.columns)
             for t in self.schema_tree.tables
         }
         self._sync_catalog()
@@ -213,6 +217,18 @@ class SqlPage(EditablePage):
     def create_preset(self) -> None:
         self._open_preset_editor()
 
+    def _edit_selected(self):
+        items = self.schema_tree.selectedItems()
+        if len(items) != 1 or self.controller.busy:
+            return
+        name = items[0].data(0, Qt.UserRole)
+        if name:
+            table = next((t for t in self.schema_tree.tables if t.name == name), None)
+            if table:
+                self.schema_tabs.open_table(table)
+        else:
+            self.edit_preset()
+
     def edit_preset(self) -> None:
         preset_id = self.selected_preset_id
         if not preset_id or self.controller.busy:
@@ -235,13 +251,37 @@ class SqlPage(EditablePage):
     def properties(self):
         return self.result_tabs.current_properties()
 
+    def _reconcile_tables(self):
+        tables = {t.name: t for t in self.schema_tree.tables}
+        for pane in self.result_tabs.retained():
+            if not pane.source:
+                continue
+            if pane.source in self._discarded_sources:
+                self.result_tabs.remove_snapshot(pane.snapshot.id)
+                self.controller.retire_result(pane.snapshot.id)
+            elif pane.source not in tables:
+                self.result_tabs.unlink(pane)
+        self._discarded_sources.clear()
+
+    def _rename_temporary(self, name):
+        if pane := self.result_tabs.table(name):
+            self.result_tabs.show_table(pane)
+            self.result_tabs.rename_sheet(self.result_tabs.indexOf(pane))
+
     def _sync_catalog(self):
+        sheets = self.result_tabs.editor_sheets()
+        self.schema_tree.sync_working_tables(sheets)
         if prop := self.properties:
             self.sql_editor.set_catalog(prop.catalog, ddl=True)
         else:
             catalog = dict(self._data_catalog)
-            for sheet in self.result_tabs.editor_sheets():
-                catalog[(sheet.name,)] = tuple(f.name for f in sheet.grid.fields)
+            sources = {t.name: t.parts for t in self.schema_tree.tables}
+            names = {parts[-1].casefold() for parts in sources.values()}
+            for sheet in sheets:
+                key = sources.get(sheet.source) if sheet.source else (
+                    sheet.parts if sheet.name in names else (sheet.name,))
+                if key:
+                    catalog[key] = tuple(f.name for f in sheet.grid.fields)
             self.sql_editor.set_catalog(catalog, workspace=True)
 
     def select_data(self):
@@ -282,7 +322,7 @@ class SqlPage(EditablePage):
         available, references = self.readiness.check(text if text.strip() else "")
         if not text.strip():
             registry.editing = None
-            available = bool(self.schema_tree.tables or self.result_tabs.data_panes())
+            available = bool(self.schema_tree.tables or self.result_tabs.retained())
         inputs = (registry.preview_inputs(text, from_editor=True, references=references)
                   if references is not None else None)
         self.save_sql_button.setEnabled(inputs is not None)
@@ -306,7 +346,7 @@ class SqlPage(EditablePage):
         pane = self.result_tabs.current_pane()
         if pane and pane.editing:
             pane.view.itemDelegate().commit_active()
-        if self.controller.run_editor_sql(self.selected_preset_id, sql, self.result_tabs.editor_sheets()):
+        if self.controller.run_editor_sql(None, sql, self.result_tabs.sql_tables()):
             self.sheet_sql.submitted_from = self.sheet_sql.owner
             self.log(SqlPage.TEXT["working"])
             self._set_busy()
@@ -359,7 +399,17 @@ class SqlPage(EditablePage):
         # Disabling a focused catalog control would advance Qt's tab chain into SQL.
         focus = self.window().focusWidget()
         items = self.schema_tree.selectedItems()
-        selected = bool(items) and all(item.data(0, self.schema_tree.PRESET_ROLE) for item in items)
+        selected = bool(items) and all(self.schema_tree.preset_id(item) for item in items)
+        table = len(items) == 1 and items[0].data(0, Qt.UserRole)
+        edit_label = tr("schema.edit") if selected and table else self.TEXT["edit"]
+        delete_label = tr("common.delete")
+        if table:
+            delete_label = tr("data.drop")
+        elif selected and len(items) == 1:
+            delete_label = tr("preset.delete")
+        for button, label in ((self.edit_button, edit_label), (self.drop_button, delete_label)):
+            button.setAccessibleName(label)
+            button.setToolTip(label)
         if focus is not None and self.catalog.isAncestorOf(focus):
             if busy:
                 self.catalog.setFocus()
@@ -369,8 +419,11 @@ class SqlPage(EditablePage):
         self.edit_button.setEnabled(selected and len(items) == 1 and not busy)
         linked = bool(self.schema_tree.selected_file())
         icon = IconName.CHECK if linked else IconName.PLAY
+        label = self.TEXT["connected" if linked else "collect"]
+        if selected and all(item.data(0, Qt.UserRole) for item in items):
+            label = tr("ui.pages.sql.text.recollect")
+        self.collect_button.setText(label)
         if self.collect_button.icon_name != icon:
-            self.collect_button.setText(self.TEXT["connected" if linked else "collect"])
             self.collect_button.icon_name = icon
             self.collect_button._refresh_icon()
             self.collect_options_button.setVisible(not linked)
@@ -388,12 +441,13 @@ class SqlPage(EditablePage):
 
     def _open_table(self, item, column=0):
         table = item.data(0, Qt.UserRole)
-        if not table and item.data(0, self.schema_tree.PRESET_ROLE) in self.schema_tree.sql_presets:
-            self.workspace_presets.edit()
-            return
         if table and not self.controller.busy:
             self.results.setFocus()
-            self.controller.query(item.data(0, self.schema_tree.PRESET_ROLE), self.PREVIEW_SQL.format(table=table))
+            if pane := self.result_tabs.table(table):
+                self.result_tabs.show_table(pane)
+                pane.view.setFocus()
+            else:
+                self.controller.query(None, self.PREVIEW_SQL.format(table=table))
 
     def _open_sql(self, item):
         table = item.data(0, Qt.UserRole)
@@ -401,6 +455,8 @@ class SqlPage(EditablePage):
             self.select_data()
             self.drafts.remember(self.sql_editor.toPlainText())
             self.workspace_presets.editing = None
+            if item.data(0, self.schema_tree.TEMP_ROLE):
+                table = "temp.main." + quote_identifier(table)
             self.sql_panel.replace_query(self.PREVIEW_SQL.format(table=table))
             self.sql_panel.focus_editor()
 

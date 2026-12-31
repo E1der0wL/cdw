@@ -65,8 +65,12 @@ def parse_editor_sql(sql):
         if not words or ";" in words or words[0] not in _READ | _WRITE.keys():
             _invalid()
         for i, word in enumerate(words[:-1]):
-            if word.strip('"') == "NEXTVAL" and words[i + 1] == "(":
-                _invalid()
+            if words[i + 1] == "(":
+                name = word.strip('"')
+                if name == "NEXTVAL":
+                    _invalid()
+                if name in {"QUERY", "QUERY_TABLE", "GLOB"} or name.startswith("READ_") or name.endswith("_SCAN"):
+                    raise CdwError(ErrorCode.INVALID_QUERY, tr("data.open_target"))
         statements = duckdb.extract_statements(sql)
     except duckdb.Error as exc:
         raise CdwError(ErrorCode.QUERY_FAILED, str(exc)) from exc

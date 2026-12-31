@@ -44,8 +44,17 @@ def split_command_line(text: str) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class ColumnReference:
+    name: str
+
+    @property
+    def id(self):
+        return self.name
+
+
+@dataclass(frozen=True)
 class Chip:
-    parameter: Parameter
+    parameter: Parameter | ColumnReference
     option: str = ""
 
     @property
@@ -63,39 +72,49 @@ class TokenCommand:
     """Alternating literal strings and inline fields, independent of the Qt document."""
     parts: tuple[str | Chip, ...]
 
-    def parse(self):
+    def split(self):
         marker = _separator("".join(p for p in self.parts if isinstance(p, str)))
         chips = [p for p in self.parts if isinstance(p, Chip)]
         line = "".join(p if isinstance(p, str) else marker for p in self.parts)
         executable, *args = split_command_line(line)
         if marker in executable:
             raise InvalidCommandLine(tr("args.executable"))
-        parameters, slots = {}, []
+        slots = []
         for i, arg in enumerate(args):
             prefix, *pieces = arg.split(marker)
             for piece in pieces:
                 chip = chips[len(slots)]
-                spec = chip.parameter
-                if parameters.setdefault(spec.name, spec) != spec:
-                    raise InvalidCommandLine(tr("args.duplicate"))
-                slots.append(ArgumentToken(i, len(prefix), spec.id, chip.option))
+                slots.append((i, len(prefix), chip))
                 prefix += piece
             args[i] = prefix
-        return (executable, *args), tuple(parameters.values()), tuple(slots)
+        return (executable, *args), slots
+
+    def parse(self):
+        argv, parts = self.split()
+        parameters, slots = {}, []
+        for index, offset, chip in parts:
+            spec = chip.parameter
+            if parameters.setdefault(spec.name, spec) != spec:
+                raise InvalidCommandLine(tr("args.duplicate"))
+            slots.append(ArgumentToken(index, offset, spec.id, chip.option))
+        return argv, tuple(parameters.values()), tuple(slots)
 
     @classmethod
     def load(cls, preset):
-        executable, *args = preset.command.argv
-        slots = preset.tokens
+        specs = {p.id: p for p in preset.parameters}
+        return cls.compose(preset.command.argv, preset.tokens, lambda slot: Chip(specs[slot.parameter_id], slot.option))
+
+    @classmethod
+    def compose(cls, argv, slots, make_chip):
+        executable, *args = argv
         marker = _separator(executable + "".join(args))
         for slot in reversed(slots):
             arg = args[slot.index]
             args[slot.index] = arg[:slot.offset] + marker + arg[slot.offset:]
         pieces = format_command_line((executable, *args)).split(marker)
-        specs = {p.id: p for p in preset.parameters}
         parts = [pieces[0]]
         for slot, literal in zip(slots, pieces[1:], strict=True):
-            parts.extend((Chip(specs[slot.parameter_id], slot.option), literal))
+            parts.extend((make_chip(slot), literal))
         return cls(tuple(parts))
 
 
@@ -172,8 +191,10 @@ class ParsingInputs:
 class PresetInputs:
     name: str
     command: str | TokenCommand
-    directory: str
     environment: dict[str, str]
+    working_directory: str | None = None
+    environment_id: str = ""
+    removed_variables: tuple[str, ...] = ()
     encoding: str
     parsing: ParsingInputs
 
@@ -185,7 +206,8 @@ class PresetInputs:
         name = "preview" if preview and not valid_name(name) else checked_name(name)
         return Preset(
             id=preset_id, name=name,
-            executable=argv[0], arguments=argv[1:], working_directory=self.directory.strip() or None,
+            executable=argv[0], arguments=argv[1:], working_directory=(self.working_directory or "").strip() or None,
+            environment_id=self.environment_id, removed_variables=self.removed_variables,
             environment=self.environment, output_format=self.parsing.output_format,
             encoding=self.encoding.strip(), csv_delimiter=delimiter,
             storage=StorageTarget(StorageMode.MEMORY, None), table_name=name,

@@ -2,6 +2,7 @@
 from dataclasses import asdict, dataclass
 import re
 
+from cdw.domain.column_command import ColumnCommand
 from cdw.domain.filtering import FilterOperator, OPERAND_FREE_OPERATORS
 from cdw.domain.temporal import DATE_PARTS, TEMPORAL_INFO, TEMPORAL_TYPES, TIME_PARTS
 from cdw.i18n import tr
@@ -9,7 +10,7 @@ from cdw.i18n import tr
 
 DATE_UNITS = ("days", "weeks", "months", "years", "hours", "minutes", "seconds")
 INFO_FIELDS = (*TEMPORAL_INFO, "id", "table", "host", "user")
-RUNTIME_MODES = ("python", "info", "env")
+RUNTIME_MODES = ("command", "python", "info", "env")
 CALCULATION_MODES = ("operation", "regex", "sql", "formula", "date", "fixed", "concat",
                      "condition", *RUNTIME_MODES)
 AUTO_TYPE = "AUTO"
@@ -159,7 +160,7 @@ class Calculation:
     name: str
     dtype: str
     mode: str
-    expression: str | tuple[ColumnValue, ...] | Condition | Operation
+    expression: str | tuple[ColumnValue, ...] | Condition | Operation | ColumnCommand
     null_on_error: bool = False
     offset: int = 0
     unit: str = "days"
@@ -194,8 +195,8 @@ class Calculation:
             if any(p.kind == "null" for p in parts) or not any(p.value for p in parts):
                 raise ValueError(tr("calc.no_parts"))
             object.__setattr__(self, "expression", parts)
-        elif self.mode in ("condition", "operation"):
-            model = Condition if self.mode == "condition" else Operation
+        elif self.mode in ("condition", "operation", "command"):
+            model = {"condition": Condition, "operation": Operation, "command": ColumnCommand}[self.mode]
             if not isinstance(self.expression, model):
                 try:
                     object.__setattr__(self, "expression", model(**self.expression))

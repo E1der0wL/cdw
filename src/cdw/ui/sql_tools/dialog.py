@@ -30,7 +30,7 @@ GROUPS = (
 
 class StepDialog(CdwDialog):
     def __init__(self, kind, schemas, initial, parent, *, standalone=False, preparing=False, labels=None,
-                 register=False, names=None):
+                 register=False, names=None, environments=None):
         integrated = preparing and kind != "pivot"
         wide = integrated or kind in ("join", "merge", "group", "pivot", "calculate")
         super().__init__(parent, theme=parent.theme, dialog_size=DialogSize.LARGE if wide else DialogSize.MEDIUM)
@@ -43,7 +43,7 @@ class StepDialog(CdwDialog):
         self._initial = initial
         self._names = names or {}
         self._settings = dict(theme=self.theme, standalone=standalone, preparing=preparing,
-                              labels=labels, register=register)
+                              labels=labels, register=register, environments=environments)
         self._forms = {}
         self._watched = WeakSet()
         self.selectors = {}

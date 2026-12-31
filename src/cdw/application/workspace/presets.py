@@ -26,7 +26,7 @@ class PresetService:
         """Execute the supplied definition and parse it without changing storage."""
         cancellation = cancel if cancel is not None else threading.Event()
         started = time.monotonic()
-        preset = preset.bind()
+        preset = self.metadata.environments.bind(preset.bind())
         rules = self._parser.load_rules(preset)
         output = self._runner.run(preset.command, cancellation, allow_nonzero=True)
         stdout = output.stdout.decode(preset.encoding, errors="replace")
@@ -35,10 +35,10 @@ class PresetService:
             return CollectionPreview(stdout, stderr, (), (), (), 0, time.monotonic() - started,
                                      tr("collection.preview_exit").format(code=output.return_code),
                                      return_code=output.return_code)
-        return self._preview.render(preset, output.stdout, stdout, stderr, rules, started)
+        return self._preview.render(preset, output.stdout, stdout, stderr, rules, started, cancellation)
 
-    def reinterpret(self, preset: Preset, previous: CollectionPreview) -> CollectionPreview:
-        return self._preview.reinterpret(preset, previous)
+    def reinterpret(self, preset: Preset, previous: CollectionPreview, cancel=None) -> CollectionPreview:
+        return self._preview.reinterpret(self.metadata.environments.bind(preset), previous, cancel)
 
     def save_preset(self, preset: Preset) -> Preset:
         preset = preset_for_registration(preset)

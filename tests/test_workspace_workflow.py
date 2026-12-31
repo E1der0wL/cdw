@@ -43,7 +43,7 @@ def test_old_sheet_never_makes_task_from_reused_preset_name(application, window)
     service.collect(original.id)
     page.refresh_presets(original.id)
     idle(application, window)
-    page._open_table(page.schema_tree.preset_items[original.id])
+    page._open_table(page.schema_tree.collected[original.qualified_table])
     idle(application, window)
     direct = page.result_tabs.current_pane()
     derived = query(application, window, "SELECT hostname FROM memory.source.jobs")
@@ -64,7 +64,7 @@ def test_old_sheet_never_makes_task_from_reused_preset_name(application, window)
             assert not page.save_sql_button.isEnabled() and not page.create_task_action.isEnabled()
         page.sql_editor.setPlainText("SELECT * FROM jobs")
         assert not page.create_task_action.isEnabled()
-    page._open_table(page.schema_tree.preset_items[replacement.id])
+    page._open_table(page.schema_tree.collected[replacement.qualified_table])
     idle(application, window)
     assert page.make_task.isEnabled()
     assert page.result_tabs.current_pane().snapshot.result.columns == ("unrelated",)
@@ -195,7 +195,7 @@ def test_restore_preset_requires_user_action_and_does_not_save_arguments(applica
         w.service.collect(preset.id, table_name="my_alias", parameters={"user": "PRIVATE_USER"})
         page.refresh_presets(preset.id)
         idle(application, w)
-        page._open_table(page.schema_tree.preset_items[preset.id])
+        page._open_table(page.schema_tree.collected["memory.source.my_alias"])
         idle(application, w)
         page.session.toggle(True)
         page.session.save()
@@ -295,7 +295,7 @@ def test_session_reload_uses_result_query_and_preserves_separate_draft(applicati
         pending.findChild(CdwButton).click()
         idle(application, w)
         assert tabs.count() == 2 and tabs.currentIndex() == 0
-        assert tabs.tabText(0) == "jobs"
+        assert tabs.tabText(0) == "jobs_2"
         pane = tabs.current_pane()
         assert pane.snapshot.result.columns == ("id", "cpu")
         assert pane.proxy.index(0, 1).data() == "18"
@@ -312,9 +312,9 @@ def test_session_sheet_dependency_never_rebinds_by_name(application, tmp_path, s
     with open_window(application, tmp_path) as w:
         p = w.page(PageId.SQL)
         tables = _attach_sources(application, w, sources)
-        base = query(application, w, f"SELECT * FROM {tables['jobs']}")
-        derived = query(application, w, "SELECT max(cpu) AS peak FROM jobs")
-        assert derived.snapshot.sheet_inputs == (("jobs", base.sheet_key),)
+        base = query(application, w, f"SELECT cpu FROM {tables['jobs']}")
+        derived = query(application, w, "SELECT max(cpu) AS peak FROM jobs_2")
+        assert derived.snapshot.sheet_inputs == (("jobs_2", base.sheet_key),)
         p.session.toggle(True)
     with open_window(application, tmp_path) as w:
         p = w.page(PageId.SQL)
@@ -322,11 +322,11 @@ def test_session_sheet_dependency_never_rebinds_by_name(application, tmp_path, s
         pending = tabs.currentWidget()
         assert isinstance(pending, PendingTab)
         inputs = pending.record["inputs"]
-        assert tabs.editor_sheets(inputs)[0].snapshot.title == "jobs"
+        assert inputs[0][0] == "jobs_2" and isinstance(tabs.widget(0), PendingTab)
         p.results.close_result_tab(0)
         idle(application, w)
         query(application, w, "WITH jobs AS (SELECT 500 AS cpu) FROM jobs")
-        assert tabs.tabBar().tabData(1) == "jobs"
+        assert tabs.tabBar().tabData(1) == "jobs_2"
         tabs.setCurrentWidget(pending)
         pending.findChild(CdwButton).click()
         idle(application, w)

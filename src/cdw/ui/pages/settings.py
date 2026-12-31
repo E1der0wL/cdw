@@ -6,6 +6,7 @@ from qtpy.QtGui import QFontDatabase
 from cdw.domain.appearance import AppearanceSettings, FONT_SIZE_RANGE, ThemeMode, UI_SCALE_RANGE
 from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
+from cdw.ui.execution_environments import ProfileSettings
 from cdw.ui.background import LatestRequest
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
@@ -50,7 +51,8 @@ class SettingsPage(BasePage):
 
     SPEC = PageSpec(PageId.SETTINGS, TEXT["title"], TEXT["title"], TEXT["subtitle"], IconName.SETTINGS)
 
-    def __init__(self, parent=None, *, theme=None, workspace=None, history=None):
+    def __init__(self, parent=None, *, theme=None, workspace=None, history=None, environments=None):
+        self.environments = environments
         self.history = history
         self.workspace = workspace
         super().__init__(parent, theme=theme)
@@ -88,6 +90,9 @@ class SettingsPage(BasePage):
                           self.font_combo, self.code_font_combo, self.font_size_spin, self.scale_spin)
         for key, control in zip(("mode", *(name for name, _ in SettingsPage.COLOR_FIELDS), "font", "code_font", "font_size", "scale"), self._controls):
             form.addRow(SettingsPage.TEXT[key], control)
+        if self.environments is not None:
+            self.profiles = ProfileSettings(self.environments, theme=self.theme)
+            form.addRow(tr("execution.title"), self.profiles)
         if self.workspace:
             self.restore_workspace = CdwCheckBox(tr("session.restore"), theme=self.theme)
             self.restore_workspace.setChecked(self.workspace.enabled)

@@ -250,6 +250,7 @@ def test_pages_preserve_editor_tabs_and_memory_session_across_navigation(applica
         pane = page.result_tabs.current_pane()
         preset = service.save_preset(make_preset(service.config, memory=True))
         service.collect(preset.id)
+        page.refresh_presets(preset.id)
         wait_for(application, lambda: not window.controller.busy)
         for page_id in (PageId.SETTINGS, PageId.HOME, PageId.TASKS, PageId.SQL):
             window.show_page(page_id)
