@@ -219,8 +219,13 @@ def test_toolbar_height_matches_across_editors_and_scales(application, window):
                 preset.preview_panel.toolbar, preset.parsing.calculations.toolbar, rules.toolbar)
         for scale in (1., .8, 1.1, 1.25, 1.5):
             window.theme.set_preferences(AppearanceSettings(ui_scale=scale))
-            QTest.qWait(70)
-            assert [b.height() for b in bars] == [round(44 * scale)] * len(bars)
+            # Nested toolbars receive their parent's layout request on a later event turn.
+            expected = round(44 * scale)
+            deadline = time.monotonic() + 3
+            application.processEvents()
+            while any(b.height() != expected for b in bars) and time.monotonic() < deadline:
+                QTest.qWait(5)
+            assert [b.height() for b in bars] == [expected] * len(bars)
             for field, bar in ((page.properties.path_edit, page.properties.toolbar),
                                (preset.preview_format, preset.preview_panel.toolbar)):
                 assert abs(field.geometry().center().y() - bar.rect().center().y()) <= 1

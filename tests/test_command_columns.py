@@ -76,8 +76,14 @@ def test_per_run_dedup_and_argument_boundaries(service, tmp_path, monkeypatch):
     import cdw.infrastructure.sheet_store as store
     monkeypatch.setattr(store, "BATCH", 2)
     saved = profile(service, tmp_path)
-    script = ("import sys,os;assert len(sys.argv)==3;open('counter','a').write('x');"
+    # Concurrent child processes can overwrite the same append position on Windows.
+    script = ("import sys,os;from pathlib import Path;from uuid import uuid4;assert len(sys.argv)==3;"
+              "Path('counter_'+uuid4().hex).write_text(sys.argv[2]);"
               "print(os.environ['CDW_TEST_SITE']+sys.argv[1]+sys.argv[2])")
+
+    def calls():
+        return sorted(path.read_text() for path in tmp_path.glob("counter_*"))
+
     cmd = ColumnCommand(sys.executable, ("-c", script, "--key=", ""),
                         (ColumnSlot(2, 6, "host"), ColumnSlot(3, 0, "region")), saved.id)
     spec = Calculation("derived", "VARCHAR", "command", cmd, position="first")
@@ -90,10 +96,10 @@ def test_per_run_dedup_and_argument_boundaries(service, tmp_path, monkeypatch):
                                      command_progress=lambda *args: events.append(args))
     assert [output[i][0] for i in range(3)] == ["a--key=foo bara", "a--key=[]{};$b", "a--key=foo bara"]
     assert events[0] == ("derived", 0, 2) and events[-1] == ("derived", 2, 2)
-    assert (tmp_path / "counter").read_text() == "xx"
+    assert calls() == ["a", "b"]
     modified = replace(base, parsing=ParseSpec(calculations=(spec,)))
     assert service.preview(modified).rows[0] == output[0]
-    assert (tmp_path / "counter").read_text() == "xxxx"
+    assert calls() == ["a", "a", "b", "b"]
     service.save_preset(modified)
     with pytest.raises(CdwError):
         service.environments.delete(saved)
