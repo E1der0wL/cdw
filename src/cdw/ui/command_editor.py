@@ -56,9 +56,10 @@ class EnvironmentEditor(CdwWidget):
     def set_launch_environment(cls, application, values):
         setattr(application, cls.LAUNCH_ENVIRONMENT, MappingProxyType(dict(values)))
 
-    def __init__(self, parent=None, *, theme=None, reserve_cdw=False):
+    def __init__(self, parent=None, *, theme=None, reserve_cdw=False, base=None):
         super().__init__(parent, theme=theme)
         self.reserve_cdw = reserve_cdw
+        self._base = base
         layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
         content = CdwVBoxLayout(role=LayoutRole.FLUSH, theme=self.theme)
         layout.addLayout(content, 1)
@@ -127,6 +128,8 @@ class EnvironmentEditor(CdwWidget):
         return {k: v for k, v in values.items() if not self.reserve_cdw or not k.upper().startswith("CDW_")}
 
     def _launch_values(self):
+        if self._base is not None:
+            return self._base
         return getattr(QApplication.instance(), self.LAUNCH_ENVIRONMENT, os.environ)
 
     def load_environment(self, values, *, refresh=False):

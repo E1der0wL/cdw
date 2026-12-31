@@ -28,7 +28,7 @@ class SheetSqlSession:
         finally:
             self.switching = False
         page.drafts.changed()
-        page._sync_catalog()
+        page.tables.sync()
         page._update_helpers()
 
     def _activate(self, owner):

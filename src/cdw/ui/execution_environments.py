@@ -30,14 +30,15 @@ class EnvironmentDialog(ResultActionDialog):
                                      caption=tr("collection.preset.workspace"), theme=self.theme)
         self.directory.setPlaceholderText(tr("collection.editor.cwd_placeholder"))
         self.form.addRow(tr("collection.preset.workspace"), self.directory)
-        self.editor = EnvironmentEditor(theme=self.theme)
-        self.base = dict(repository.launch if repository else self.editor.launch_values())
+        base = repository.launch if repository else None
         if inherited is not None:
-            directory, self.base = inherited
+            directory, base = inherited
             if directory:
                 self.directory.setPlaceholderText(directory)
-        self.initial_values = changes.apply(self.base)
-        self.editor.load_environment(self.initial_values)
+        self.editor = EnvironmentEditor(theme=self.theme, base=base)
+        self.base = self.editor.launch_values()
+        if changes.variables or changes.removed:
+            self.editor.load_environment(changes.apply(self.base))
         self.content.addWidget(self.editor, 1)
         self.finish(tr("plan.apply") if not repository or profile else tr("ui.preset_dialog.labels.save"), self._save)
 
@@ -45,10 +46,7 @@ class EnvironmentDialog(ResultActionDialog):
         try:
             values = self.editor.environment()
             directory = self.directory.text().strip() or None
-            if values == self.initial_values:
-                changes = EnvironmentChanges(directory, self.changes.variables, self.changes.removed)
-            else:
-                changes = EnvironmentChanges.difference(directory, values, self.base)
+            changes = EnvironmentChanges.difference(directory, values, self.base, previous=self.changes)
             if self.repository:
                 if self.name.text().strip() in (tr("execution.base"), tr("execution.custom")):
                     raise ValueError(tr("execution.duplicate"))
@@ -210,8 +208,8 @@ class EnvironmentPicker(CdwWidget):
         directory.setText(definition.working_directory or "")
         values = definition.environment
         if definition.environment_id:
-            changes = EnvironmentChanges(None, tuple(values.items()), definition.removed_variables)
-            values = changes.apply(editor.launch_values())
+            self.changes = EnvironmentChanges(None, tuple(values.items()), definition.removed_variables)
+            values = self.changes.apply(editor.launch_values())
         editor.load_environment(values)
 
     def options(self):
@@ -223,7 +221,7 @@ class EnvironmentPicker(CdwWidget):
         values = editor.environment()
         if not identifier:
             return dict(environment_id="", working_directory=cwd, environment=values)
-        changes = EnvironmentChanges.difference(cwd, values, editor.launch_values())
+        changes = EnvironmentChanges.difference(cwd, values, editor.launch_values(), previous=self.changes)
         return dict(environment_id=identifier, working_directory=cwd, environment=dict(changes.variables),
                     removed_variables=changes.removed)
 

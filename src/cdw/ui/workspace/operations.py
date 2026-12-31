@@ -27,7 +27,8 @@ class WorkspaceOperations(QObject):
         page.controller.failed.connect(self.failed)
 
     def failed(self, operation, error):
-        self.page._discarded_sources.clear()
+        self.page.tables.failed(batch=operation == Operation.BATCH)
+        self.page.collection.pending_table = None
         self.page.sheet_sql.submitted_from = None
         self.closing_properties = ()
         if operation == Operation.BATCH and self.page.controller.accepting:
@@ -71,18 +72,18 @@ class WorkspaceOperations(QObject):
 
     def _context(self, value):
         page = self.page
-        page._show_tables(value)
+        page.tables.refresh(value)
 
     def _refresh_database(self, value):
         page = self.page
         path, tables = value
-        page._show_tables(tables, path=path)
+        page.tables.refresh(tables, path=path)
 
     def _attach_database(self, value):
         page = self.page
         path, readonly = value
         page.schema_tree.linked_files[path] = readonly
-        page._attached_path = path
+        page.tables.attached_path = path
         page.log((tr("dbfile.readonly") if readonly else tr("dbfile.attached")).format(path=path))
         page.controller.context()
 
@@ -96,7 +97,7 @@ class WorkspaceOperations(QObject):
     def _batch(self, value):
         page = self.page
         page.schema_tree.linked_files.update(value.files)
-        page._show_tables(value.tables)
+        page.tables.refresh(value.tables)
         page.log(tr("sqlpreset.complete").format(count=len(value.outputs)))
         for message in value.stderr:
             page.log_details_requested.emit(message)
@@ -105,7 +106,7 @@ class WorkspaceOperations(QObject):
     def _collect(self, value):
         page = self.page
         result, tables = value
-        page._show_tables(tables)
+        page.tables.refresh(tables)
         page.log(page.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
         page.schema_tree.reveal_outputs((page.collection.pending_table,))
         page.collection.pending_table = None

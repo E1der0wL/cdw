@@ -11,6 +11,7 @@ from cdw.ui.query_sections import CatalogTree, QueryResultsSection
 from cdw.ui.workspace.drafts import SqlDrafts
 from cdw.ui.sql_editor import SqlEditorPanel
 from cdw.ui.workspace.tools import WorkspaceTools
+from cdw.ui.workspace.tables import WorkspaceTables
 from cdw.ui.workspace.collection import WorkspaceCollection
 from cdw.ui.panels import Panel, PaneIconButton
 from cdw.ui.preset_editor import PresetEditor
@@ -63,9 +64,6 @@ class SqlPage(EditablePage):
         self.service = service
         self.task_service = task_service
         self.controller = controller
-        self._select_preset = None
-        self._attached_path = None
-        self._saved_table = None
         super().__init__(parent, theme=theme)
         self.build_content()
         self.tools = WorkspaceTools(self.sql_panel, self.schema_tree, self.result_tabs, self.controller,
@@ -77,7 +75,7 @@ class SqlPage(EditablePage):
         self.drafts = SqlDrafts(self)
         self.session = WorkspaceSession(self)
         self.operations = WorkspaceOperations(self)
-        self.controller.state_changed.connect(self._set_busy)
+        self.controller.busy_changed.connect(self._set_busy)
         self.query_shortcut = QShortcut(QKeySequence(SqlPage.QUERY_SHORTCUT), self.sql_editor)
         self.query_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
         self.query_shortcut.activated.connect(self.run_query)
@@ -153,13 +151,10 @@ class SqlPage(EditablePage):
         self.sql_panel.toolbar.row.insertWidget(4, self.sql_mode)
         self.sql_mode.hide()
         self.sheet_sql = SheetSqlSession(self)
-        self._data_catalog = {}
-        self._discarded_sources = set()
         self.result_tabs.currentChanged.connect(self.sheet_sql.switch)
         self.result_tabs.added.connect(self.workspace_presets.bind_sheet)
-        self.result_tabs.added.connect(self._sync_catalog)
+        self.tables = WorkspaceTables(self)
         self.result_tabs.added.connect(self._update_helpers)
-        self.result_tabs.pendingChanged.connect(self._sync_catalog)
         self.result_tabs.pendingChanged.connect(self._update_helpers)
         self.schema_tabs = WorkspaceProperties(self)
         self.collection = WorkspaceCollection(self)
@@ -181,38 +176,9 @@ class SqlPage(EditablePage):
 
     def refresh_presets(self, selected_id: str | None = None) -> None:
         self.workspace_presets.refresh()
-        self._select_preset = selected_id
+        self.tables.select_preset = selected_id
         self.presets_changed.emit()
         self.controller.context()
-
-    def _show_tables(self, tables, *, path=None):
-        self.schema_tree.show_tables(tables, path=path, sheets=self.result_tabs.editor_sheets())
-        self.result_tabs.catalog = self.schema_tree.tables
-        self._reconcile_tables()
-        self._data_catalog = {
-            t.parts: tuple(name for name, _ in t.columns)
-            for t in self.schema_tree.tables
-        }
-        self._sync_catalog()
-        self.sql_panel.reset_chain()
-        tree = self.schema_tree
-        item = tree.preset_items.get(self._select_preset)
-        self._select_preset = None
-        if self._attached_path:
-            item = next((tree.linked_items[t.name] for t in tree.tables
-                         if t.storage_key == self._attached_path), None)
-            self._attached_path = None
-        if self._saved_table:
-            item = next((tree.linked_items[t.name] for t in tree.tables
-                         if (t.storage_key, t.schema_name, t.display_name) == self._saved_table), item)
-            self._saved_table = None
-        if not item and not tree.selectedItems():
-            item = next(iter(tree.preset_items.values()), None)
-        if item:
-            item.parent().setExpanded(True)
-            tree.setCurrentItem(item)
-            tree.scrollToItem(item)
-        self._set_busy()
 
     def create_preset(self) -> None:
         self._open_preset_editor()
@@ -251,38 +217,10 @@ class SqlPage(EditablePage):
     def properties(self):
         return self.result_tabs.current_properties()
 
-    def _reconcile_tables(self):
-        tables = {t.name: t for t in self.schema_tree.tables}
-        for pane in self.result_tabs.retained():
-            if not pane.source:
-                continue
-            if pane.source in self._discarded_sources:
-                self.result_tabs.remove_snapshot(pane.snapshot.id)
-                self.controller.retire_result(pane.snapshot.id)
-            elif pane.source not in tables:
-                self.result_tabs.unlink(pane)
-        self._discarded_sources.clear()
-
     def _rename_temporary(self, name):
         if pane := self.result_tabs.table(name):
             self.result_tabs.show_table(pane)
             self.result_tabs.rename_sheet(self.result_tabs.indexOf(pane))
-
-    def _sync_catalog(self):
-        sheets = self.result_tabs.editor_sheets()
-        self.schema_tree.sync_working_tables(sheets)
-        if prop := self.properties:
-            self.sql_editor.set_catalog(prop.catalog, ddl=True)
-        else:
-            catalog = dict(self._data_catalog)
-            sources = {t.name: t.parts for t in self.schema_tree.tables}
-            names = {parts[-1].casefold() for parts in sources.values()}
-            for sheet in sheets:
-                key = sources.get(sheet.source) if sheet.source else (
-                    sheet.parts if sheet.name in names else (sheet.name,))
-                if key:
-                    catalog[key] = tuple(f.name for f in sheet.grid.fields)
-            self.sql_editor.set_catalog(catalog, workspace=True)
 
     def select_data(self):
         if self.properties:

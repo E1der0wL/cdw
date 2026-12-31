@@ -286,43 +286,54 @@ def validate_calculation(spec: Calculation):
         expression(replace(spec, dtype="VARCHAR") if spec.interpret else spec)
 
 
+def _project_values(db, source, sql):
+    alias = "input_" + uuid4().hex
+    db.register(alias, source)
+    try:
+        # An ungrouped ordinal also makes aggregates fail binding instead of collapsing rows.
+        ordinal = qi("_pos_" + uuid4().hex)
+        query = (f"SELECT {sql} AS value, {ordinal} FROM "
+                 f"(SELECT *, row_number() OVER () AS {ordinal} FROM {alias}) ORDER BY {ordinal}")
+        return db.execute(query).fetch_arrow_table().column(0)
+    finally:
+        db.unregister(alias)
+
+
+def _interpret(values, spec, context):
+    if spec.interpret:
+        values, reports = interpret_calculated(values, spec, context.rules, context.policy)
+        if not spec.hidden:
+            context.reports.extend(reports)
+    return values
+
+
+def command_values(db, tables, spec, context, offset=0):
+    values = ColumnCommands(spec, context).values(tables, offset)
+    if spec.interpret or spec.dtype == "VARCHAR":
+        return _interpret(values, spec, context)
+    return _project_values(db, pa.table({"v": values}), _typed(spec, "v"))
+
+
 def calculate_table(db, table, spec, context, offset=0):
     """Keep source arrays intact and append exactly one value per row in input order."""
-    alias = "input_" + uuid4().hex
     try:
         spec.check_name(table.column_names)
+        if spec.mode == "command":
+            return table.append_column(spec.name, command_values(db, (table,), spec, context, offset))
         types = None
         if spec.mode in ("operation", "date", "regex", "formula"):
             types = {f.name: str(f.type) for f in table.schema}
             spec.check_types(types)
         raw = replace(spec, dtype="VARCHAR") if spec.interpret else spec
-        if spec.mode in ("python", "command"):
-            if spec.mode == "command":
-                values = ColumnCommands(spec, context).values(table, offset)
-            else:
-                function = RowFunction(spec.expression)
-                values = pa.array(function.values(table, spec, offset), type=pa.string())
-            source = pa.table({"v": values})
-            sql = _typed(raw, "v")
+        if spec.mode == "python":
+            function = RowFunction(spec.expression)
+            data = pa.array(function.values(table, spec, offset), type=pa.string())
+            values = _project_values(db, pa.table({"v": data}), _typed(raw, "v"))
         else:
-            source = table
-            sql = expression(raw, context, types=types)
-        db.register(alias, source)
-        try:
-            # An ungrouped ordinal also makes aggregates fail binding instead of collapsing rows.
-            ordinal = qi("_pos_" + uuid4().hex)
-            query = (f"SELECT {sql} AS value, {ordinal} FROM "
-                     f"(SELECT *, row_number() OVER () AS {ordinal} FROM {alias}) ORDER BY {ordinal}")
-            values = db.execute(query).fetch_arrow_table().column(0)
-        finally:
-            db.unregister(alias)
+            values = _project_values(db, table, expression(raw, context, types=types))
         if len(values) != table.num_rows:
             raise ValueError(tr("calc.scalar"))
-        if spec.interpret:
-            values, reports = interpret_calculated(values, spec, context.rules, context.policy)
-            if not spec.hidden:
-                context.reports.extend(reports)
-        return table.append_column(spec.name, values)
+        return table.append_column(spec.name, _interpret(values, spec, context))
     except (ValueError, TypeError, duckdb.Error, OverflowError, OSError) as exc:
         raise CdwError(ErrorCode.INVALID_QUERY, tr("calc.error").format(name=spec.name, error=exc)) from exc
 

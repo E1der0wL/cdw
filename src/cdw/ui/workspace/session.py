@@ -191,7 +191,7 @@ class WorkspaceSession:
         self.loading = None
         links, tables, loaded, failures = value
         page.schema_tree.linked_files.update(links)
-        page._show_tables(tables)
+        page.tables.refresh(tables)
         tabs = page.result_tabs
         active = None
         if not state["tabs"]:
@@ -228,7 +228,7 @@ class WorkspaceSession:
         for splitter, sizes in ((page.workspace_split, state["panel"]), (page.query_split, state["split"])):
             if len(sizes) == 2 and sum(sizes):
                 splitter.setSizes(sizes)
-        page._sync_catalog()
+        page.tables.sync()
         if failures:
             page.log(tr("session.failed"))
 

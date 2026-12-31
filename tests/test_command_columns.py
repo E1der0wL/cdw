@@ -3,6 +3,7 @@ from dataclasses import replace
 from threading import Event, Timer
 from uuid import uuid4
 import json
+import os
 import sys
 
 import pyarrow as pa
@@ -11,7 +12,7 @@ import pytest
 from cdw.application.tasks import TaskService
 from cdw.domain.calculations import Calculation
 from cdw.domain.column_command import ColumnCommand, ColumnSlot
-from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.domain.contracts import CdwError, CommandOutput, ErrorCode
 from cdw.domain.environments import EnvironmentChanges, ExecutionProfile
 from cdw.domain.parsing import ParseSpec
 from cdw.domain.plans import PlanSource, TaskPlan
@@ -149,6 +150,45 @@ def test_running_command_can_be_cancelled_even_in_null_mode():
     assert error.value.code == ErrorCode.CANCELLED
 
 
+def test_command_column_reuses_distinct_inputs_across_arrow_chunks():
+    calls = []
+
+    class Lookup:
+        def run(self, process, cancel):
+            value = process.arguments[-1]
+            calls.append(value)
+            return CommandOutput(value.encode(), b"", 0)
+
+    spec = Calculation("mapped", "INTEGER", "command", command("unused", "ID"))
+    context = CalculationContext("sample", runner=Lookup())
+    part = pa.array(["2", "1", None] * 2300, type=pa.large_string())
+    data = pa.table({"id": pa.chunked_array([part, part])})
+    with private_engine() as db:
+        result = calculate_table(db, data, spec, context)
+        assert result.column("mapped").to_pylist() == [2, 1, None] * 4600
+        assert sorted(calls) == ["1", "2"]
+        for items in ([], [None, None]):
+            empty = pa.table({"id": pa.array(items, type=pa.string())})
+            assert calculate_table(db, empty, spec, context).column("mapped").to_pylist() == items
+        assert len(calls) == 2
+
+
+def test_sheet_commands_keep_temporal_inference_and_errors_across_batches(service, monkeypatch):
+    import cdw.infrastructure.sheet_store as store
+    monkeypatch.setattr(store, "BATCH", 2)
+    source = service.save_preset(collection_preset("id\na\nb\nc\na\n"))
+    service.collect(source.id)
+    grid = Grid.start(service.query(source.id, "FROM " + source.qualified_table))
+    cmd = command("import sys;print('Dec 23 18:59:04 2026 L');sys.exit(sys.argv[1]=='c')", "id")
+    spec = Calculation("finished", "TIMESTAMP", "command", cmd, null_on_error=True)
+    result = service.transform_sheet(grid, name=spec.name, dtype=spec.dtype, calculation=spec)
+    assert str(result[0][-1]) == "2026-12-23 18:59:04"
+    assert result[0][-1] == result[3][-1] and result[2][-1] is None
+    with pytest.raises(CdwError) as exc:
+        service.transform_sheet(grid, name=spec.name, dtype=spec.dtype, calculation=replace(spec, null_on_error=False))
+    assert exc.value.code == ErrorCode.COMMAND_FAILED and "3행" in exc.value.details
+
+
 def test_changed_only_and_redaction(service, tmp_path):
     changes = EnvironmentChanges.difference(None, {"A": "same", "B": "confidential"}, {"A": "same", "C": "1"})
     assert changes.variables == (("B", "confidential"),) and changes.removed == ("C",)
@@ -157,6 +197,46 @@ def test_changed_only_and_redaction(service, tmp_path):
     preset = collection_preset(parsing=ParseSpec(calculations=(Calculation("out", "VARCHAR", "command", cmd),)))
     assert "confidential" not in json.dumps(preset_to_dict(preset, include_environment=False))
     assert service.preview(preset).rows[0][-1] == "confidential"
+
+
+def test_editing_another_key_preserves_overrides_on_different_hosts():
+    previous = EnvironmentChanges(variables=(("SITE", "east"),), removed=("UNWANTED",))
+    base = {"SITE": "east", "CHANNEL": "old", "MACHINE": "desktop"}
+    changes = EnvironmentChanges.difference(None, dict(base, CHANNEL="new"), base, previous=previous)
+    other = {"SITE": "west", "UNWANTED": "1", "MACHINE": "scheduler"}
+    assert changes.apply(other) == {"SITE": "east", "CHANNEL": "new", "MACHINE": "scheduler"}
+    reset = EnvironmentChanges.difference(None, base, other, previous=changes)
+    assert dict(reset.variables)["SITE"] == "east"
+    assert EnvironmentChanges.difference(None, other, other, previous=changes) == EnvironmentChanges()
+
+
+def test_environment_keys_follow_platform_case_rules():
+    changes = EnvironmentChanges(variables=(("Path", "custom"),), removed=("debug",))
+    base = {"PATH": "original", "DEBUG": "1"}
+    if os.name == "nt":
+        assert changes.apply(base) == {"PATH": "custom"}
+        with pytest.raises(ValueError):
+            EnvironmentChanges.difference(None, dict(base, Path="duplicate"), base)
+    else:
+        assert changes.apply(base) == dict(base, Path="custom")
+
+
+def test_command_environment_refresh_uses_inherited_values(application, service):
+    preset = PresetEditor(service)
+    original = EnvironmentChanges(variables=(("SITE", "custom"),), removed=("UNWANTED",))
+    base = {"SITE": "preset", "RELEASE": "1"}
+    dialog = EnvironmentDialog(preset, original, inherited=(None, base))
+    try:
+        assert dialog.editor.environment() == dict(base, SITE="custom")
+        dialog.editor.capture_button.click()
+        assert dialog.editor.environment() == base
+        dialog.editor.undo_button.click()
+        dialog.editor.load_environment(dict(base, SITE="custom", RELEASE="2"))
+        dialog._save()
+        assert dialog.changes.apply({"UNWANTED": "1"}) == {"SITE": "custom", "RELEASE": "2"}
+    finally:
+        dialog.deleteLater()
+        preset.deleteLater()
 
 
 def test_shared_profile_and_token_ui(application, service, tmp_path):
@@ -221,6 +301,8 @@ def test_batch_spinner_uses_completed_work_and_clears_afterwards(application, se
     host = CdwWidget(theme=ThemeManager.for_service(service))
     controller = Controller(service, service.tasks)
     overlay = ExecutionOverlay(host, controller)
+    busy = []
+    controller.busy_changed.connect(busy.append)
     percentages = []
     errors = []
     controller.failed.connect(lambda _, err: errors.append(err))
@@ -234,6 +316,7 @@ def test_batch_spinner_uses_completed_work_and_clears_afterwards(application, se
             QTest.qWait(10)
         assert not controller.busy and not errors
         assert list(dict.fromkeys(percentages)) == [0, 25, 50, 75, 100]
+        assert busy == [True, False]
         assert not overlay.isVisible() and controller.state.percent is None
     finally:
         controller.cancel()

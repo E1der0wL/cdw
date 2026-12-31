@@ -53,7 +53,7 @@ class WorkspaceCollection:
         page.results.setFocus()
         if page.controller.collect(identifier, **options):
             self.pending_table = name
-            page._discarded_sources.add(name)
+            page.tables.expect_replacement((name,))
             page.log(page.TEXT["working"])
 
     def _batch(self, configure, *, table_name=None):
@@ -89,7 +89,7 @@ class WorkspaceCollection:
             return
         self.page.results.setFocus()
         if self.page.controller.collect_many(plan, reuse):
-            self.page._discarded_sources.update(replaced)
+            self.page.tables.expect_replacement(replaced)
             self.page.log(self.page.TEXT["working"])
 
     def _confirm_replacement(self, names):

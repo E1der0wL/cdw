@@ -221,6 +221,9 @@ def test_controller_cancels_running_work_and_rejects_foreign_thread_calls(applic
     worker.start()
     worker.join(2)
     assert failures and not controller.busy
+    from qtpy.QtCore import QObject
+    probe = QObject()
+    assert probe.thread() is not None and probe.thread() is controller.thread()
     try:
         assert controller.collect("preset")
         assert controller.cancel()
@@ -231,6 +234,49 @@ def test_controller_cancels_running_work_and_rejects_foreign_thread_calls(applic
         controller.cancel()
         wait_for(application, lambda: not controller.busy)
         controller.shutdown()
+
+
+def test_theme_rejects_worker_before_accessing_application(application):
+    from concurrent.futures import ThreadPoolExecutor
+    from cdw.ui.design.manager import ThemeManager
+
+    saved = []
+    theme = ThemeManager(save=saved.append)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for action, args in ((theme.activate, ()), (theme.set_preferences, (theme.preferences,))):
+                with pytest.raises(RuntimeError) as exc:
+                    pool.submit(action, *args).result(timeout=3)
+                assert str(exc.value) == theme.THREAD_ERROR
+        assert not saved
+    finally:
+        theme.deleteLater()
+
+
+def test_replacing_theme_releases_old_save_target(application):
+    import gc
+    import weakref
+    from cdw.domain.appearance import AppearanceSettings
+    from cdw.ui.design.manager import ThemeManager
+
+    class Settings:
+        def load_appearance(self):
+            return AppearanceSettings()
+
+        def save_appearance(self, preferences):
+            self.preferences = preferences
+
+    original = ThemeManager.current_manager()
+    store = Settings()
+    target = weakref.ref(store)
+    try:
+        ThemeManager.for_service(store)
+        del store
+        assert target() is not None
+    finally:
+        original.activate()
+    gc.collect()
+    assert target() is None
 
 
 def test_pages_preserve_editor_tabs_and_memory_session_across_navigation(application, tmp_path):

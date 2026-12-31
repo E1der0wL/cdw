@@ -103,7 +103,7 @@ class WorkspacePresets:
                 if source and path and not self.page.schema_tabs.prepare_close(path, source.display_name):
                     return
                 if self.page.controller.execute_change(None, f"DROP TABLE {table}"):
-                    self.page._discarded_sources.add(table)
+                    self.page.tables.expect_replacement((table,))
         finally:
             dialog.deleteLater()
 

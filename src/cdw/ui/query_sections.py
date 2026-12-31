@@ -418,7 +418,7 @@ class QueryResultsSection(CdwWidget):
         bar.setContextMenuPolicy(Qt.CustomContextMenu)
         bar.customContextMenuRequested.connect(self._tab_menu)
         self.content.addWidget(self.result_tabs, 1)
-        self.controller.state_changed.connect(self._set_busy)
+        self.controller.busy_changed.connect(self._set_busy)
         self.controller.completed.connect(self._completed)
         self._set_busy()
 

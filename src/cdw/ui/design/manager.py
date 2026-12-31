@@ -3,9 +3,10 @@
 from cdw.i18n import tr
 
 import os
+import threading
 from typing import Callable
 
-from qtpy.QtCore import QObject, Signal, QThread, Qt
+from qtpy.QtCore import QObject, Signal, Qt
 from qtpy.QtGui import QFont, QFontDatabase, QPalette
 from qtpy.QtWidgets import QApplication, QToolTip
 
@@ -47,7 +48,10 @@ class ThemeManager(QObject):
         app = QApplication.instance()
         if app is None:
             raise RuntimeError(tr('ui.design.manager.thememanager.init'))
-        super().__init__(app)
+        # The application retains its active manager and widgets retain theirs.
+        # Parenting every manager to QApplication would pin all old save callbacks.
+        super().__init__()
+        self._owner = threading.current_thread()
         self._save = save
         self.icons = IconProvider()
         self._system_mode = self._mode_for_scheme(app.styleHints().colorScheme())
@@ -92,7 +96,12 @@ class ThemeManager(QObject):
             self.current = resolve_style(self.preferences, system_mode=self._system_mode)
             self._apply()
 
+    def _assert_owner(self):
+        if threading.current_thread() is not self._owner:
+            raise RuntimeError(self.THREAD_ERROR)
+
     def activate(self):
+        self._assert_owner()
         app = QApplication.instance()
         previous = getattr(app, self.APP_THEME_ATTRIBUTE, None)
         if previous is not self:
@@ -110,8 +119,7 @@ class ThemeManager(QObject):
         self._apply()
 
     def set_preferences(self, preferences: AppearanceSettings):
-        if QThread.currentThread() != self.thread():
-            raise RuntimeError(ThemeManager.THREAD_ERROR)
+        self._assert_owner()
         resolved = resolve_style(preferences, system_mode=self._system_mode)
         # A rejected save must not change either the running UI or its source.
         if self._save is not None:
@@ -132,9 +140,8 @@ class ThemeManager(QObject):
         return font
 
     def _apply(self):
+        self._assert_owner()
         app = QApplication.instance()
-        if QThread.currentThread() != self.thread():
-            raise RuntimeError(ThemeManager.THREAD_ERROR)
         from qtpy.QtGui import QColor
         palette = QPalette()
         for role, token in ThemeManager.PALETTE_ROLES.items():

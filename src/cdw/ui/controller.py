@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Callable
 
-from qtpy.QtCore import QObject, QThread, Qt, Signal, Slot
+from qtpy.QtCore import QObject, Qt, Signal, Slot
 from cdw.ui.workspace.ports import TaskCommands, WorkspaceCommands
 from cdw.domain.contracts import CdwError, ErrorCode, Progress, RunState
 from cdw.domain.workspace import CopyFormat
@@ -68,12 +68,15 @@ class Controller(QObject):
     failed = Signal(str, object)
     progress = Signal(object)
     state_changed = Signal(object)
+    busy_changed = Signal(bool)
     _finished = Signal(object, object, object)
     _progress_received = Signal(object)
 
     def __init__(self, service: WorkspaceCommands, task_service: TaskCommands, *,
                  run_result_task: Callable | None = None):
         super().__init__()
+        # Reject foreign submissions before PySide creates a Qt thread wrapper there.
+        self._owner = threading.current_thread()
         self.service = service
         self.task_service = task_service
         self._run_result_task = run_result_task if run_result_task is not None else self._run_local_result_task
@@ -98,11 +101,14 @@ class Controller(QObject):
         return self._accepting
 
     def _set_state(self, state):
+        was_busy = self.busy
         self._state = state
+        if was_busy != state.busy:
+            self.busy_changed.emit(state.busy)
         self.state_changed.emit(state)
 
     def _assert_owner(self):
-        if QThread.currentThread() != self.thread():
+        if threading.current_thread() is not self._owner:
             raise RuntimeError(self.THREAD_ERROR)
 
     def submit(self, operation: Operation, work: Callable, *, command_column=False) -> bool:

@@ -12,7 +12,7 @@ from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.schema import column_type
 from cdw.domain.sheets import Field, invalid, text
 from cdw.i18n import tr
-from cdw.infrastructure.calculations import CalculationContext, calculate_table, inputs, private_engine
+from cdw.infrastructure.calculations import CalculationContext, calculate_table, command_values, inputs, private_engine
 from cdw.infrastructure.column_types import interpret_calculated
 from cdw.infrastructure.duckdb_mutations import _target
 from cdw.infrastructure.duckdb_session import quote_identifier as qi, quote_literal
@@ -63,24 +63,27 @@ def _calculated_chunks(grid, spec, title, context=None):
     # A dummy input keeps constants at one value per row, even without references.
     projection = ", ".join(fields) or f"pos AS {qi('_row_' + uuid4().hex)}"
     context = context or CalculationContext(title)
-    with private_engine() as db:
-        offset = 0
-        command_inputs = []
+
+    def project(db):
         for data in chunks(grid, refs):
             if context.cancel is not None and context.cancel.is_set():
                 raise CdwError(ErrorCode.CANCELLED)
             with batch(db, data) as alias:
                 table = db.execute(f"SELECT {projection} FROM {alias}").fetch_arrow_table()
-            if spec.mode == "command":
-                # Keep only the referenced columns. One distinct set spans all sheet batches.
-                command_inputs.append(table)
-                continue
+            yield table
+
+    with private_engine() as db:
+        if spec.mode == "command":
+            spec.check_name([field.name for field in grid.fields])
+            values = command_values(db, project(db), spec, context)
+            for start in range(0, len(values), BATCH):
+                yield values.slice(start, BATCH)
+            return
+        offset = 0
+        for table in project(db):
             result = calculate_table(db, table, spec, context, offset)
             yield from result.column(-1).chunks
             offset += table.num_rows
-        if command_inputs:
-            result = calculate_table(db, pa.concat_tables(command_inputs), spec, context)
-            yield from result.column(-1).chunks
 
 
 def _calculated_values(grid, spec, title, context):

@@ -1,4 +1,5 @@
 """Execute distinct argument tuples once per calculated column, preserving row order."""
+from array import array
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from threading import Event
 
@@ -59,51 +60,75 @@ class ColumnCommands:
                 name=self.spec.name, row=row, error=details)) from exc
 
     def _execute(self, unique):
-        pending, results = {}, {}
+        pending = {}
         items = iter(unique.items())
         total = len(unique)
-        last = -1
+        # Index zero is shared by all rows with a NULL input.
+        results = [None] * (total + 1)
+        completed, last = 0, -1
         with ThreadPoolExecutor(max_workers=self.WORKERS, thread_name_prefix="cdw-column") as pool:
             try:
                 while True:
                     self._check()
-                    percent = len(results) * 100 // total
+                    percent = completed * 100 // total
                     if self.report and percent != last:
-                        self.report(self.spec.name, len(results), total)
+                        self.report(self.spec.name, completed, total)
                         last = percent
                     while len(pending) < self.WORKERS:
                         item = next(items, None)
                         if item is None:
                             break
-                        pending[pool.submit(self._run, *item)] = item[1]
+                        args, (index, row) = item
+                        pending[pool.submit(self._run, args, row)] = index
                     if not pending:
                         return results
                     ready, _ = wait(pending, return_when=FIRST_COMPLETED)
                     for job in ready:
                         results[pending.pop(job)] = job.result()
+                        completed += 1
             except BaseException:
                 self.cancel.stop.set()
                 for job in pending:
                     job.cancel()
                 raise
 
-    def values(self, table, offset):
+    def _inputs(self, table):
         names = {name.casefold(): name for name in table.column_names}
-        columns = []
+        selected = []
         for key in self.command.columns:
             if key.casefold() not in names:
                 raise ValueError(tr("command.missing").format(name=key))
-            columns.append(table.column(names[key.casefold()]))
-        # Retain one argv per distinct input, plus an integer lookup for each row.
-        rows, unique = [], {}
-        for index, cells in enumerate(zip(*columns)):
-            if index % 1024 == 0:
+            selected.append(names[key.casefold()])
+        return table.select(selected).to_batches(max_chunksize=4096)
+
+    def values(self, tables, offset=0):
+        """Index distinct argv across batches without retaining the source tables."""
+        rows, unique = array("q"), {}
+
+        def register(args, row):
+            if args not in unique:
+                unique[args] = (len(unique) + 1, row)
+            return unique[args][0]
+
+        for table in tables:
+            for batch in self._inputs(table):
                 self._check()
-            if not all(cell.is_valid for cell in cells):
-                rows.append(None)
-                continue
-            args = self.command.bind(tuple(str(cell.as_py()) for cell in cells))
-            rows.append(unique.setdefault(args, offset + index + 1))
-        values = self._execute(unique) if unique else {}
+                columns = [column.to_pylist() for column in batch.columns]
+                # Frequent host/user lookups need only one bind per string per batch.
+                if len(columns) == 1 and (pa.types.is_string(batch.column(0).type)
+                                          or pa.types.is_large_string(batch.column(0).type)):
+                    known = {None: 0}
+                    for row, value in enumerate(columns[0], offset + 1):
+                        if value not in known:
+                            known[value] = register(self.command.bind((value,)), row)
+                        rows.append(known[value])
+                else:
+                    for row, cells in enumerate(zip(*columns), offset + 1):
+                        if any(value is None for value in cells):
+                            rows.append(0)
+                        else:
+                            rows.append(register(self.command.bind(tuple(map(str, cells))), row))
+                offset += batch.num_rows
+        results = self._execute(unique) if unique else [None]
         self._check()
-        return pa.array((values.get(key) for key in rows), type=pa.string())
+        return pa.array(results, type=pa.string()).take(pa.array(rows, type=pa.int64()))

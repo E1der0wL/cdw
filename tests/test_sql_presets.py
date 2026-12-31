@@ -282,6 +282,44 @@ def test_sql_preset_only_collected_under_alias_has_no_uncollected_row(applicatio
     assert item is tree.collected[preset.qualified_table].parent()
 
 
+@pytest.mark.parametrize("edited", [False, True])
+def test_failed_batch_refreshes_only_published_tables(application, window, monkeypatch, edited):
+    from cdw.ui.widgets import CdwMessageBox
+
+    page, service = window.page(PageId.SQL), window.service
+    first = save(service, "SELECT 1 AS n", "first_table")
+    second = save(service, "SELECT n FROM first_table", "second_table")
+    run(service, second)
+    page.refresh_presets()
+    idle(application, window)
+    tree, tabs = page.schema_tree, page.result_tabs
+    for preset in (first, second):
+        tree.open_requested.emit(tree.collected[preset.qualified_table])
+        idle(application, window)
+    original, unchanged = tabs.table(first.qualified_table), tabs.table(second.qualified_table)
+    if edited:
+        assert original.proxy.setData(original.proxy.index(0, 0), "7")
+        monkeypatch.setattr(CdwMessageBox, "question", lambda *args: CdwMessageBox.Yes)
+    service.sql_presets.save(replace(first, sql="SELECT 2 AS new_value"))
+    errors = []
+    monkeypatch.setattr(window, "_show_error", errors.append)
+    tree.setCurrentItem(tree.preset_items[second.id])
+    page.collect()
+    idle(application, window)
+    assert len(errors) == 1
+    assert tabs.table(second.qualified_table) is unchanged
+    assert tabs.table(first.qualified_table) is None
+    assert tree.collected[first.qualified_table].child(0).text(1) == "new_value"
+    if edited:
+        assert tabs.table("first_table") is original
+        assert original.dirty and original.current_result().rows[0][0] == 7
+    else:
+        assert original not in tabs.retained()
+    tree.open_requested.emit(tree.collected[first.qualified_table])
+    idle(application, window)
+    assert tabs.table(first.qualified_table).current_result().rows == ((2,),)
+
+
 def test_preset_toggle_refresh_and_default_collection(application, window):
     page, service = window.page(PageId.SQL), window.service
     preset = save(service, "SELECT 1 AS n", "summary")

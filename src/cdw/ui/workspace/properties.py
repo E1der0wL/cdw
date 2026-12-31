@@ -44,7 +44,7 @@ class WorkspaceProperties:
         editor.activate_requested.connect(lambda: self.tabs.setCurrentWidget(editor))
         editor.renamed.connect(self.tabs.rename_table)
         editor.saved.connect(self._schema_saved)
-        editor.pendingChanged.connect(self.page._sync_catalog)
+        editor.pendingChanged.connect(self.page.tables.sync)
         editor.on_finish = on_finish
         editor.closed.connect(lambda: editor.on_finish(None) if editor.on_finish else None)
         self.page.results.toolbar.row.addWidget(editor.actions, 1)
@@ -73,7 +73,7 @@ class WorkspaceProperties:
             self.tabs.remove_properties(editor)
             finish(editor)
             return
-        self.page._saved_table = (path, "main", name)
+        self.page.tables.saved_table = (path, "main", name)
         if path in self.tree.linked_files:
             self.page.controller.context()
         else:
