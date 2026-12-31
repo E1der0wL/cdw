@@ -229,6 +229,47 @@ def test_toolbar_height_matches_across_editors_and_scales(application, window):
         preset.close()
 
 
+def test_toolbar_centers_controls_with_odd_font_metrics(application, window, monkeypatch):
+    from cdw.ui import primitives
+    from cdw.ui.workspace_toolbar import AttachedToolbar, ToolbarLineEdit
+
+    class OddMetrics(QFontMetrics):
+        def height(self):
+            return 19
+
+    monkeypatch.setattr(primitives, "QFontMetrics", OddMetrics)
+    toolbar = AttachedToolbar("SQL", theme=window.theme)
+    field = ToolbarLineEdit(theme=window.theme)
+    toolbar.row.addWidget(field)
+    try:
+        toolbar.resize(500, window.theme.current.metric("toolbar_height"))
+        toolbar.show()
+        application.processEvents()
+        assert toolbar.contentsMargins().top() == toolbar.contentsMargins().bottom()
+        assert field.geometry().center().y() == toolbar.rect().center().y()
+    finally:
+        toolbar.close()
+        toolbar.deleteLater()
+
+
+def test_wrapped_preview_status_stays_attached_to_table(application, window):
+    from cdw.ui.preview_panel import PreviewPanel
+
+    panel = PreviewPanel(theme=window.theme)
+    try:
+        panel.resize(480, 480)
+        panel.preview_status.setText("테이블에 변환할 수 없는 값이 있습니다. " * 5)
+        panel.show()
+        application.processEvents()
+        toolbar = panel.toolbar
+        assert toolbar.height() > window.theme.current.metric("toolbar_height")
+        assert toolbar.y() == 0
+        assert toolbar.geometry().bottom() + 1 == panel.preview_views.y()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
 def test_table_focus_does_not_tint_current_cell(application, window):
     from qtpy.QtCore import QItemSelectionModel
     from cdw.domain.contracts import QueryResult

@@ -11,15 +11,15 @@ from cdw.ui.plan.draft import StepDraft
 from cdw.ui.plan.preview import PlanPreview
 from cdw.ui.plan.sources import SourcePicker
 from cdw.ui.design.icons import IconName
-from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
+from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.panels import PaneIconButton
 from cdw.ui.plan.sidebar import PlanSidebar
 from cdw.ui.plan.tools import PlanTools
 from cdw.ui.sql_editor import SqlEditorPanel, change_reference
 from cdw.ui.models import ResultTableModel
 from cdw.ui.result_table import CdwResultTableView
-from cdw.ui.workspace_toolbar import AttachedToolbar
-from cdw.ui.widgets import (CdwButton, CdwLabel, CdwSectionSplitter,
+from cdw.ui.workspace_toolbar import PreviewToolbar
+from cdw.ui.widgets import (CdwButton, CdwSectionSplitter,
                             CdwVBoxLayout, CdwWidget)
 
 
@@ -91,12 +91,8 @@ class PlanEditor(CdwWidget):
         self.reload_step_button = self.draft.reload_step_button
         results = CdwWidget(theme=self.theme)
         preview_layout = CdwVBoxLayout(results, role=LayoutRole.FLUSH, theme=self.theme)
-        self.preview_toolbar = AttachedToolbar(tr("common.preview"), theme=self.theme)
-        self.status = CdwLabel(role=TextRole.MUTED, theme=self.theme)
-        self.status.setWordWrap(True)
-        self.status.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.status.setTextFormat(Qt.PlainText)
-        self.preview_toolbar.row.addWidget(self.status, 1)
+        self.preview_toolbar = PreviewToolbar(tr("common.preview"), theme=self.theme)
+        self.status = self.preview_toolbar.status
         self.compare_button = CdwButton(variant=ButtonVariant.TOOL, icon=IconName.TABLE, theme=self.theme)
         self.compare_button.clicked.connect(self.previews.compare)
         self.preview_toolbar.row.addWidget(self.compare_button)

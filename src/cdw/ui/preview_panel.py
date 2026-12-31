@@ -1,11 +1,11 @@
 """Display a parsed preview with its original output and diagnostics."""
 
 from cdw.i18n import tr
-from cdw.ui.design.spec import LayoutRole, TextRole
+from cdw.ui.design.spec import LayoutRole
 from cdw.ui.preview_table import PreviewTable
-from cdw.ui.workspace_toolbar import AttachedToolbar, ToolbarComboBox
+from cdw.ui.workspace_toolbar import PreviewToolbar, ToolbarComboBox
 from cdw.ui.widgets import (
-    CdwHBoxLayout, CdwLabel, CdwPlainTextEdit, CdwStackedWidget, CdwVBoxLayout, CdwWidget,
+    CdwPlainTextEdit, CdwStackedWidget, CdwVBoxLayout, CdwWidget,
 )
 
 
@@ -13,15 +13,11 @@ class PreviewPanel(CdwWidget):
     def __init__(self, *, theme):
         super().__init__(theme=theme)
         panel = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=self.theme)
-        self.toolbar = AttachedToolbar(tr("collection.preset.preview_title"), theme=self.theme)
-        controls = CdwHBoxLayout(role=LayoutRole.ROW, theme=self.theme)
-        self.preview_status = CdwLabel(role=TextRole.MUTED, theme=self.theme)
-        self.preview_status.setWordWrap(True)
+        self.toolbar = PreviewToolbar(tr("collection.preset.preview_title"), theme=self.theme)
+        self.preview_status = self.toolbar.status
         self.preview_format = ToolbarComboBox(theme=self.theme)
         self.preview_format.setMinimumContentsLength(7)
-        controls.addWidget(self.preview_format)
-        controls.addWidget(self.preview_status, 1)
-        self.toolbar.row.addLayout(controls, 1)
+        self.toolbar.controls.insertWidget(0, self.preview_format)
         panel.addWidget(self.toolbar)
         self.preview_views = CdwStackedWidget(theme=self.theme)
         self.raw_output = CdwPlainTextEdit(code=True, theme=self.theme)

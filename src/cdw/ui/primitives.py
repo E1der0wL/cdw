@@ -34,7 +34,12 @@ class StyledWidgetMixin:
 
     def control_height(self, style):
         content = QFontMetrics(self.font()).height()
-        return max(style.metric("control_height"), content + 2 * (style.metric("padding_y") + style.metric("border")))
+        base = style.metric("control_height")
+        required = content + 2 * (style.metric("padding_y") + style.metric("border"))
+        # Grow by equal amounts above and below the text. Odd font heights
+        # otherwise shift neighboring toolbar fields and dividers up a pixel.
+        extra = max(0, required - base)
+        return base + extra + extra % 2
 
 
 class CdwWidget(StyledWidgetMixin, QWidget):

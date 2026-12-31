@@ -169,6 +169,18 @@ class AttachedToolbar(Toolbar):
         painter.end()
 
 
+class PreviewToolbar(AttachedToolbar):
+    def __init__(self, title, *, theme):
+        super().__init__(title, theme=theme)
+        # Occupy the full height reserved by Qt when the status wraps.
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.controls = CdwHBoxLayout(role=LayoutRole.ROW, theme=theme)
+        self.status = CdwLabel(role=TextRole.MUTED, theme=theme)
+        self.status.setWordWrap(True)
+        self.controls.addWidget(self.status, 1)
+        self.row.addLayout(self.controls, 1)
+
+
 class SearchToolbar(AttachedToolbar):
     """Keep Find on the first line and give it priority when space is limited."""
 
