@@ -8,6 +8,8 @@ from cdw.domain.calculations import Calculation, CalculationSchema, runtime_step
 from cdw.infrastructure.calculations import expression
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.join_keys import JoinKeys
+from cdw.domain.steps import CAST_TYPES
+from cdw.domain.temporal import TIME_PARTS
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import quote_identifier as col, quote_literal as literal
 
@@ -242,13 +244,14 @@ def plan_sql(sources, steps, *, base=None, schemas=None):
             spec = Calculation.read(step["calculation"])
             if runtime_step(step) or spec.hidden:
                 return ""
-            if spec.position_key is not None and "column_prefix" not in step:
-                if not schemas or step["input"] not in schemas:
-                    return ""
+            needs_position = spec.position_key is not None and "column_prefix" not in step
+            if needs_position and (not schemas or step["input"] not in schemas):
+                return ""
+            if needs_position or (spec.mode == "formula" and schemas and step["input"] in schemas):
                 schema = schemas[step["input"]]
                 if not isinstance(schema, CalculationSchema):
                     schema = CalculationSchema(schema)
-                step = schema.bind_position(step)
+                step = schema.bind_calculation(step)
         prepared.append(step)
     return _render_query(prepared, base or sources[0].alias, col)
 
@@ -337,7 +340,7 @@ def _render_cast(step, relation):
     source = relation(step["input"])
     casts = []
     for key, dtype in step["pairs"]:
-        if dtype not in ("VARCHAR", "BIGINT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN"):
+        if dtype not in CAST_TYPES:
             raise ValueError(tr("plan.invalid"))
         casts.append(f"CAST({col(key)} AS {dtype}) AS {col(key)}")
     return f"SELECT * REPLACE ({', '.join(casts)}) FROM {source}"
@@ -378,8 +381,15 @@ def _render_split(step, relation):
 
 def _render_date(step, relation):
     source = relation(step["input"])
-    return (f"SELECT *, date_part({literal(step['part'])}, CAST({col(step['column'])} AS TIMESTAMP)) "
-            f"AS {col(step['label'])} FROM {source}")
+    part = literal(step["part"])
+    key = col(step["column"])
+    dtype = "TIME" if step["part"] in TIME_PARTS else "TIMESTAMP"
+    # The same saved SQL may bind a different source type on the next run.
+    # DuckDB cannot cast TIMESTAMPTZ directly to TIME. Project it in UTC first.
+    stamp = (f"CASE WHEN typeof({key}) = 'TIMESTAMP WITH TIME ZONE' "
+             f"THEN CAST(timezone('UTC', CAST({key} AS TIMESTAMPTZ)) AS {dtype}) "
+             f"ELSE CAST({key} AS {dtype}) END")
+    return f"SELECT *, date_part({part}, {stamp}) AS {col(step['label'])} FROM {source}"
 
 
 def _render_replace(step, relation):
@@ -392,7 +402,7 @@ def _render_replace(step, relation):
 def _render_calculate(step, relation):
     source = relation(step["input"])
     spec = Calculation.read(step["calculation"])
-    value = f"{expression(spec)} AS {col(spec.name)}"
+    value = f"{expression(spec, types=step.get('formula_types'))} AS {col(spec.name)}"
     if spec.position_key is not None:
         if "column_prefix" not in step and spec.position_key != 1:
             raise ValueError(tr("calc.invalid_position"))

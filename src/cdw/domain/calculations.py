@@ -3,16 +3,16 @@ from dataclasses import asdict, dataclass
 import re
 
 from cdw.domain.filtering import FilterOperator, OPERAND_FREE_OPERATORS
+from cdw.domain.temporal import DATE_PARTS, TEMPORAL_INFO, TEMPORAL_TYPES, TIME_PARTS
 from cdw.i18n import tr
 
 
 DATE_UNITS = ("days", "weeks", "months", "years", "hours", "minutes", "seconds")
-INFO_FIELDS = ("time", "date", "id", "table", "host", "user")
+INFO_FIELDS = (*TEMPORAL_INFO, "id", "table", "host", "user")
 RUNTIME_MODES = ("python", "info", "env")
 CALCULATION_MODES = ("operation", "regex", "sql", "formula", "date", "fixed", "concat",
                      "condition", *RUNTIME_MODES)
 AUTO_TYPE = "AUTO"
-TEMPORAL_TYPES = {"DATE": "date", "TIME": "time", "TIMESTAMP": "datetime"}
 CONDITION_OPERATORS = (
     FilterOperator.EQUAL, FilterOperator.NOT_EQUAL, FilterOperator.GREATER, FilterOperator.GREATER_EQUAL,
     FilterOperator.LESS, FilterOperator.LESS_EQUAL, FilterOperator.CONTAINS, FilterOperator.STARTS_WITH,
@@ -96,11 +96,19 @@ OPERATIONS = {
     "text": ("trim", "upper", "lower", "length", *REGEX_OPERATORS),
     "boolean": ("not",),
     "list": ("length",),
-    "date": ("date", "year", "month", "day"),
-    "datetime": ("date", "year", "month", "day", "hour", "minute", "second"),
-    "time": ("hour", "minute", "second"),
+    "date": ("date", *DATE_PARTS),
+    "datetime": ("date", *DATE_PARTS, *TIME_PARTS),
+    "time": TIME_PARTS,
 }
 OPERATOR_TYPES = {"is_null"}.union(*OPERATIONS.values()).difference({"date", *REGEX_OPERATORS})
+
+
+_INTEGER_NAMES = frozenset(("INT", "INT8", "INT16", "INT32", "INT64", "INT128",
+                            "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT"))
+
+
+def is_integer_type(dtype):
+    return str(dtype).strip().upper().removeprefix("U") in _INTEGER_NAMES
 
 
 def operation_kind(dtype):
@@ -114,9 +122,7 @@ def operation_kind(dtype):
         return "date"
     if name.startswith("TIME"):
         return "time"
-    if name.startswith(("FLOAT", "DECIMAL", "NUMERIC")) or name.removeprefix("U") in (
-            "INT", "INT8", "INT16", "INT32", "INT64", "INT128",
-            "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "DOUBLE", "REAL"):
+    if is_integer_type(name) or name.startswith(("FLOAT", "DECIMAL", "NUMERIC")) or name in ("DOUBLE", "REAL"):
         return "number"
     if name in ("BOOLEAN", "BOOL"):
         return "boolean"
@@ -162,8 +168,12 @@ class Calculation:
     position: str = "last"
     after: str = ""
     ordinal: int = 1
+    source_kind: str = ""
 
     def __post_init__(self):
+        if not isinstance(self.source_kind, str) or (self.source_kind and (
+                self.source_kind not in OPERATIONS or self.mode not in ("operation", "date", "regex"))):
+            raise ValueError(tr("calc.invalid"))
         if (self.position not in ("last", "first", "after", "ordinal") or not _text(self.after)
                 or (self.position == "after" and not self.after.strip())
                 or type(self.ordinal) is not int or not 1 <= self.ordinal <= 2**31 - 1):
@@ -279,9 +289,11 @@ class CalculationSchema(dict):
     def index_for(self, spec):
         return spec.insertion_index(tuple(self), hidden=self.hidden, placements=self.placements)
 
-    def bind_position(self, step):
-        """Bind a projection only while rendering SQL. Saved steps use their current input."""
+    def bind_calculation(self, step):
+        """Bind types and placement only while rendering. Saved steps use their current input."""
         spec = Calculation.read(step["calculation"])
+        if spec.mode == "formula":
+            step = dict(step, formula_types=dict(self))
         if spec.position_key is None:
             return step
         at = self.index_for(spec)

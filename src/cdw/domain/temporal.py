@@ -1,5 +1,6 @@
 """Parse complete calendar values without filling in today's date."""
 
+from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from functools import lru_cache
 import re
@@ -8,7 +9,33 @@ from threading import local
 from dateutil import parser as date_parser
 
 
-TEMPORAL = {"date": date, "time": time, "datetime": datetime}
+@dataclass(frozen=True)
+class TemporalType:
+    kind: str
+    sql: str
+    python: type
+    info_key: str
+
+    def project(self, stamp: datetime):
+        if self.python is date:
+            return stamp.date()
+        if self.python is time:
+            return stamp.time()
+        return stamp
+
+
+# The order is shared by type selectors. Execution fields have their own stored keys.
+TEMPORAL_FIELDS = (
+    TemporalType("datetime", "TIMESTAMP", datetime, "time"),
+    TemporalType("date", "DATE", date, "date"),
+    TemporalType("time", "TIME", time, "clock"),
+)
+TEMPORAL = {field.kind: field.python for field in TEMPORAL_FIELDS}
+TEMPORAL_TYPES = {field.sql: field for field in TEMPORAL_FIELDS}
+TEMPORAL_INFO = {field.info_key: field for field in TEMPORAL_FIELDS}
+DATE_PARTS = ("year", "month", "day")
+TIME_PARTS = ("hour", "minute", "second")
+
 MAX_TEMPORAL_LENGTH = 256
 
 

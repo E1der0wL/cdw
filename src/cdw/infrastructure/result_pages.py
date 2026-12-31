@@ -6,7 +6,7 @@ from functools import lru_cache
 # TIMESTAMP_NS, complex nested types, etc.). Those keep the native row adapter.
 _SCALARS = frozenset({
     "BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "UTINYINT", "USMALLINT",
-    "UINTEGER", "UBIGINT", "FLOAT", "DOUBLE", "VARCHAR", "BLOB", "DATE", "TIMESTAMP",
+    "UINTEGER", "UBIGINT", "FLOAT", "DOUBLE", "VARCHAR", "BLOB", "DATE", "TIME", "TIMESTAMP",
 })
 
 
@@ -15,14 +15,39 @@ def supports_pages(types):
                or (t.startswith("DECIMAL(") and t.endswith(")")) for t in types)
 
 
+def _clock_values(array, nested):
+    """Preserve DuckDB 24:00:00, which Arrow otherwise wraps to midnight."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    clocks = pc.list_flatten(array) if nested else array
+    end = 86_400 * (1_000_000 if clocks.type.unit == "us" else 1_000_000_000)
+    values = array.to_pylist()
+    ticks = clocks.cast(pa.int64())
+    if (pc.max(ticks).as_py() or 0) < end:
+        return values
+    # Only exceptional pages need a second pass. Flattening skips NULL lists.
+    raw = iter(ticks.to_pylist())
+
+    def restore(items):
+        return ["24:00:00" if next(raw) == end else value for value in items]
+
+    return [restore(row) if row is not None else None for row in values] if nested else restore(values)
+
+
 def _values(array):
+    import pyarrow as pa
+
+    dtype = array.type
+    nested = pa.types.is_list(dtype) or pa.types.is_large_list(dtype)
+    if pa.types.is_time64(dtype.value_type if nested else dtype):
+        return _clock_values(array, nested)
     try:
         return array.to_pylist()
     except OverflowError:
         # Preserve DuckDB's exact representation of infinity and dates outside
         # Python's year range. Only an exceptional column page takes this path.
         import duckdb
-        import pyarrow as pa
 
         with duckdb.connect(config={"threads": 1, "enable_external_access": False}) as db:
             return [v for v, in db.from_arrow(pa.table({"v": array})).fetchall()]

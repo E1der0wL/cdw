@@ -23,6 +23,7 @@ class TextCellEditor(QStyledItemDelegate):
         model = index.model()
         kind = model.kind(index.column()) if hasattr(model, "kind") else None
         editor = TemporalEdit(parent=parent, kind=kind) if kind in PICKERS else CdwLineEdit(parent)
+        editor.setProperty("cdwCellEditor", True)
         editor.setMaxLength(2_147_483_647)
         editor.setMinimumHeight(0)
         alignment = index.data(Qt.TextAlignmentRole)

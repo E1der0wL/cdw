@@ -1,11 +1,12 @@
 """Ordered preset calculations. Hidden columns still participate in evaluation."""
 from dataclasses import replace
 
-from qtpy.QtCore import QSignalBlocker, Qt, Signal
+from qtpy.QtCore import QEvent, QItemSelectionModel, QSignalBlocker, Qt, Signal
 from qtpy.QtWidgets import QSizePolicy, QTableWidgetItem
 
 from cdw.domain.calculations import CalculationSchema
 from cdw.i18n import tr
+from cdw.ui.batch_rows import BatchRows
 from cdw.ui.context_menu import bind_rows
 from cdw.ui.calculations import CalculationDialog, MODES, OP_LABELS
 from cdw.ui.row_editor import RowActions
@@ -15,11 +16,20 @@ from cdw.ui.widgets import CdwListTable, CdwVBoxLayout, CdwWidget
 
 
 class _CalculationTable(CdwListTable):
+    NAME, MODE, HIDDEN = range(3)
     VISIBLE_ROWS = 4
+
+    def selectionCommand(self, index, event=None):
+        # Toggling output visibility must not replace a batch selection.
+        if (index.column() == self.HIDDEN and event is not None
+                and event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease)
+                and event.button() == Qt.LeftButton):
+            return QItemSelectionModel.NoUpdate
+        return super().selectionCommand(index, event)
 
     def _content_width(self, column):
         width = super()._content_width(column)
-        return width + 2 * self.theme.current.metric("padding_x") if column == 3 else width
+        return width + 2 * self.theme.current.metric("padding_x") if column == self.MODE else width
 
     def fit_height(self):
         rows = min(self.rowCount(), self.VISIBLE_ROWS)
@@ -42,35 +52,42 @@ class CalculationList(CdwWidget):
         layout = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
         self.toolbar = AttachedToolbar(tr("plan.calculate"), theme=theme)
         layout.addWidget(self.toolbar)
-        labels = (tr("calc.hidden"), tr("calc.order"), tr("sheet.name"), tr("calc.mode"))
+        labels = (tr("sheet.name"), tr("calc.mode"), tr("calc.hidden"))
         self.table = _CalculationTable(labels, theme=theme)
         self.table.setProperty("cdwAttached", True)
         self.table.setAccessibleName(tr("plan.calculate"))
-        for column in (0, 1):
-            self.table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
+        self.table.batch = BatchRows(self.table, numbered=True)
+        self.table.horizontalHeaderItem(self.table.HIDDEN).setTextAlignment(Qt.AlignCenter)
         layout.addWidget(self.table)
 
         tools = self.row_actions = RowActions(self.toolbar.row, theme=theme, add=lambda: self.open_column(-1),
-                                              edit=lambda: self.open_column(self.table.currentRow()),
+                                              edit=self.edit_selected, batch=True,
                                               remove=self.remove, move=self.move_column)
         self.toolbar.row.addStretch()
         self.add_button, self.edit_button, self.delete_button = tools.add, tools.edit, tools.remove
         self.up, self.down = tools.up, tools.down
-        self.table.currentCellChanged.connect(self._sync)
+        self.table.itemSelectionChanged.connect(self._sync)
         bind_rows(self.table, lambda row: [
             self.edit_button, self.add_button, None, self.up, self.down, None, self.delete_button,
         ] if row >= 0 else [self.add_button])
         self.table.itemChanged.connect(self._toggle_hidden)
-        self.table.cellDoubleClicked.connect(lambda row, col: self.open_column(row) if col else None)
+        self.table.cellDoubleClicked.connect(
+            lambda row, col: self.open_column(row) if col != self.table.HIDDEN else None)
         self.theme.changed.connect(self.table.fit_height)
-        self._refresh(0)
+        self._refresh()
 
     def _sync(self):
-        self.row_actions.sync(self.table.currentRow(), len(self.specs))
-        for button in (self.edit_button, self.delete_button, self.up, self.down):
-            button.setVisible(bool(self.specs))
+        rows = self.table.batch.selected()
+        self.row_actions.sync_batch(rows, len(self.specs))
+        self.edit_button.setVisible(len(rows) == 1)
+        self.edit_button.setEnabled(len(rows) == 1)
 
-    def _refresh(self, index):
+    def edit_selected(self):
+        rows = self.table.batch.selected()
+        if len(rows) == 1:
+            self.open_column(rows[0])
+
+    def _refresh(self, index=None):
         table = self.table
         with QSignalBlocker(table):
             table.setRowCount(len(self.specs))
@@ -78,23 +95,21 @@ class CalculationList(CdwWidget):
                 label = OP_LABELS[spec.regex.mode] if spec.regex else MODES[spec.mode]
                 check = QTableWidgetItem()
                 check.setCheckState(Qt.Checked if spec.hidden else Qt.Unchecked)
-                number = QTableWidgetItem(str(row + 1))
-                number.setTextAlignment(Qt.AlignCenter)
-                table.setItem(row, 0, check)
-                table.setItem(row, 1, number)
-                table.setItem(row, 2, QTableWidgetItem(spec.name))
-                table.setItem(row, 3, QTableWidgetItem(label))
+                table.setItem(row, table.NAME, QTableWidgetItem(spec.name))
+                table.setItem(row, table.MODE, QTableWidgetItem(label))
+                table.setItem(row, table.HIDDEN, check)
             self.toolbar.attached = bool(self.specs)
             self.toolbar.update()
             table.setVisible(bool(self.specs))
             table.fit_height()
-            table.fit_columns(fill_column=2)
-            if self.specs:
-                table.setCurrentCell(min(index, len(self.specs) - 1), 2)
+            table.fit_columns(fill_column=table.NAME)
+            table.batch.select((index,) if index is not None else ())
+            if index is not None:
+                table.scrollToItem(table.item(index, table.NAME))
         self._sync()
 
     def _toggle_hidden(self, item):
-        if item.column() != 0:
+        if item.column() != self.table.HIDDEN:
             return
         row = item.row()
         hidden = item.checkState() == Qt.Checked
@@ -104,7 +119,7 @@ class CalculationList(CdwWidget):
             self.specs = tuple(specs)
             self.changed.emit()
 
-    def _update(self, items, index):
+    def _update(self, items, index=None):
         self.specs = tuple(items)
         self._refresh(index)
         self.changed.emit()
@@ -126,17 +141,14 @@ class CalculationList(CdwWidget):
             dialog.deleteLater()
 
     def move_column(self, delta):
-        index = self.table.currentRow()
-        target = index + delta
-        if index < 0 or not 0 <= target < len(self.specs):
-            return
         items = list(self.specs)
-        items[index], items[target] = items[target], items[index]
-        self._update(items, target)
+        batch = self.table.batch
+        if batch.shift(batch.selected(), delta, values=items):
+            self.specs = tuple(items)
+            self._sync()
+            self.changed.emit()
 
     def remove(self):
-        index = self.table.currentRow()
-        if index >= 0:
-            items = list(self.specs)
-            del items[index]
-            self._update(items, index)
+        rows = set(self.table.batch.selected())
+        if rows:
+            self._update(spec for i, spec in enumerate(self.specs) if i not in rows)

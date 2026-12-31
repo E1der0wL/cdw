@@ -12,11 +12,12 @@ from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ListSpec, ParseSpec
 from cdw.domain.value_mappings import ValueMapping
 from cdw.i18n import tr
+from cdw.ui.formatting import TEMPORAL_LABELS
 
 TAB_LITERAL = r"\t"
 COLUMN_TYPE_LABELS = {
     "string": tr("units.string"), "integer": tr("units.integer"), "float": tr("units.float"),
-    "date": tr("units.date"), "datetime": tr("units.datetime"), "time": tr("units.time"),
+    **TEMPORAL_LABELS,
 }
 
 

@@ -20,6 +20,7 @@ from cdw.ui.context_menu import Command, show_menu
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
 from cdw.ui.filter_values import GroupedValues, TemporalIndex, ValueIndex, VirtualValues
+from cdw.ui.formatting import TEMPORAL_HINTS, TEMPORAL_LABELS
 from cdw.ui.models import ResultTableModel
 from cdw.ui.temporal import TemporalEdit
 from cdw.ui.workspace_toolbar import ToolDivider, ToolbarLineEdit
@@ -34,7 +35,7 @@ TEXT = {
     "condition": tr('ui.result_table.text.condition'), "search": tr('ui.result_table.text.search'),
     "select": tr('ui.result_table.text.select'), "deselect": tr('ui.result_table.text.deselect'),
     "apply": tr('ui.result_table.text.apply'), "cancel": tr('common.cancel'), "reset": tr('ui.result_table.text.reset'), "empty": tr('ui.result_table.text.empty'),
-    "date": "YYYY-MM-DD", "datetime": "YYYY-MM-DD HH:MM:SS", "time": "HH:MM:SS", "number": tr('ui.result_table.text.number'),
+    **TEMPORAL_HINTS, "number": tr('ui.result_table.text.number'),
     "text": tr('ui.result_table.text.text'), "regex": tr('ui.result_table.text.regex'),
     "tip": tr('ui.result_table.text.tip'),
 }
@@ -493,7 +494,6 @@ class CdwResultTableView(CdwTableView):
     SAMPLE_CHARACTERS = 80
 
     def _table_defaults(self, theme):
-        self.setProperty("cdwResult", True)
         header = _RowNumberHeader(Qt.Vertical, self)
         header.setSectionsClickable(True)
         header.setHighlightSections(True)
@@ -558,14 +558,14 @@ class ColumnFilterPopup(CdwPopup):
         FilterOperator.IS_EMPTY: tr('ui.result_table.operator_labels_15'),
     }
     KIND_LABELS = {
-        ColumnKind.NUMBER: tr('ui.result_table.kind_labels'), ColumnKind.DATE: tr('ui.result_table.kind_labels_2'), ColumnKind.DATETIME: tr('ui.result_table.kind_labels_3'),
-        ColumnKind.TIME: tr('ui.result_table.kind_labels_4'), ColumnKind.TEXT: tr('ui.result_table.kind_labels_5'), ColumnKind.BOOLEAN: tr('ui.result_table.kind_labels_6'), ColumnKind.OTHER: tr('ui.result_table.kind_labels_7'),
+        **{ColumnKind(kind): label for kind, label in TEMPORAL_LABELS.items()},
+        ColumnKind.NUMBER: tr('ui.result_table.kind_labels'), ColumnKind.TEXT: tr('ui.result_table.kind_labels_5'), ColumnKind.BOOLEAN: tr('ui.result_table.kind_labels_6'), ColumnKind.OTHER: tr('ui.result_table.kind_labels_7'),
     }
     INPUT_LABELS = {
         ColumnKind.NUMBER: (tr('ui.result_table.kind_labels'), tr('ui.result_table.input_labels'), tr('ui.result_table.input_labels_2')),
-        ColumnKind.DATE: (tr('ui.result_table.kind_labels_2'), tr('ui.result_table.input_labels_3'), tr('ui.result_table.input_labels_4')),
-        ColumnKind.DATETIME: (tr('ui.result_table.kind_labels_3'), tr('ui.result_table.input_labels_5'), tr('ui.result_table.input_labels_6')),
-        ColumnKind.TIME: (tr('ui.result_table.kind_labels_4'), tr('ui.pages.home.history_columns_2'), tr('ui.result_table.input_labels_7')),
+        ColumnKind.DATE: (KIND_LABELS[ColumnKind.DATE], tr('ui.result_table.input_labels_3'), tr('ui.result_table.input_labels_4')),
+        ColumnKind.DATETIME: (KIND_LABELS[ColumnKind.DATETIME], tr('ui.result_table.input_labels_5'), tr('ui.result_table.input_labels_6')),
+        ColumnKind.TIME: (KIND_LABELS[ColumnKind.TIME], tr('ui.pages.home.history_columns_2'), tr('ui.result_table.input_labels_7')),
         ColumnKind.TEXT: (tr('ui.result_table.kind_labels_5'), tr('ui.result_table.kind_labels_5'), tr('ui.result_table.kind_labels_5')),
         ColumnKind.BOOLEAN: (tr('ui.result_table.kind_labels_6'), tr('ui.result_table.kind_labels_6'), tr('ui.result_table.kind_labels_6')),
         ColumnKind.OTHER: (tr('ui.result_table.input_labels_8'), tr('ui.result_table.input_labels_8'), tr('ui.result_table.input_labels_8')),
@@ -574,7 +574,7 @@ class ColumnFilterPopup(CdwPopup):
         FilterOperator.GREATER_EQUAL: tr('ui.result_table.temporal_operator_labels'), FilterOperator.LESS_EQUAL: tr('ui.result_table.temporal_operator_labels_2'),
         FilterOperator.GREATER: tr('ui.result_table.temporal_operator_labels_3'), FilterOperator.LESS: tr('ui.result_table.temporal_operator_labels_4'),
     }
-    TEMPORAL_KINDS = frozenset((ColumnKind.DATE, ColumnKind.DATETIME, ColumnKind.TIME))
+    TEMPORAL_KINDS = frozenset(map(ColumnKind, TEMPORAL_LABELS))
     BOOLEAN_CHOICES = ((tr('ui.result_table.boolean_choices'), "true"), (tr('ui.result_table.boolean_choices_2'), "false"))
     KIND_HELP = {
         ColumnKind.NUMBER: tr('ui.result_table.kind_help'),

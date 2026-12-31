@@ -3,7 +3,7 @@ import duckdb
 import pytest
 
 from cdw.i18n import tr
-from cdw.infrastructure.plan_sql import join_sql
+from cdw.infrastructure.plan_sql import join_sql, step_sql
 from cdw.ui.option_form import OptionForm, OptionHeading
 from cdw.ui.pages.base import PageId
 from cdw.ui.sql_tools.dialog import KINDS, StepDialog
@@ -53,6 +53,54 @@ def test_composite_and_using_sql(choose_db):
     for mode in ("ANTI", "SEMI"):
         step.update(mode=mode, key_outputs=["omit"])
         assert choose_db.sql(join_sql("jobs", step)).columns == ["site_a"]
+
+
+def test_cast_and_extract_temporal_parts(application, window):
+    schema = {"stamp": "TIMESTAMP", "day": "DATE", "clock": "TIME"}
+    dialog = StepDialog("cast", {"data": dict.fromkeys(schema, "VARCHAR")},
+                        dict(input="data", name="typed"), window)
+    try:
+        dialog.show()
+        pairs = dialog.fields["pairs"]
+        for i, (name, dtype) in enumerate(schema.items()):
+            if i:
+                pairs.add_button.click()
+            column, target = pairs.rows[i]
+            column.setCurrentText(name)
+            target.setCurrentText(dtype)
+            assert target.currentText() == dtype
+        cast_sql = step_sql(dialog.active.value())
+    finally:
+        dialog.reject()
+
+    dialog = StepDialog("date", {"typed": schema}, dict(input="typed", name="result"), window)
+    try:
+        dialog.show()
+        column, part = dialog.fields["column"], dialog.fields["part"]
+        for name, expected in (("stamp", ("year", "month", "day", "isodow", "hour", "minute", "second")),
+                               ("day", ("year", "month", "day", "isodow")),
+                               ("clock", ("hour", "minute", "second"))):
+            column.setCurrentText(name)
+            assert tuple(part.itemData(i) for i in range(part.count())) == expected
+        part.setCurrentIndex(part.findData("second"))
+        dialog.fields["label"].setText("seconds")
+        extract_sql = step_sql(dialog.active.value())
+    finally:
+        dialog.reject()
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE data AS SELECT '2028-02-29 13:24:56' stamp, '2028-02-29' AS day, '13:24:56' clock")
+        db.execute("CREATE TABLE typed AS " + cast_sql)
+        result = db.sql(extract_sql)
+        assert [str(t) for t in result.types[:3]] == list(schema.values())
+        assert result.fetchone()[-1] == 56
+
+
+@pytest.mark.parametrize("part,expected", [("day", 29), ("hour", 18), ("minute", 4), ("second", 5)])
+def test_extract_from_zoned_timestamp_uses_utc(part, expected):
+    step = dict(kind="date", input="jobs", column="stamp", label="part", part=part)
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE jobs AS SELECT TIMESTAMPTZ '2028-03-01 03:04:05+09:00' AS stamp")
+        assert db.sql(step_sql(step)).fetchone()[-1] == expected
 
 
 def test_filter_value_picker_follows_selected_column(application, window):

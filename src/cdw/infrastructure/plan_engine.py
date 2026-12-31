@@ -9,48 +9,15 @@ import duckdb
 from cdw.domain.calculations import Calculation, CalculationSchema, runtime_step
 from cdw.infrastructure.calculations import CalculationContext, calculate_table
 from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, KeyMatch, KeyPolicy
-from cdw.domain.join_keys import JoinKeys
 from cdw.i18n import tr
 from cdw.infrastructure.database_files import DatabaseFiles
 from cdw.infrastructure.duckdb_queries import fetch_result, preview_source, relation_schema
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
-from cdw.infrastructure.plan_references import query_sources
+from cdw.infrastructure.plan_visibility import hidden_columns
 from cdw.infrastructure.sql_presets import task_query
 from cdw.infrastructure.plan_sql import execution_steps, repeated_join_keys, requires_materialization, step_sql
 from cdw.infrastructure.unique_keys import write_archive_rows
-
-
-def _hidden_columns(db, step, helpers, columns):
-    """Follow helper names through the source branches, including duplicate join labels."""
-    kind = step["kind"]
-    hidden = helpers.get(step["input"], set()).copy()
-    if kind == "calculate":
-        spec = Calculation.read(step["calculation"])
-        if spec.hidden:
-            hidden.add(spec.name)
-    elif kind == "rename":
-        names = dict(step["pairs"])
-        hidden = {names.get(c, c) for c in hidden}
-    elif kind == "merge":
-        right = helpers.get(step["right"], set())
-        pairs = step.get("pairs")
-        hidden.update({new for old, new in pairs if old in right} if pairs else right)
-    elif kind == "join":
-        keys = JoinKeys.read(step)
-        hidden.difference_update(keys.left_drop)
-        right = helpers.get(step["right"], set())
-        if right and step["mode"] not in ("ANTI", "SEMI"):
-            hidden.update(a for a, b in keys.combine if b in right)
-            available = db.sql(f"FROM {col(step['right'])}").columns
-            labels = keys.right_columns(step["columns"], available)
-            hidden.update(c for key, c in zip(labels, columns[-len(labels):]) if key in right)
-    elif kind == "sql":
-        # Explicit aliases create new outputs. SELECT * keeps the original labels.
-        refs = query_sources(db, step["sql"])
-        hidden = {c for name, keys in helpers.items() if refs is None or name.casefold() in refs for c in keys}
-    folded = {key.casefold() for key in hidden}
-    return {key for key in columns if key.casefold() in folded}
 
 
 def check(cancel):
@@ -171,7 +138,7 @@ class PlanEngine:
                 return
             relation = db.sql(f"FROM {col(name)}")
             if track:
-                helpers[name] = _hidden_columns(db, step, helpers, relation.columns)
+                helpers[name] = hidden_columns(db, step, helpers, relation.columns)
             if schemas is not None:
                 schemas[name] = CalculationSchema(relation_schema(relation), hidden=helpers.get(name, ()),
                                                   placements=placements.get(name))
@@ -208,7 +175,7 @@ class PlanEngine:
                     record(step, spec)
                     generated = False
                     continue
-                step = schema.bind_position(step)
+                step = schema.bind_calculation(step)
             sql = step_sql(step)
             dynamic_pivot = step["kind"] == "sql" and validate_query(db, sql)
             if (warnings is not None and step["kind"] == "join" and step["mode"] not in ("SEMI", "ANTI")

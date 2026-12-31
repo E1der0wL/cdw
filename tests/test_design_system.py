@@ -705,6 +705,41 @@ def test_header_divider_aligns_with_grid_on_both_row_colors(application):
         table.close()
 
 
+def test_text_cells_and_embedded_fields_share_header_inset(application):
+    table = CdwListTable(("HHH",))
+    table.setRowCount(4)
+    table.setItem(0, 0, QTableWidgetItem("HHH"))
+    table.setCellWidget(1, 0, CdwLineEdit("HHH"))
+    for row in (2, 3):
+        combo = CdwComboBox()
+        combo.setEditable(row == 3)
+        combo.addItem("HHH")
+        table.setCellWidget(row, 0, combo)
+    table.resize(460, 320)
+    table.show()
+    try:
+        application.processEvents()
+        table.clearFocus()
+        table.clearSelection()
+        image = table.grab().toImage()
+        scale = image.devicePixelRatio()
+        x = round(table.viewport().x() * scale)
+
+        def first_stroke(top, height):
+            ys = range(round((top + 4) * scale), round((top + height - 4) * scale))
+            return next(dx for dx in range(1, round(35 * scale))
+                        if any(abs(image.pixelColor(x + dx, y).lightness()
+                                   - image.pixelColor(x, y).lightness()) > 60 for y in ys))
+
+        header = table.horizontalHeader()
+        start = first_stroke(header.y(), header.height())
+        for row in range(table.rowCount()):
+            top = table.viewport().y() + table.rowViewportPosition(row)
+            assert abs(first_stroke(top, table.rowHeight(row)) - start) <= 1, row
+    finally:
+        table.close()
+
+
 def test_row_number_marker_follows_headers_and_keeps_select_all(application):
     table = CdwListTable(("Name", "Value"), multiple=True)
     table.setRowCount(2)

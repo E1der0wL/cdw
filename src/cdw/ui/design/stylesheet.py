@@ -98,8 +98,11 @@ QCalendarWidget QTableView {{ border: none; padding: 0; selection-background-col
 QTableView, QTreeWidget {{ background: {surface}; color: {text}; alternate-background-color: {subtle};
     border: {border_width}px solid {border}; border-radius: {radius}px; gridline-color: {table_grid}; selection-background-color: {selection}; selection-color: {selection_text}; }}
 QTableView[cdwManaged="true"] {{ border: none; border-radius: 0; padding: 0; }}
-QTableView[cdwResult="true"]::item {{ padding: 0 {result_cell_inset}px; }}
-QTableView[cdwResult="true"] QLineEdit {{ padding: 0 {result_editor_inset}px; }}
+QTableView[cdwManaged="true"]::item {{ padding: 0 {table_item_inset}px; }}
+QTableView[cdwManaged="true"] QLineEdit {{ padding: 0 {table_field_inset}px; }}
+QTableView[cdwManaged="true"] QLineEdit[cdwCellEditor="true"] {{ padding: 0 {table_editor_inset}px; }}
+QTableView[cdwManaged="true"] QComboBox {{ padding-left: {padding_y}px; }}
+QTableView[cdwManaged="true"] QComboBox:editable {{ padding-left: {table_field_inset}px; }}
 QTableView QComboBox:enabled:hover:!focus:!on {{ border-color: {border}; }}
 QTableView[cdwSchema="true"] QComboBox:enabled:hover:!focus:!on {{ border-color: transparent; }}
 QTableView QComboBox::drop-down:hover:!on {{ background: transparent; }}
@@ -132,7 +135,8 @@ QHeaderView::section {{ padding: {padding_y}px; }}
 QListWidget[cdwPanelList="true"] {{ background: {window}; alternate-background-color: {subtle};
     border: none; padding: 0; outline: none; }}
 QTreeWidget QHeaderView {{ background: {window}; }}
-QTreeWidget QHeaderView::section {{ background: {window}; color: {text}; border: none; padding: 0; min-height: {control_height}px; }}
+QTreeWidget QHeaderView::section {{ background: {window}; color: {text}; border: none;
+    padding: 0 {tree_item_inset}px; min-height: {control_height}px; }}
 QTabWidget::pane {{ border: none; background: transparent; }}
 QTabBar {{ background: transparent; border: none; }}
 QTabBar::tab {{ padding: {padding_y}px {padding_x}px; background: transparent; color: {muted};
@@ -194,9 +198,12 @@ def build_stylesheet(style: ResolvedStyle) -> str:
     tokens["field_text_inset"] = style.metric("padding_x") + 2
     # Match the header's text inset after Qt adds its own item text margin.
     item_margin = QApplication.style().pixelMetric(QStyle.PM_FocusFrameHMargin) + 1
-    tokens["result_cell_inset"] = max(0, style.metric("padding_y") - item_margin)
-    # The delegate already places the line edit inside the cell's padding.
-    tokens["result_editor_inset"] = max(0, item_margin - 2)
+    tokens["tree_item_inset"] = item_margin
+    header_inset = style.metric("padding_y")
+    tokens["table_item_inset"] = max(0, header_inset - item_margin)
+    tokens["table_field_inset"] = max(0, header_inset - 2)
+    # Delegate editors start inside the item padding, embedded fields at the cell edge.
+    tokens["table_editor_inset"] = max(0, header_inset - tokens["table_item_inset"] - 2)
     tokens["option_tab_inset"] = style.metric("padding_x") - style.metric("tool_padding")
     sections = [BASE_QSS.format(**tokens)]
     for role in TextRole:

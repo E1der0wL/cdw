@@ -88,6 +88,20 @@ def test_out_of_range_dates_keep_native_duckdb_values():
         assert fetch_result(db.execute(sql), time.monotonic(), None, paged=True).rows == (expected,)
 
 
+def test_time_pages_preserve_end_of_day_and_fractional_seconds():
+    sql = """SELECT i, t, [t, NULL, TIME '00:00:00'] AS times FROM (
+                 SELECT i, CASE WHEN i % 7 = 0 THEN TIME '24:00:00'
+                                WHEN i % 7 = 1 THEN NULL ELSE TIME '12:34:56.123456' END AS t
+                 FROM range(1025) r(i))"""
+    with duckdb.connect() as db:
+        expected = db.execute(sql).fetchall()
+        result = fetch_result(db.execute(sql), time.monotonic(), None, paged=True)
+    assert isinstance(result.rows, PagedRows)
+    assert result.rows[0] == expected[0] and result.rows[0][1] == "24:00:00"
+    assert result.rows.cell(257, 1) == expected[257][1]
+    assert list(result.rows) == expected
+
+
 def test_raw_preview_shares_arrow_input(tmp_path):
     from cdw.domain.plans import PlanSource, TaskPlan
     from cdw.infrastructure.plan_engine import PlanEngine

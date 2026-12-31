@@ -21,6 +21,13 @@ class IndicatorDelegate(QStyledItemDelegate):
         super().__init__(view)
         view.setProperty("cdwChecks", True)
 
+    def updateEditorGeometry(self, editor, option, index):
+        # Embedded fields supply their own padding and must fill the entire cell.
+        if isinstance(self.parent(), QTableWidget) and self.parent().indexWidget(index) is editor:
+            editor.setGeometry(option.rect)
+        else:
+            super().updateEditorGeometry(editor, option, index)
+
     def _indicator(self, option, index):
         if index.data(Qt.CheckStateRole) is None:
             return None
@@ -119,11 +126,6 @@ class TableStyleMixin(_QuietRows, StyledWidgetMixin):
                 area.clearMask()
 
     def _cell_widget(self, widget):
-        if isinstance(widget, QComboBox):
-            widget.setProperty("cdwTableField", True)
-        elif widget is not None:
-            for combo in widget.findChildren(QComboBox):
-                combo.setProperty("cdwTableField", True)
         if not isinstance(widget, (QCheckBox, QRadioButton)) or widget.text():
             return widget
         if isinstance(widget, QRadioButton) and widget.autoExclusive() and widget.group() is None:
@@ -138,6 +140,15 @@ class TableStyleMixin(_QuietRows, StyledWidgetMixin):
 
     def setIndexWidget(self, index, widget):
         super().setIndexWidget(index, self._cell_widget(widget))
+        if widget is None:
+            return
+        combos = (widget,) if isinstance(widget, QComboBox) else widget.findChildren(QComboBox)
+        for combo in combos:
+            combo.setProperty("cdwTableField", True)
+            # Editable combos may have measured their line edit before joining the table.
+            if combo.isEditable():
+                combo.style().unpolish(combo)
+                combo.style().polish(combo)
 
     def fit_columns(self, *, fill_column=None):
         """Measure once per data change. Only distribute spare space on resize."""
@@ -231,7 +242,7 @@ class CdwTableWidget(TableStyleMixin, QTableWidget):
         self.setItemDelegate(IndicatorDelegate(self))
 
     def setCellWidget(self, row, column, widget):
-        super().setCellWidget(row, column, self._cell_widget(widget))
+        self.setIndexWidget(self.model().index(row, column), widget)
 
 
 class CdwListTable(CdwTableWidget):

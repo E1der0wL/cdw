@@ -5,6 +5,7 @@ from qtpy.QtCore import QPoint, Qt, Signal
 from cdw.domain.contracts import QueryResult
 from cdw.domain.filtering import ColumnKind
 from cdw.domain.parsing import ListSpec
+from cdw.domain.temporal import TEMPORAL
 from cdw.i18n import tr
 from cdw.ui.context_menu import bind_readonly
 from cdw.ui.models import ResultTableModel
@@ -65,10 +66,9 @@ class _PreviewModel(ResultTableModel):
 
     menu_columns = frozenset()
     _headings = ()
-    _KINDS = {"String": ColumnKind.TEXT, "Date": ColumnKind.DATE, "Datetime": ColumnKind.DATETIME,
-              "Time": ColumnKind.TIME, "Boolean": ColumnKind.BOOLEAN}
-    _LABELS = {ColumnKind.TEXT: "string", ColumnKind.DATE: "date",
-               ColumnKind.DATETIME: "datetime", ColumnKind.TIME: "time"}
+    _KINDS = {"String": ColumnKind.TEXT, "Boolean": ColumnKind.BOOLEAN,
+              **{kind.title(): ColumnKind(kind) for kind in TEMPORAL}}
+    _LABELS = {ColumnKind.TEXT: "string", **{ColumnKind(kind): kind for kind in TEMPORAL}}
 
     @classmethod
     def _kind(cls, dtype):

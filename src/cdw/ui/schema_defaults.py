@@ -6,6 +6,7 @@ from cdw.domain.schema import AUTO_TYPES, TIME_TYPES, MAX_SEQUENCE, DefaultKind
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, DialogSize, LayoutRole
+from cdw.ui.formatting import TEMPORAL_LABELS
 from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.temporal import TemporalEdit
 from cdw.ui.widgets import CdwComboBox, CdwHBoxLayout, CdwIconButton, CdwLineEdit, CdwWidget
@@ -73,7 +74,10 @@ class DefaultCell(CdwWidget):
     def _types(self, text):
         dtype = text.strip().upper()
         self.value.set_dtype(dtype)
-        self.kind.model().item(self.kind.findData(DefaultKind.CURRENT_TIME)).setEnabled(dtype in TIME_TYPES)
+        current = self.kind.model().item(self.kind.findData(DefaultKind.CURRENT_TIME))
+        current.setEnabled(dtype in TIME_TYPES)
+        label = TEMPORAL_LABELS.get(self.value.kind)
+        current.setText(tr("schema.current_value").format(label=label) if label else tr("schema.current_time"))
         self._integer = dtype in AUTO_TYPES
         self.set_unique(getattr(self, "_unique", False))
 

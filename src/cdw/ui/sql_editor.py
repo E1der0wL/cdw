@@ -145,7 +145,7 @@ class SqlEditorPanel(CdwWidget):
                     schema = self._draft_schema(schema)
                 elif not isinstance(schema, CalculationSchema):
                     schema = CalculationSchema(schema)
-                return schema.bind_position(step)
+                return schema.bind_calculation(step)
             return step
         finally:
             dialog.deleteLater()

@@ -4,7 +4,11 @@ from types import MappingProxyType
 
 from cdw.domain.calculations import Calculation
 from cdw.domain.join_keys import JoinKeys
+from cdw.domain.temporal import TEMPORAL_TYPES
 from cdw.i18n import tr
+
+
+CAST_TYPES = ("VARCHAR", "BIGINT", "DOUBLE", *TEMPORAL_TYPES, "BOOLEAN")
 
 
 def _freeze(value):

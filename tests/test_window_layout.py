@@ -148,6 +148,43 @@ def test_pages_apply_outer_margin_once(application, window):
             assert page.content.itemAt(0).widget().contentsMargins().isNull()
 
 
+def test_log_click_keeps_editor_focus_after_close(application, window):
+    page = window.page(PageId.SQL)
+    window.activateWindow()
+    page.sql_editor.setFocus()
+    application.processEvents()
+    assert page.sql_editor.hasFocus()
+    for close in (window.log_dialog.close_button.click, window.log_dialog.close,
+                  lambda: QTest.keyClick(window.log_dialog, Qt.Key_Escape)):
+        QTest.mouseClick(window.log_bar, Qt.LeftButton)
+        application.processEvents()
+        assert window.log_dialog.isVisible()
+        close()
+        window.activateWindow()
+        application.processEvents()
+        assert page.sql_editor.hasFocus() and not window.log_bar.hasFocus()
+
+
+def test_active_splitter_line_is_centered_at_all_scales(application, window):
+    page = window.page(PageId.SQL)
+    for scale in (1, 1.1, 1.25, 1.4, 1.5):
+        window.theme.set_preferences(AppearanceSettings(ui_scale=scale))
+        application.processEvents()
+        accent = window.theme.current.colors["accent"]
+        for split in (page.workspace_split, page.query_split):
+            handle = split.handle(1)
+            handle.setAttribute(Qt.WA_UnderMouse, True)
+            image = handle.grab().toImage()
+            handle.setAttribute(Qt.WA_UnderMouse, False)
+            if split.orientation() == Qt.Horizontal:
+                colors = [image.pixelColor(x, image.height() // 3).name() for x in range(image.width())]
+            else:
+                colors = [image.pixelColor(image.width() // 3, y).name() for y in range(image.height())]
+            assert accent in colors
+            tolerance = 0 if image.devicePixelRatio() == 1 else 1
+            assert abs(colors.index(accent) - colors[::-1].index(accent)) <= tolerance
+
+
 def test_data_and_task_share_editor_gutter(application, window):
     page = window.page(PageId.SQL)
     def check(outer, split, sql, results):

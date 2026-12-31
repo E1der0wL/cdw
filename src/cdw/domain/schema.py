@@ -4,17 +4,18 @@ from enum import StrEnum
 import re
 
 from cdw.domain.contracts import CdwError, ErrorCode, TABLE_NAME_PATTERN, UniqueKey
+from cdw.domain.temporal import TEMPORAL_TYPES
 from cdw.i18n import tr
 
 
 SCALAR_TYPES = (
-    "VARCHAR", "BIGINT", "INTEGER", "DOUBLE", "BOOLEAN", "DATE", "TIMESTAMP", "TIME",
+    "VARCHAR", "BIGINT", "INTEGER", "DOUBLE", "BOOLEAN", *TEMPORAL_TYPES,
     "TIMESTAMP WITH TIME ZONE", "TIMESTAMP_NS", "TIMESTAMP_MS", "TIMESTAMP_S",
     "TINYINT", "SMALLINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT",
     "UHUGEINT", "FLOAT", "DECIMAL(18,3)", "UUID", "INTERVAL", "BLOB",
 )
 COLUMN_TYPES = SCALAR_TYPES + (
-    "VARCHAR[]", "BIGINT[]", "DOUBLE[]", "DATE[]", "TIMESTAMP[]", "TIME[]", "TIMESTAMP WITH TIME ZONE[]",
+    "VARCHAR[]", "BIGINT[]", "DOUBLE[]", *(f"{dtype}[]" for dtype in TEMPORAL_TYPES), "TIMESTAMP WITH TIME ZONE[]",
 )
 
 
@@ -27,7 +28,7 @@ class DefaultKind(StrEnum):
 
 AUTO_TYPES = frozenset(("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
                         "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT"))
-TIME_TYPES = frozenset(("DATE", "TIME", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE",
+TIME_TYPES = frozenset((*TEMPORAL_TYPES, "TIMESTAMP WITH TIME ZONE",
                         "TIMESTAMP_NS", "TIMESTAMP_MS", "TIMESTAMP_S"))
 MAX_SEQUENCE = 2**63 - 1
 

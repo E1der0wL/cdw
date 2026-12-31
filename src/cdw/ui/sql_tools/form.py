@@ -5,7 +5,10 @@ from qtpy.QtCore import QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QPalette
 from qtpy.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
+from cdw.domain.calculations import operation_kind
 from cdw.domain.join_keys import JoinKeys, default_key, key_options
+from cdw.domain.steps import CAST_TYPES
+from cdw.domain.temporal import DATE_PARTS, TIME_PARTS
 from cdw.i18n import tr
 from cdw.ui.calculations import CalculationFields
 from cdw.ui.option_form import OptionForm
@@ -310,8 +313,7 @@ class StepForm(CdwWidget):
 
     def _build_rename(self, schema):
         cols = tuple(schema)
-        types = ("VARCHAR", "BIGINT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN")
-        self._field("pairs", KINDS[self.kind], [cols, types if self.kind == "cast" else tr("plan.output")],
+        self._field("pairs", KINDS[self.kind], [cols, CAST_TYPES if self.kind == "cast" else tr("plan.output")],
             headers=(tr("calc.field"), tr("sheet.dtype") if self.kind == "cast" else tr("plan.output")))
 
     def _build_limit(self, schema):
@@ -340,14 +342,30 @@ class StepForm(CdwWidget):
 
     def _build_split(self, schema):
         cols = tuple(schema)
-        self._field("column", tr("plan.axes"), cols)
+        column = self._field("column", tr("plan.axes"), cols)
         if self.kind == "split":
             self._field("separator", tr("ui.preset_dialog.labels.delimiter"))
             self._field("piece", tr("plan.piece")).setPlaceholderText("1")
         else:
-            self._field("part", tr("plan.part"), {"year": tr("plan.year"), "month": tr("plan.month"),
-                                           "day": tr("plan.day"), "isodow": tr("plan.weekday"),
-                                           "hour": tr("plan.hour"), "minute": tr("plan.minute")})
+            parts = {"year": tr("plan.year"), "month": tr("plan.month"), "day": tr("plan.day"),
+                     "isodow": tr("plan.weekday"), "hour": tr("plan.hour"), "minute": tr("plan.minute"),
+                     "second": tr("calc.second")}
+            part = self._field("part", tr("plan.part"), parts)
+
+            def update_parts():
+                dtype = schema.get(column.currentData(), "") if hasattr(schema, "get") else ""
+                kind = operation_kind(dtype)
+                allowed = {"date": (*DATE_PARTS, "isodow"), "time": TIME_PARTS}.get(kind, parts)
+                selected = part.currentData()
+                with QSignalBlocker(part):
+                    part.clear()
+                    for key in allowed:
+                        part.addItem(parts[key], key)
+                    if selected in allowed:
+                        part.setCurrentIndex(part.findData(selected))
+
+            column.currentIndexChanged.connect(update_parts)
+            update_parts()
         self._field("label", tr("plan.output"))
 
     def _build_replace(self, schema):

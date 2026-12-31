@@ -28,10 +28,10 @@ def _references(node, old, new, scope=frozenset()):
             yield from _references(child, old, new, scope)
 
 
-def query_sources(db, sql):
-    """Read relation names without expanding bound views or evaluating the query."""
+def query_sources(db, sql, *, qualified=None):
+    """Read source names and optionally collect schema-qualified references."""
     tree = json.loads(db.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
-    return None if tree["error"] else _source_names(tree)
+    return None if tree["error"] else _source_names(tree, qualified=qualified)
 
 
 def required_relations(plan):
@@ -68,7 +68,7 @@ def unused_sources(plan):
     return tuple(s.alias for s in plan.sources if s.alias.casefold() not in required)
 
 
-def _source_names(node, scope=frozenset()):
+def _source_names(node, scope=frozenset(), qualified=None):
     names = set()
     if isinstance(node, list):
         children = node
@@ -78,9 +78,13 @@ def _source_names(node, scope=frozenset()):
             return None
         if node.get("type") == "BASE_TABLE":
             name = node["table_name"].casefold()
+            if node.get("schema_name") or node.get("catalog_name"):
+                if qualified is not None:
+                    qualified.add(name)
+                return {name}
             return set() if name in scope else {name}
         for entry in node.get("cte_map", {}).get("map", []):
-            refs = _source_names(entry["value"], scope)
+            refs = _source_names(entry["value"], scope, qualified)
             if refs is None:
                 return None
             names.update(refs)
@@ -89,7 +93,7 @@ def _source_names(node, scope=frozenset()):
     else:
         return set()
     for child in children:
-        refs = _source_names(child, scope)
+        refs = _source_names(child, scope, qualified)
         if refs is None:
             return None
         names.update(refs)

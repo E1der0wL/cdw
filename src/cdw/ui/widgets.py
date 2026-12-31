@@ -799,6 +799,8 @@ class CdwSectionSplitterHandle(StyledWidgetMixin, QSplitterHandle):
                 painter.rotate(90)
             width, length = (self.width(), self.height()) if vertical else (self.height(), self.width())
             size = max(2 * style.metric("border"), width // 4)
+            # Match parity so both edges have the same whole-pixel clearance.
+            size += (width - size) % 2
             x = (width - size) // 2
             if active:
                 painter.fillRect(x, 0, size, length, QColor(style.colors["accent"]))
@@ -956,7 +958,8 @@ class CdwLogBar(CdwStatusBar):
         self._pressed = False
         self.setProperty("cdwClickable", True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.StrongFocus)
+        # A mouse click should leave the current editor as the window's focus target.
+        self.setFocusPolicy(Qt.TabFocus)
         self.setSizeGripEnabled(False)
         self.message_label = CdwLabel(text, self, theme=self.theme)
         self.message_label.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -971,7 +974,6 @@ class CdwLogBar(CdwStatusBar):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._pressed = True
-            self.setFocus(Qt.MouseFocusReason)
             event.accept()
             return
         super().mousePressEvent(event)
@@ -982,14 +984,19 @@ class CdwLogBar(CdwStatusBar):
             self._pressed = False
             event.accept()
             if activate:
-                self.activated.emit()
+                self._activate()
             return
         super().mouseReleaseEvent(event)
+
+    def _activate(self):
+        if self.hasFocus():
+            self.clearFocus()
+        self.activated.emit()
 
     def keyPressEvent(self, event):
         if event.key() in self.ACTIVATION_KEYS:
             if not event.isAutoRepeat():
-                self.activated.emit()
+                self._activate()
             event.accept()
             return
         super().keyPressEvent(event)

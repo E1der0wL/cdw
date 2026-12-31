@@ -7,15 +7,16 @@ from qtpy.QtGui import QTextCharFormat
 from qtpy.QtWidgets import QCalendarWidget, QToolButton
 
 from cdw.domain.calculations import operation_kind
+from cdw.domain.temporal import TEMPORAL
 from cdw.i18n import tr
+from cdw.ui.formatting import TEMPORAL_LABELS
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole
 from cdw.ui.widgets import CdwActionLineEdit, CdwButton, CdwComboBox, CdwHBoxLayout, CdwPopup, CdwVBoxLayout
 
 
-PICKERS = {"date": (date, IconName.SCHEDULE, tr("units.date")),
-           "datetime": (datetime, IconName.SCHEDULE, tr("units.datetime")),
-           "time": (time, IconName.CLOCK, tr("units.time"))}
+PICKERS = {key: (parser, IconName.CLOCK if parser is time else IconName.SCHEDULE, TEMPORAL_LABELS[key])
+           for key, parser in TEMPORAL.items()}
 
 
 def configure_picker(field, kind):

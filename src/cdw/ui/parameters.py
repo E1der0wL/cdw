@@ -10,6 +10,7 @@ from cdw.domain.parameters import Parameter, render_arguments, validate_option
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName, IconVariant
 from cdw.ui.design.spec import LayoutRole
+from cdw.ui.formatting import TEMPORAL_HINTS, TEMPORAL_LABELS
 from cdw.ui.option_form import OptionForm, OptionHeading, OptionLabel, OptionValue
 from cdw.ui.sql_tools.form import FieldRows
 from cdw.ui.preset_inputs import InvalidCommandLine, format_command_line, split_arguments
@@ -22,11 +23,9 @@ from cdw.ui.widgets import (
 
 LABELS = {
     "text": tr("args.text"), "integer": tr("args.integer"), "float": tr("args.float"),
-    "mapping": tr("args.mapping"), "checkbox": tr("args.checkbox"), "date": tr("args.date"),
-    "time": tr("args.time"), "datetime": tr("args.datetime"), "file": tr("args.file"),
-    "directory": tr("args.directory"),
+    "mapping": tr("args.mapping"), "checkbox": tr("args.checkbox"), **TEMPORAL_LABELS,
+    "file": tr("args.file"), "directory": tr("args.directory"),
 }
-HINTS = {"date": "YYYY-MM-DD", "time": "HH:MM:SS", "datetime": "YYYY-MM-DD HH:MM:SS"}
 
 
 class _OptionRows(FieldRows):
@@ -133,7 +132,7 @@ class ParameterEdit(ResultActionDialog):
         self.form.setRowVisible(self.required, not check)
         self.form.setRowVisible(self.options, mapping)
         self.default.set_kind(kind)
-        self.default.setPlaceholderText(HINTS.get(kind, ""))
+        self.default.setPlaceholderText(TEMPORAL_HINTS.get(kind, ""))
 
     def _submit(self):
         kind = self.kind.currentData()
@@ -344,10 +343,10 @@ class ParameterFields(CdwWidget):
                 widget = CdwPathEdit(value, kind=p.kind, caption=p.title, theme=theme)
             elif p.kind in PICKERS:
                 widget = TemporalEdit(value, kind=p.kind, theme=theme)
-                widget.setPlaceholderText(HINTS[p.kind])
+                widget.setPlaceholderText(TEMPORAL_HINTS[p.kind])
             else:
                 widget = CdwLineEdit(value, theme=theme)
-                widget.setPlaceholderText(HINTS.get(p.kind, LABELS[p.kind] if p.kind != "text" else ""))
+                widget.setPlaceholderText(LABELS[p.kind] if p.kind != "text" else "")
             widget.setAccessibleName(p.title)
             add_parameter_row(form, p.title, widget, required=p.required, reserve=self.reserve)
             self.fields[p.name] = widget

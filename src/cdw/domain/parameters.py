@@ -1,15 +1,15 @@
 """Explicit command slots and runtime parameter values."""
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
 from math import isfinite
 import re
 from uuid import UUID, uuid4
 
 from cdw.domain.command_line import split_arguments
+from cdw.domain.temporal import TEMPORAL
 from cdw.i18n import tr
 
-KINDS = ("text", "integer", "float", "mapping", "checkbox", "date", "time", "datetime", "file", "directory")
+KINDS = ("text", "integer", "float", "mapping", "checkbox", *TEMPORAL, "file", "directory")
 
 
 def validate_option(option):
@@ -87,14 +87,10 @@ class Parameter:
                 if not any(arg == value for _, arg in self.options):
                     raise ValueError
                 return split_arguments(value)
-            if self.kind == "date":
-                date.fromisoformat(value)
-            if self.kind == "time":
-                time.fromisoformat(value)
-            if self.kind == "datetime":
-                if not re.search(r"[ T]", value):
+            if self.kind in TEMPORAL:
+                if self.kind == "datetime" and not re.search(r"[ T]", value):
                     raise ValueError
-                datetime.fromisoformat(value)
+                TEMPORAL[self.kind].fromisoformat(value)
             return value
         except (ValueError, OverflowError) as exc:
             raise ValueError(tr("args.bad_value").format(name=self.title)) from exc

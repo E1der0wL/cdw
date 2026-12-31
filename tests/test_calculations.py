@@ -1,12 +1,12 @@
 """Calculated columns share a definition across capture, local sheets and saved task plans."""
 from dataclasses import asdict, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from threading import Event
 
 import duckdb
 import pytest
-from qtpy.QtCore import Qt, QTimer
+from qtpy.QtCore import QPoint, Qt, QTimer
 from qtpy.QtTest import QTest
 
 from cdw.application.calculations import prepare_calculation
@@ -226,6 +226,66 @@ def test_validate_before_save_and_arithmetic_errors(service):
     assert result["ratio"].to_list() == [None, 2.0]
 
 
+def test_formula_preserves_integer_precision_in_presets_sheets_and_plans(service):
+    large = 9007199254740993
+    spec = Calculation("next_id", "BIGINT", "formula", "[id] + 1")
+    frame = OutputParser().parse(f"id\n{large}\n".encode(), calculated(spec))
+    assert frame.rows() == [(large, large + 1)]
+    grid = Grid.start(service.query_workspace(None, f"SELECT {large} AS id").result)
+    result = service.transform_sheet(grid, name=spec.name, dtype=spec.dtype, calculation=spec)
+    assert result[0] == (large, large + 1)
+    engine = PlanEngine(None, service.config, runner=None, parser=None)
+    step = dict(kind="calculate", name="calc", input="data", calculation=spec.to_dict())
+    plan = TaskPlan((PlanSource("data", preset_id="data"),), (step,))
+    assert engine.evaluate(plan, {"data": frame.select("id").to_arrow()}, Event()).rows == ((large, large + 1),)
+
+
+@pytest.mark.parametrize("query,expected,row", [
+    ("SELECT * FROM a JOIN calc USING (id)", ("id", "amount"), (1, 15)),
+    ("SELECT a.* FROM a JOIN calc USING (id)", ("id", "amount"), (1, 15)),
+    ("SELECT calc.amount, a.amount FROM a JOIN calc USING (id)", ("amount_1",), (15,)),
+    ("SELECT a.amount, calc.amount FROM a JOIN calc USING (id)", ("amount",), (15,)),
+    ("WITH t AS (SELECT * FROM a JOIN calc USING (id)) SELECT * FROM t", ("id", "amount"), (1, 15)),
+    ("SELECT * FROM a JOIN main.calc USING (id)", ("id", "amount"), (1, 15)),
+    ("SELECT *, calc.amount + 1 AS total FROM a JOIN calc USING (id)", ("id", "amount", "total"), (1, 15, 1000)),
+])
+def test_hidden_join_label_tracks_origin_in_preview_and_delivery(tmp_path, query, expected, row):
+    import pyarrow as pa
+
+    spec = Calculation("amount", "BIGINT", "fixed", "999", hidden=True)
+    calc = dict(kind="calculate", name="calc", input="b", calculation=spec.to_dict())
+    join = dict(kind="sql", name="final", input="calc", sql=query)
+    sources = tuple(PlanSource(name, preset_id=name) for name in ("a", "b"))
+    inputs = {"a": pa.table({"id": [1], "amount": [15]}), "b": pa.table({"id": [1]})}
+    plan = TaskPlan(sources, (calc, join))
+    engine = PlanEngine(None, None, runner=None, parser=None)
+    result, *_ = engine.evaluate(plan, inputs, Event(), preview=True)
+    assert result.columns == expected
+    assert result.rows == (row,)
+    path = tmp_path / "delivery.duckdb"
+    engine.evaluate(plan, inputs, Event(), database=path)
+    with duckdb.connect(str(path), read_only=True) as db:
+        assert db.sql("FROM result").columns == list(expected)
+        assert db.execute("FROM result").fetchall() == list(result.rows)
+
+
+def test_ambiguous_hidden_join_requires_alias_instead_of_writing_hidden_data():
+    import pyarrow as pa
+
+    hidden = Calculation("amount", "BIGINT", "fixed", "999", hidden=True)
+    calc = dict(kind="calculate", name="calc", input="b", calculation=hidden.to_dict())
+    sql = "SELECT * FROM a JOIN calc USING(id) WHERE calc.amount > a.amount"
+    join = dict(kind="sql", name="final", input="calc", sql=sql)
+    sources = tuple(PlanSource(name, preset_id=name) for name in ("a", "b"))
+    inputs = {"a": pa.table({"id": [1], "amount": [15]}), "b": pa.table({"id": [1]})}
+    engine = PlanEngine(None, None, runner=None, parser=None)
+    with pytest.raises(CdwError) as error:
+        engine.evaluate(TaskPlan(sources, (calc, join)), inputs, Event())
+    assert "숨김 열" in error.value.details
+    explicit = dict(join, sql=sql.replace("SELECT *", "SELECT a.amount AS visible"))
+    assert engine.evaluate(TaskPlan(sources, (calc, explicit)), inputs, Event()).rows == ((15,),)
+
+
 def test_duplicate_and_missing_columns():
     with pytest.raises(ValueError):
         ParseSpec(calculations=(EXPIRY, replace(EXPIRY, name="expiry_time")))
@@ -291,6 +351,55 @@ def test_option_forms_share_sections_and_actions(application, window):
             dialog.reject()
 
 
+def test_temporal_choices_and_execution_values(application, window):
+    dialog = CalculationDialog(window, {"item": ""})
+    try:
+        dialog.show()
+        fields = dialog.fields
+        fields.source.setCurrentText("item")
+        assert fields.assume.isVisible()
+        labels = ("날짜·시각", "날짜", "시각")
+        operations = (("date", "year", "month", "day", "hour", "minute", "second"),
+                      ("date", "year", "month", "day"), ("hour", "minute", "second"))
+        fields.name.setText("derived")
+        for label, expected in zip(labels, operations):
+            fields.assume.setCurrentText(label)
+            assert tuple(fields.operator.itemData(i) for i in range(fields.operator.count())) == (*expected, "is_null")
+            fields.operator.setCurrentIndex(fields.operator.findData(expected[0]))
+            saved = fields.value().to_dict()
+            edit = CalculationDialog(window, {"item": ""}, saved)
+            try:
+                assert edit.fields.assume.currentText() == label
+                assert edit.fields.value().to_dict() == saved
+            finally:
+                edit.reject()
+        fields.mode.setCurrentIndex(fields.mode.findData("value"))
+        fields.submode.setCurrentIndex(fields.submode.findData("info"))
+        specs = []
+        for label, dtype, name in zip(labels, ("TIMESTAMP", "DATE", "TIME"), ("stamp", "day", "clock")):
+            fields.name.setText(name)
+            fields.info.setCurrentText("실행 " + label)
+            assert fields.info.currentText() == "실행 " + label
+            assert fields.selected_type() == dtype
+            specs.append(fields.value())
+    finally:
+        dialog.reject()
+
+    preset = preset_from_dict(preset_to_dict(calculated(*specs)))
+    parser = OutputParser()
+    frame, _ = parser.parse_with_units(RAW, preset, parser.load_rules(preset),
+                                       started="2028-02-29T17:44:05.123456")
+    expected = (datetime(2028, 2, 29, 17, 44, 5, 123456), date(2028, 2, 29), time(17, 44, 5, 123456))
+    assert frame.select("stamp", "day", "clock").rows() == [expected, expected]
+    for spec, label in zip(specs, labels):
+        reopened = CalculationDialog(window, {"item": "VARCHAR"}, spec)
+        try:
+            assert reopened.fields.info.currentText() == "실행 " + label
+            assert reopened.fields.value() == spec
+        finally:
+            reopened.reject()
+
+
 def test_date_example_tracks_real_input_and_mode(application, window):
     schema = {"SUBMIT_TIME": "TIMESTAMP", "job": "VARCHAR"}
     dialog = CalculationDialog(window, schema, EXPIRY, sample={"SUBMIT_TIME": datetime(2026, 12, 23, 18, 59)})
@@ -302,6 +411,8 @@ def test_date_example_tracks_real_input_and_mode(application, window):
         assert "2026-12-16" in fields.preview.text()
         fields.amount.setValue(2)
         assert "2026-12-09" in fields.preview.text()
+        fields.dtype.setCurrentText("TIME")
+        assert ">18:59:00<" in fields.preview.text()
         fields.source.setCurrentText("job")
         assert fields.preview.isHidden() and not fields.preview.text()
     finally:
@@ -603,20 +714,23 @@ def test_preset_calculation_list(application, window, monkeypatch):
         wait_for(lambda: not editor._preview_busy)
         fields = editor.parsing.calculations
         table = fields.table
-        assert table.rowCount() == 2 and table.columnCount() == 4
-        assert table.item(0, 2).text() == EXPIRY.name and not fields.up.isEnabled()
+        assert table.rowCount() == 2 and table.columnCount() == 3
+        assert table.verticalHeader().isVisible() and table.batch.numbered
+        assert table.item(0, 0).text() == EXPIRY.name and not fields.up.isEnabled()
+        assert not table.batch.selected()
         monkeypatch.setattr(window.service, "preview", lambda *a: pytest.fail("relaunched preset"))
-        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.item(0, 0)).center())
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.item(0, 2)).center())
         wait_for(lambda: not editor._preview_busy)
         assert fields.specs[0].hidden and EXPIRY.name not in editor._preview_result.columns
+        table.batch.select((0,))
         fields.down.click()
         wait_for(lambda: not editor._preview_busy)
         assert fields.specs == (PY, replace(EXPIRY, hidden=True))
-        assert table.item(1, 1).text() == "2" and table.item(1, 0).checkState() == Qt.Checked
+        assert table.item(1, 0).text() == EXPIRY.name and table.item(1, 2).checkState() == Qt.Checked
         assert table.currentRow() == 1 and not fields.down.isEnabled()
         opened = []
         monkeypatch.setattr(CalculationDialog, "exec", lambda dialog: opened.append(dialog.fields.value()))
-        pos = table.visualItemRect(table.item(1, 2)).center()
+        pos = table.visualItemRect(table.item(1, 0)).center()
         QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
         QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=pos)
         assert opened == [fields.specs[1]]
@@ -625,11 +739,42 @@ def test_preset_calculation_list(application, window, monkeypatch):
         fields.delete_button.click()
         wait_for(lambda: not editor._preview_busy)
         assert fields.specs == (PY,)
+        table.batch.all_box.click()
         fields.delete_button.click()
         wait_for(lambda: not editor._preview_busy)
         assert fields.add_button.isVisible() and not table.isVisible()
     finally:
         editor.reject()
+
+
+def test_batch_calculation_rows_preserve_order_and_visibility(application, window):
+    from cdw.ui.calculation_list import CalculationList
+
+    specs = tuple(Calculation(f"n{i}", "INTEGER", "fixed", str(i), hidden=i == 1) for i in range(4))
+    fields = CalculationList(specs, theme=window.theme)
+    fields.resize(700, 250)
+    fields.show()
+    try:
+        application.processEvents()
+        table = fields.table
+        header = table.batch
+        for row in (1, 3):
+            pos = QPoint(header.box_width // 2, table.rowViewportPosition(row) + table.rowHeight(row) // 2)
+            QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=pos)
+        assert header.selected() == (1, 3) and fields.specs == specs
+        assert not fields.edit_button.isEnabled() and header.all_box.checkState() == Qt.PartiallyChecked
+        pos = table.visualItemRect(table.item(3, table.HIDDEN)).center()
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
+        assert header.selected() == (1, 3) and fields.specs[3].hidden
+        fields.up.click()
+        assert header.selected() == (0, 2)
+        assert fields.specs == (specs[1], specs[0], replace(specs[3], hidden=True), specs[2])
+        assert table.item(0, table.HIDDEN).checkState() == Qt.Checked
+        fields.delete_button.click()
+        assert fields.specs == (specs[0], specs[2]) and not header.selected()
+        assert header.all_box.checkState() == Qt.Unchecked
+    finally:
+        fields.close()
 
 
 def test_hidden_column_is_available_in_sheet_and_restorable(application, window):

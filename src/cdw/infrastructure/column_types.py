@@ -7,9 +7,8 @@ from importlib.resources import files
 
 import polars as pl
 
-from cdw.domain.calculations import TEMPORAL_TYPES
 from cdw.domain.parsing import ColumnUnit, ListSpec, ParseSpec
-from cdw.domain.temporal import MAX_TEMPORAL_LENGTH, TEMPORAL, parse_temporal
+from cdw.domain.temporal import MAX_TEMPORAL_LENGTH, TEMPORAL, TEMPORAL_TYPES, parse_temporal
 from cdw.domain.unit_rules import UnitRules
 from cdw.domain.value_mappings import index_mappings
 from cdw.i18n import tr
@@ -261,13 +260,14 @@ def interpret_calculated(values, spec, rules=None, policy=None):
     rules = rules or default_rules()
     policy = policy or ParseSpec(default_rules=True)
     column = pl.from_arrow(values).rename(spec.name)
-    kind = TEMPORAL_TYPES.get(spec.dtype)
-    if not kind:
+    temporal = TEMPORAL_TYPES.get(spec.dtype)
+    if temporal is None:
         if spec.null_on_error and not policy.null_on_mismatch:
             policy = replace(policy, null_on_mismatch=True)
         frame, reports = convert_columns(column.to_frame(), rules, policy)
         return frame.to_series().to_arrow(), reports
 
+    kind = temporal.kind
     # An explicit timestamp can promote a date, and DATE/TIME can select a
     # component. Automatic inference above still requires a homogeneous type.
     index = index_mappings(rules.value_mappings, policy.value_mappings)

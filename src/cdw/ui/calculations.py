@@ -11,7 +11,9 @@ from cdw.domain.calculations import (
     ARITHMETIC, AUTO_TYPE, OPERATIONS, REGEX_OPERATORS, RUNTIME_MODES, Calculation, Operation, operation_kind,
 )
 from cdw.domain.contracts import CdwError
+from cdw.domain.temporal import DATE_PARTS, TEMPORAL_FIELDS, TEMPORAL_INFO, TEMPORAL_TYPES, TIME_PARTS
 from cdw.i18n import tr
+from cdw.ui.formatting import TEMPORAL_LABELS
 from cdw.ui.column_values import CombinationFields, ConditionFields, RegexFields, ValueField
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
@@ -33,14 +35,15 @@ MODES = {"operation": tr("calc.operation"), "sql": "SQL", "concat": tr("calc.con
 UNITS = {"days": tr("calc.unit_days"), "weeks": tr("calc.unit_weeks"), "months": tr("calc.unit_months"),
          "years": tr("calc.unit_years"), "hours": tr("calc.unit_hours"), "minutes": tr("calc.unit_minutes"),
          "seconds": tr("calc.unit_seconds")}
-INFO = {"time": tr("calc.time"), "date": tr("calc.today"), "id": tr("calc.id"), "table": tr("calc.table"),
-        "host": tr("calc.host"), "user": tr("calc.user")}
-TYPES = ("VARCHAR", "BIGINT", "INTEGER", "DOUBLE", "BOOLEAN", "DATE", "TIMESTAMP", "TIME",
+INFO = {field.info_key: tr("calc.run_value").format(label=TEMPORAL_LABELS[field.kind])
+        for field in TEMPORAL_FIELDS}
+INFO.update(id=tr("calc.id"), table=tr("calc.table"), host=tr("calc.host"), user=tr("calc.user"))
+TYPES = ("VARCHAR", "BIGINT", "INTEGER", "DOUBLE", "BOOLEAN", *TEMPORAL_TYPES,
          "DECIMAL(18,3)", "FLOAT", "SMALLINT", "TINYINT", "UINTEGER", "UBIGINT")
 
 
 SOURCE_KINDS = {"number": tr("ui.result_table.kind_labels"), "text": tr("args.text"),
-                "datetime": tr("units.datetime"), "time": tr("units.time"),
+                **TEMPORAL_LABELS,
                 "boolean": tr("ui.result_table.kind_labels_6"), "list": tr("list.title")}
 OP_LABELS = {"+": "+", "-": "−", "*": "×", "/": "÷", "%": "%",
              "extract": tr("calc.extract"), "replace": tr("calc.replace"),
@@ -258,7 +261,7 @@ class CalculationFields:
         op = None
         if spec and spec.mode in ("date", "operation", "regex"):
             op = operation.operator if operation else (spec.regex.mode if spec.regex else "date")
-            key = next((key for key in SOURCE_KINDS if op in OPERATIONS[key]), "number")
+            key = spec.source_kind or next((key for key in SOURCE_KINDS if op in OPERATIONS[key]), "number")
             self.assume.setCurrentIndex(self.assume.findData(key))
         self._operators()
         if op:
@@ -390,14 +393,15 @@ class CalculationFields:
         if mode == "operation":
             if op in ("not", "is_null"):
                 dtype = "BOOLEAN"
-            elif op in ("length", "year", "month", "day", "hour", "minute", "second"):
+            elif op in ("length", *DATE_PARTS, *TIME_PARTS):
                 dtype = "BIGINT"
             elif op in (*ARITHMETIC, "round", "abs"):
                 dtype = "DOUBLE"
             else:
                 dtype = "VARCHAR"
         elif mode == "info":
-            dtype = {"time": "TIMESTAMP", "date": "DATE"}.get(self.info.currentData(), "VARCHAR")
+            field = TEMPORAL_INFO.get(self.info.currentData())
+            dtype = field.sql if field else "VARCHAR"
         elif mode == "concat" and self.runtime:
             dtype = type_label(AUTO_TYPE)
         else:
@@ -413,15 +417,15 @@ class CalculationFields:
     def _preview_date(self, *_):
         # Use only a real, already-loaded value. Never run a preset or a user expression on edit.
         text = ""
-        if self.sample and self.active_mode() == "date" and self.selected_type() in ("DATE", "TIMESTAMP"):
+        temporal = TEMPORAL_TYPES.get(self.selected_type().upper())
+        if self.sample and self.active_mode() == "date" and temporal:
             source = self.sample.get(self.source.currentText())
             if isinstance(source, date) and not getattr(source, "tzinfo", None):
                 if not isinstance(source, datetime):
                     source = datetime.combine(source, datetime.min.time())
                 try:
                     result = source + relativedelta(**{self.unit.currentData(): self._offset()})
-                    if self.selected_type() == "DATE":
-                        result = result.date()
+                    result = temporal.project(result)
                     color = self.preview.theme.current.colors["accent_text"]
                     text = f'{source} &nbsp;→&nbsp; <span style="color:{color}">{result}</span>'
                 except (OverflowError, ValueError):
@@ -465,6 +469,8 @@ class CalculationFields:
             options = {}
         options["hidden"] = hidden
         text = self.VALUE_READERS[mode](self, options)
+        if mode in ("date", "operation", "regex") and not self.assume.isHidden():
+            options["source_kind"] = self.assume.currentData()
         return prepare_calculation(self.name.text(), self.selected_type(), self.types, mode=mode,
                                    expression=text, null_on_error=self.policy.currentData(), **options)
 

@@ -3,7 +3,8 @@ from weakref import WeakSet
 
 from qtpy.QtWidgets import QAbstractButton, QComboBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit
 
-from cdw.domain.calculations import AUTO_TYPE, RUNTIME_MODES, TEMPORAL_TYPES
+from cdw.domain.calculations import AUTO_TYPE, RUNTIME_MODES
+from cdw.domain.temporal import TEMPORAL_TYPES
 from cdw.domain.contracts import CdwError
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName

@@ -1,12 +1,12 @@
 """Checkbox selection views for result column filters."""
 
 from dataclasses import dataclass
-from datetime import date, datetime, time
 
 from qtpy.QtCore import QAbstractListModel, QModelIndex, QSignalBlocker, Qt
 from qtpy.QtWidgets import QListView, QTreeWidgetItem
 
 from cdw.domain.filtering import ColumnKind
+from cdw.domain.temporal import DATE_PARTS, TEMPORAL, TIME_PARTS
 from cdw.i18n import tr
 from cdw.ui.primitives import StyledWidgetMixin
 from cdw.ui.table_widgets import CdwTreeWidget, IndicatorDelegate
@@ -22,12 +22,9 @@ class TemporalIndex:
 
     @classmethod
     def build(cls, values, kind):
-        levels = ("year", "month", "day", "hour", "minute", "second")
-        if kind == ColumnKind.DATE:
-            levels = levels[:3]
-        elif kind == ColumnKind.TIME:
-            levels = levels[3:]
-        parser = {ColumnKind.DATE: date, ColumnKind.TIME: time, ColumnKind.DATETIME: datetime}[kind]
+        levels = {ColumnKind.DATE: DATE_PARTS, ColumnKind.TIME: TIME_PARTS,
+                  ColumnKind.DATETIME: DATE_PARTS + TIME_PARTS}[kind]
+        parser = TEMPORAL[kind]
         labels = {
             "year": tr("ui.result_table.text.year"), "month": tr("ui.result_table.text.month"),
             "day": tr("ui.result_table.text.day"), "hour": tr("ui.result_table.text.hour"),

@@ -14,12 +14,13 @@ from uuid import uuid4
 import duckdb
 import pyarrow as pa
 
-from cdw.domain.calculations import AUTO_TYPE, Calculation
+from cdw.domain.calculations import AUTO_TYPE, Calculation, is_integer_type, operation_kind
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.parsing import ColumnUnit, ParseSpec
 from cdw.domain.unit_rules import UnitRules
 from cdw.domain.filtering import FilterOperator
 from cdw.domain.schema import column_type
+from cdw.domain.temporal import TEMPORAL_INFO
 from cdw.i18n import tr
 from cdw.infrastructure.column_types import interpret_calculated
 from cdw.infrastructure.duckdb_session import DuckDBSession, quote_identifier as qi, quote_literal
@@ -41,8 +42,9 @@ class CalculationContext:
             return socket.gethostname()
         if key == "user":
             return getpass.getuser()
-        return {"time": self.clock.isoformat(" "), "date": self.clock.date().isoformat(),
-                "table": self.table, "id": self.run_id}[key]
+        if key in TEMPORAL_INFO:
+            return str(TEMPORAL_INFO[key].project(self.clock))
+        return {"table": self.table, "id": self.run_id}[key]
 
 
 def private_engine():
@@ -50,7 +52,16 @@ def private_engine():
                                      enable_external_access=False, python_enable_replacements=False))
 
 
-def _formula(text, null_on_error):
+def _formula(text, null_on_error, types):
+    # Preserve decimal scales and widen integers before arithmetic. A valid
+    # BIGINT result can exceed the range of either INTEGER operand.
+    casts = {}
+    for name, dtype in (types or {}).items():
+        key = str(dtype).strip().upper()
+        if operation_kind(key) != "number":
+            casts[name.casefold()] = "DOUBLE"
+        elif key not in ("UHUGEINT", "UINT128") and is_integer_type(key):
+            casts[name.casefold()] = "HUGEINT"
     refs = {}
     ops = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.Mod: "%"}
 
@@ -61,7 +72,9 @@ def _formula(text, null_on_error):
 
     def visit(node):
         if isinstance(node, ast.Name):
-            return f"CAST({qi(refs.get(node.id, node.id))} AS DOUBLE)"
+            name = refs.get(node.id, node.id)
+            cast = casts.get(name.casefold())
+            return f"CAST({qi(name)} AS {cast})" if cast else qi(name)
         if isinstance(node, ast.Constant) and type(node.value) in (float, int):
             return str(node.value)
         if isinstance(node, ast.BinOp) and type(node.op) in ops:
@@ -203,12 +216,12 @@ def _typed(spec, body):
     return f"TRY({value})" if spec.null_on_error else value
 
 
-def _concat(spec, context):
+def _concat(spec, context, types):
     parts = (f"CAST({_value(part)} AS VARCHAR)" for part in spec.expression)
     return "concat(" + ", ".join(parts) + ")"
 
 
-def _environment(spec, context):
+def _environment(spec, context, types):
     raw = context.environment.get(spec.expression)
     if raw is None and not spec.null_on_error:
         raise ValueError(tr("calc.env_missing").format(name=spec.expression))
@@ -217,24 +230,24 @@ def _environment(spec, context):
 
 # Python row functions run on Arrow arrays before the common type conversion.
 SQL_EXPRESSIONS = MappingProxyType({
-    "operation": lambda spec, ctx: _operation(spec.expression),
-    "formula": lambda spec, ctx: _formula(spec.expression, spec.null_on_error),
-    "sql": lambda spec, ctx: _sql(spec.expression)[0],
-    "fixed": lambda spec, ctx: quote_literal(spec.expression),
+    "operation": lambda spec, ctx, types: _operation(spec.expression),
+    "formula": lambda spec, ctx, types: _formula(spec.expression, spec.null_on_error, types),
+    "sql": lambda spec, ctx, types: _sql(spec.expression)[0],
+    "fixed": lambda spec, ctx, types: quote_literal(spec.expression),
     "concat": _concat,
-    "regex": lambda spec, ctx: _regex(qi(spec.expression), spec.regex),
-    "condition": lambda spec, ctx: _predicate(spec.expression),
-    "date": lambda spec, ctx: f"CAST({qi(spec.expression)} AS TIMESTAMP) + INTERVAL '{spec.offset} {spec.unit}'",
-    "info": lambda spec, ctx: quote_literal(ctx.info(spec.expression)),
+    "regex": lambda spec, ctx, types: _regex(qi(spec.expression), spec.regex),
+    "condition": lambda spec, ctx, types: _predicate(spec.expression),
+    "date": lambda spec, ctx, types: f"CAST({qi(spec.expression)} AS TIMESTAMP) + INTERVAL '{spec.offset} {spec.unit}'",
+    "info": lambda spec, ctx, types: quote_literal(ctx.info(spec.expression)),
     "env": _environment,
 })
 
 
-def expression(spec: Calculation, context=None):
+def expression(spec: Calculation, context=None, *, types=None):
     render = SQL_EXPRESSIONS.get(spec.mode)
     if render is None or (spec.mode in ("info", "env") and context is None):
         raise ValueError(tr("calc.runtime"))
-    return _typed(spec, render(spec, context))
+    return _typed(spec, render(spec, context, types))
 
 
 def inputs(spec):
@@ -269,8 +282,10 @@ def calculate_table(db, table, spec, context, offset=0):
     alias = "input_" + uuid4().hex
     try:
         spec.check_name(table.column_names)
-        if spec.mode in ("operation", "date", "regex"):
-            spec.check_types({f.name: str(f.type) for f in table.schema})
+        types = None
+        if spec.mode in ("operation", "date", "regex", "formula"):
+            types = {f.name: str(f.type) for f in table.schema}
+            spec.check_types(types)
         raw = replace(spec, dtype="VARCHAR") if spec.interpret else spec
         if spec.mode == "python":
             function = RowFunction(spec.expression)
@@ -279,7 +294,7 @@ def calculate_table(db, table, spec, context, offset=0):
             sql = _typed(raw, "v")
         else:
             source = table
-            sql = expression(raw, context)
+            sql = expression(raw, context, types=types)
         db.register(alias, source)
         try:
             # An ungrouped ordinal also makes aggregates fail binding instead of collapsing rows.
