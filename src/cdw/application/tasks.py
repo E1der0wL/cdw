@@ -10,7 +10,7 @@ from uuid import uuid4
 from typing import Protocol
 
 from cdw.config import AppConfig
-from cdw.domain.contracts import CdwError, ErrorCode, Progress, QueryResult, RunState
+from cdw.domain.contracts import CdwError, ErrorCode, Progress, QueryResult, RunState, checked_name
 from cdw.domain.tasks import TaskDefinition, TaskInputContext, TaskInputFormat, TaskRunResult
 from cdw.infrastructure.task_history import TaskHistory
 from cdw.infrastructure.task_repository import TaskRepository
@@ -18,11 +18,8 @@ from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.task_runner import TableTaskRunner
 from cdw.infrastructure.metadata import MetadataRepository
 from cdw.application.file_sources import bind_file_sources
-from cdw.application.plan_preview import PlanPreviews
-from cdw.application.ports import CommandRunner, OutputReader
-from cdw.infrastructure.runner import SubprocessRunner
-from cdw.infrastructure.parsers import OutputParser
-from cdw.infrastructure.plan_engine import PlanEngine, private_files
+from cdw.application.plan_preview import PlanExecutor, PlanPreviews
+from cdw.infrastructure.plan_engine import build_plan_engine, private_files
 from cdw.infrastructure.plan_references import rename_relation, required_relations, unused_sources
 from cdw.infrastructure.plan_sql import plan_sql, standalone_step_sql
 from cdw.i18n import tr
@@ -54,7 +51,7 @@ class TaskService:
 
     def __init__(self, config: AppConfig, *, database: MetadataDatabase | None = None,
                  runner: TaskRunner | None = None, repository: TaskStore | None = None, metadata=None, file_store=None,
-                 command_runner: CommandRunner | None = None, parser: OutputReader | None = None):
+                 plan_engine: PlanExecutor | None = None):
         self.config = config
         if database is None and (repository is None or metadata is None):
             database = MetadataDatabase(config.metadata_database)
@@ -63,9 +60,7 @@ class TaskService:
         self.metadata = metadata if metadata is not None else MetadataRepository(database)
         self._runner = runner if runner is not None else TableTaskRunner()
         self._file_store = file_store
-        self._plans = PlanEngine(self.metadata.get_preset, config, file_store, self.metadata.sql_presets,
-                                 runner=command_runner if command_runner is not None else SubprocessRunner(),
-                                 parser=parser if parser is not None else OutputParser())
+        self._plans = plan_engine if plan_engine is not None else build_plan_engine(self.metadata, config, file_store)
         self.previews = PlanPreviews(self._plans, required_relations)
         self._active = set()
         self._lock = threading.Lock()
@@ -108,8 +103,8 @@ class TaskService:
         return self.previews.preview_plan(plan, refresh, source_index, schema_only, cancel=cancel,
                                           session=session, final_only=final_only)
 
-    def preview_cached_source(self, plan, index, cancel, session=None):
-        return self.previews.preview_cached_source(plan, index, cancel, session)
+    def preview_source(self, plan, index, cancel, session=None):
+        return self.previews.preview_source(plan, index, cancel, session)
 
     def preview_source_rows(self, source, session=None):
         return self.previews.preview_source_rows(source, session)
@@ -137,6 +132,11 @@ class TaskService:
 
     def save_task(self, task: TaskDefinition, *, revision=None) -> TaskDefinition:
         plan = task.plan
+        if plan:
+            for source in plan.sources:
+                checked_name(source.alias)
+            for step in plan.steps:
+                checked_name(step["name"])
         if not plan or not (plan.destination or any(s.path for s in plan.sources)):
             return self._repository.save_task(task)
         with self.metadata.renames.guard():
@@ -148,8 +148,7 @@ class TaskService:
                 if target.table_id and schema.table_id != target.table_id:
                     raise CdwError(ErrorCode.SCHEMA_MISMATCH, tr("schema.replaced").format(name=target.table))
                 target = replace(target, table_id=schema.table_id)
-            sources = bind_file_sources(plan.sources, self.source_tables,
-                                        unused=lambda source: source.alias in unused_sources(plan))
+            sources = bind_file_sources(plan.sources, self.source_tables, required=required_relations(plan))
             task = replace(task, plan=replace(plan, sources=sources, destination=target))
             return self._repository.save_task(task)
 

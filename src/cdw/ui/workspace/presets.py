@@ -3,13 +3,13 @@ from typing import Literal
 
 from qtpy.QtCore import Qt
 
-from cdw.domain.contracts import CdwError, StorageMode
+from cdw.domain.contracts import CdwError, ErrorCode, StorageMode
 from cdw.domain.sql_presets import SqlSource
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant
 from cdw.ui.preset_delete import CatalogDeleteDialog
-from cdw.ui.sql_presets import CopyPresetDialog, BatchDialog, SqlPresetDialog, TaskInputsDialog
+from cdw.ui.sql_presets import CopyPresetDialog, SqlPresetDialog, TaskInputsDialog
 from cdw.ui.widgets import CdwButton, CdwMessageBox
 
 
@@ -104,11 +104,33 @@ class WorkspacePresets:
                 self.page.controller.delete_preset(identifier, table, expected=expected)
             elif table:
                 source = next((t for t in self.tree.tables if t.name == table), None)
-                if source and path and not self.page.prepare_properties_close(path, source.display_name):
+                if source and path and not self.page.schema_tabs.prepare_close(path, source.display_name):
                     return
                 self.page.controller.execute_change(identifier, f"DROP TABLE {table}")
         finally:
             dialog.deleteLater()
+
+    def bind_sheet(self, pane):
+        sql = pane.snapshot.executed_sql
+        if not sql:
+            return
+        try:
+            inputs = self.registry.preview_inputs(sql, self.tree.tables, (), (), ())
+        except CdwError:
+            # A transient result must not acquire an owner from a later registration.
+            return
+        pane.preset_inputs = self.registry.preset_bindings(inputs)
+
+    def _check_origin(self, sql, inputs, from_editor):
+        pane = self.page.result_tabs.current_pane()
+        if pane and sql == pane.snapshot.executed_sql and not (from_editor and self.editing):
+            if pane.preset_inputs != self.registry.preset_bindings(inputs):
+                raise CdwError(ErrorCode.INVALID_QUERY, tr("session.source_changed"))
+        return inputs
+
+    def _persistent_inputs(self, sql, from_editor):
+        inputs = self.registry.persistent_inputs(sql, *self._context(from_editor))
+        return self._check_origin(sql, inputs, from_editor)
 
     def task_source(self):
         pane = self.page.result_tabs.current_pane()
@@ -127,12 +149,14 @@ class WorkspacePresets:
         previous = self.editing.sources if from_editor and self.editing else ()
         return self.tree.tables, sheets, previous
 
-    def preview_inputs(self, sql, *, from_editor=False):
+    def preview_inputs(self, sql, *, from_editor=False, references=None):
         # None means unresolved. An empty tuple is a valid source-free SQL preset.
         if not sql or self.page.controller.busy:
             return None
         try:
-            return self.registry.preview_inputs(sql, *self._context(from_editor), self._defaults)
+            inputs = self.registry.preview_inputs(sql, *self._context(from_editor), self._defaults,
+                                                  references=references)
+            return self._check_origin(sql, inputs, from_editor)
         except CdwError:
             return None
 
@@ -144,7 +168,7 @@ class WorkspacePresets:
             return
         pane = self.page.result_tabs.current_pane()
         try:
-            inputs = self.registry.persistent_inputs(sql, *self._context(from_editor))
+            inputs = self._persistent_inputs(sql, from_editor)
             configurable = []
             for src in inputs:
                 if src.path or src.preset_id in self.tree.sql_presets:
@@ -175,7 +199,7 @@ class WorkspacePresets:
     def save(self):
         sql = self.page.sql_editor.toPlainText()
         try:
-            inputs = self.registry.persistent_inputs(sql, *self._context(True))
+            inputs = self._persistent_inputs(sql, True)
         except CdwError as exc:
             self.page.error_requested.emit(exc)
             return
@@ -187,45 +211,3 @@ class WorkspacePresets:
                 self.page.refresh_presets(dialog.saved.id)
         finally:
             dialog.deleteLater()
-
-    def collect(self, configure, *, table_name=None):
-        selected = self.tree.selectedItems()
-        defaults = self.page.service.default_tables()
-        tables = {t.name: t.display_name for t in self.tree.tables}
-        sources = []
-        for item in selected:
-            identifier = item.data(0, self.tree.PRESET_ROLE)
-            if identifier not in defaults:
-                return
-            table = table_name or tables.get(item.data(0, Qt.UserRole), defaults[identifier])
-            sources.append(SqlSource(table, identifier))
-        if not sources:
-            return
-        try:
-            plan = self.registry.plan(sources)
-            reuse = set()
-            if configure or len(plan.sources) > 1 or len(selected) > 1 or self._needs_inputs(plan):
-                dialog = BatchDialog(self.page, plan, result=len(sources) == 1 and bool(plan.queries))
-                try:
-                    if not dialog.exec():
-                        return
-                    plan, reuse = dialog.plan, dialog.reuse
-                finally:
-                    dialog.deleteLater()
-        except CdwError as exc:
-            self.page.error_requested.emit(exc)
-            return
-        self.page.results.setFocus()
-        if self.page.controller.collect_many(plan, reuse):
-            self.page.log(self.page.TEXT["working"])
-
-    def _needs_inputs(self, plan):
-        for source in plan.sources:
-            if source.path:
-                continue
-            preset = self.page.service.get_preset(source.preset_id)
-            try:
-                preset.bind(dict(source.parameters), source.table, extra_arguments=source.extra_arguments)
-            except CdwError:
-                return True
-        return False

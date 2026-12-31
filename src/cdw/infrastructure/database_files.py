@@ -7,7 +7,8 @@ from uuid import uuid4
 
 import duckdb
 
-from cdw.domain.contracts import CdwError, ErrorCode, KeyPolicy, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.sql_names import valid_name
+from cdw.domain.contracts import CdwError, ErrorCode, KeyPolicy, WriteMode
 from cdw.domain.plans import Destination
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_queries import fetch_result
@@ -171,7 +172,7 @@ class DatabaseFiles:
     def write(self, path, name, mode, sql, parameters, protected, keys=None):
         if keys is not None and not isinstance(keys, KeyPolicy):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("keys.invalid"))
-        if not isinstance(name, str) or not TABLE_NAME_PATTERN.fullmatch(name) or not isinstance(mode, WriteMode):
+        if not valid_name(name) or not isinstance(mode, WriteMode):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.invalid"))
         with self._open(path, writing=True, protected=protected) as (db, catalog, destination):
             table = qualified(catalog, MAIN_SCHEMA, name)

@@ -165,9 +165,9 @@ def test_log_click_keeps_editor_focus_after_close(application, window):
         assert page.sql_editor.hasFocus() and not window.log_bar.hasFocus()
 
 
-def test_active_splitter_line_is_centered_at_all_scales(application, window):
+def test_splitter_line_and_dots_at_all_scales(application, window):
     page = window.page(PageId.SQL)
-    for scale in (1, 1.1, 1.25, 1.4, 1.5):
+    for scale, diameter in ((1, 2), (1.1, 2), (1.25, 2), (1.4, 2), (1.5, 3)):
         window.theme.set_preferences(AppearanceSettings(ui_scale=scale))
         application.processEvents()
         accent = window.theme.current.colors["accent"]
@@ -183,6 +183,17 @@ def test_active_splitter_line_is_centered_at_all_scales(application, window):
             assert accent in colors
             tolerance = 0 if image.devicePixelRatio() == 1 else 1
             assert abs(colors.index(accent) - colors[::-1].index(accent)) <= tolerance
+
+            idle_image = handle.grab().toImage()
+            if split.orientation() == Qt.Horizontal:
+                strip = [idle_image.pixel(idle_image.width() // 2, y) for y in range(idle_image.height())]
+            else:
+                strip = [idle_image.pixel(x, idle_image.height() // 2) for x in range(idle_image.width())]
+            dots = [i for i, pixel in enumerate(strip) if pixel != strip[0]]
+            assert dots
+            # Three dots and two gaps, with fractional edges from antialiasing.
+            assert abs(dots[-1] - dots[0] + 1 - 5 * diameter * idle_image.devicePixelRatio()) <= 2
+            assert abs(dots[0] - (len(strip) - 1 - dots[-1])) <= 1
 
 
 def test_data_and_task_share_editor_gutter(application, window):
@@ -343,7 +354,7 @@ def test_preset_save_edit_refresh_do_not_focus_sql_fold(application, window):
         dialog = page.editor
         if dialog.original:
             assert not dialog.name_edit.hasFocus()
-        dialog.name_edit.setText("Focus")
+        dialog.name_edit.setText("focus")
         dialog.command_edit.setText("echo 42")
         dialog.save_button.click()
         if dialog.isVisible():

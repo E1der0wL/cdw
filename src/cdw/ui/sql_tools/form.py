@@ -8,6 +8,7 @@ from qtpy.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 from cdw.domain.calculations import operation_kind
 from cdw.domain.join_keys import JoinKeys, default_key, key_options
 from cdw.domain.steps import CAST_TYPES
+from cdw.domain.sql_names import valid_name
 from cdw.domain.temporal import DATE_PARTS, TIME_PARTS
 from cdw.i18n import tr
 from cdw.ui.calculations import CalculationFields
@@ -413,6 +414,8 @@ class StepForm(CdwWidget):
 
     def value(self):
         name = self.name_edit.text().strip() if self.name_edit is not None else self.initial["name"]
+        if self.name_edit is not None and not valid_name(name):
+            raise ValueError(tr("sql.invalid_name"))
         step = dict(kind=self.kind, name=name, input=field_value(self.base))
         if self.right:
             step["right"] = field_value(self.right)

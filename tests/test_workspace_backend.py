@@ -11,7 +11,6 @@ from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
 
 import duckdb
 import pytest
@@ -31,8 +30,8 @@ def service(tmp_path):
     service.close()
 
 
-def collected(service, *, memory=True, name=None, payload='[{"id":1}]'):
-    preset = replace(make_preset(service.config, memory=memory), id=str(uuid4()), name=name or str(uuid4()),
+def collected(service, *, memory=True, payload='[{"id":1}]'):
+    preset = replace(make_preset(service.config, memory=memory),
                      arguments=("-c", f"print({payload!r})"))
     preset = service.save_preset(preset)
     service.collect(preset.id)

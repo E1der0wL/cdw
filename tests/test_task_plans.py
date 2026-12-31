@@ -121,6 +121,110 @@ def test_join_group_sort_filter_and_full_preview(tmp_path, sources):
         save_task(replace(plan, steps=()))
 
 
+def test_inspect_only_selected_source_preserves_cached_output(window, sources, tmp_path, monkeypatch):
+    from cdw.ui.plan.editor import PlanEditor
+
+    missing = replace(sources[2], path=str(tmp_path / "missing.duckdb"))
+    plan = sql_plan((*sources[:2], missing), "FROM jobs")
+    service = window.service.tasks
+    loaded = []
+    original = service._plans.capture
+
+    def capture(inputs, *args, **kwargs):
+        loaded.extend(s.alias for s in inputs)
+        return original(inputs, *args, **kwargs)
+
+    monkeypatch.setattr(service._plans, "capture", capture)
+    editor = PlanEditor(service, plan, window.theme)
+    try:
+        editor.run_preview(refresh=True, final_only=True)
+        wait_for(lambda: not editor.worker)
+        assert loaded == ["jobs"] and editor.validated
+        output = editor.output_columns()
+        for row in (1, 0, 1):
+            editor.previews.inspect_source(row)
+            wait_for(lambda: not editor.worker)
+            assert editor.preview.model().result is not None, editor.status.text()
+            assert editor.preview.model().result.columns == tuple(editor.schemas[sources[row].alias])
+            assert editor.validated and editor.output_columns() == output
+        # Inspecting the same input with a complete plan must also skip its SQL steps.
+        result, schemas, _, _ = service.preview_source(plan, 1, editor.previews.cancel, editor.previews.session)
+        assert set(schemas) == {"people"} and result.columns == tuple(schemas["people"])
+        assert loaded == ["jobs", "people"]
+        editor.previews.compare()
+        assert len(editor.preview.model().result.rows) == 3
+    finally:
+        editor.dispose()
+        editor.deleteLater()
+
+
+def test_injected_plan_engine_handles_preview_and_execution(tmp_path, sources):
+    from unittest.mock import Mock
+
+    engine = Mock()
+    store = Mock()
+    store.table_schema.return_value = TableSchema("jobs", (Column("id", "INTEGER"),), table_id="a" * 32)
+    service = TaskService(build_config(tmp_path), plan_engine=engine, file_store=store)
+    target = Destination(str(tmp_path / "output.duckdb"), "jobs", table_id="a" * 32)
+    plan = TaskPlan(sources, (dict(kind="sql", name="selected", sql="FROM jobs", input="jobs"),),
+                    destination=target)
+    engine.capture.return_value = {"jobs": object()}
+    service.preview_plan(plan, final_only=True)
+    assert engine.capture.call_args.args[0] == sources[:1]
+    assert engine.evaluate.call_args.kwargs["preview"] is True
+    engine.evaluate.return_value = 3
+    service.run_plan(save_task(plan), run=Mock())
+    assert engine.capture.call_count == engine.evaluate.call_count == 2
+    assert engine.capture.call_args.args[0] == sources[:1]
+    assert engine.evaluate.call_args.args[1] is engine.capture.return_value
+    assert "saving" in engine.evaluate.call_args.kwargs
+
+
+def test_step_edit_and_task_save_skip_inactive_file(window, sources, tmp_path, monkeypatch):
+    from cdw.ui.plan.editor import PlanEditor
+
+    service = window.service.tasks
+    path = tmp_path / "other.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE updates AS SELECT 42 AS id")
+    other = replace(sources[2], path=str(path))
+    plan = sql_plan((sources[0], other), "FROM jobs")
+    task = TaskDefinition("unused", "Unused", sys.executable, ("-c", "pass"), None, {},
+                          TaskInputFormat.CSV, ",", plan=plan)
+    saved = service.save_task(task)
+    path.rename(tmp_path / "moved.duckdb")
+    editor = PlanEditor(service, saved.plan, window.theme)
+    try:
+        editor.run_preview(refresh=True, final_only=True)
+        wait_for(lambda: not editor.worker)
+        editor.edit_sql(0)
+        wait_for(lambda: not editor.worker)
+        editor.sql.setPlainText("SELECT id FROM jobs")
+        offered = []
+        monkeypatch.setattr(editor.sql_panel, "prepare",
+                            lambda kind, schemas, base, **kw: offered.append((base, set(schemas))))
+        editor.tools.configure("limit")
+        wait_for(lambda: not editor.worker)
+        assert offered == [("current_sql", {"jobs", "current_sql"})], editor.status.text()
+        editor.apply_button.click()
+        wait_for(lambda: not editor.worker)
+        assert editor.steps[0]["sql"] == "SELECT id FROM jobs", editor.status.text()
+        editor.tools.configure("limit")
+        wait_for(lambda: not editor.worker)
+        assert offered[-1] == ("output", {"jobs", "output"})
+        assert editor.output_columns() == (("id", "INTEGER"),)
+        updated = service.save_task(replace(saved, name="Edited", plan=editor.plan()))
+        assert updated.plan.sources[1] == saved.plan.sources[1]
+        active = sql_plan(updated.plan.sources, "FROM updates")
+        with pytest.raises(CdwError):
+            service.save_task(replace(updated, plan=active))
+        with pytest.raises(CdwError):
+            service.preview_plan(active, final_only=True)
+    finally:
+        editor.dispose()
+        editor.deleteLater()
+
+
 def test_fresh_preset_inputs_and_external_program(window, tmp_path):
     service = window.service
     marker = tmp_path / "marker"
@@ -286,9 +390,9 @@ def test_checking_steps_refreshes_only_applied_sql_and_persists(window, sources,
     dialog = TaskEditor(tasks, theme=window.page(PageId.TASKS).theme)
     dialog.show()
     ed = dialog.data_editor
-    steps = [dict(kind="sql", name="high cpu", input="jobs", sql="SELECT * FROM jobs WHERE cpu > 10"),
-             dict(kind="sql", name="top", input="high cpu",
-                  sql='SELECT cpu FROM "high cpu" ORDER BY cpu DESC LIMIT 1'),
+    steps = [dict(kind="sql", name="high_cpu", input="jobs", sql="SELECT * FROM jobs WHERE cpu > 10"),
+             dict(kind="sql", name="top", input="high_cpu",
+                  sql='SELECT cpu FROM "high_cpu" ORDER BY cpu DESC LIMIT 1'),
              dict(kind="sql", name="total", input="top", sql="SELECT sum(cpu)::BIGINT AS value FROM top")]
     ed._commit([sources[0]], steps, source_index=0)
     wait_for(lambda: ed.worker is None)
@@ -350,11 +454,11 @@ def test_multiple_helpers_register_the_exact_editor_text_as_one_step(application
     assert not ed.steps and ed.preview.model().result is previous
     text = ed.sql.toPlainText()
     assert text.count("WITH ") == 1 and "JOIN" in text and "LIMIT 2" in text
-    register_step(ed, "joined subset")
+    register_step(ed, "joined_subset")
     assert ed.preview.model().rowCount() == 2
-    assert ed.steps == [dict(kind="sql", name="joined subset", input="jobs", sql=text)]
+    assert ed.steps == [dict(kind="sql", name="joined_subset", input="jobs", sql=text)]
     assert ed.sql.toPlainText() == ""
-    ed.sql.setPlainText('SELECT count(*) FROM "joined subset"')
+    ed.sql.setPlainText('SELECT count(*) FROM "joined_subset"')
     register_step(ed, "total")
     assert ed.preview.model().result.rows == ((2,),)
     assert ed.step_list.item(1).data(Qt.AccessibleDescriptionRole) == "2."
@@ -368,10 +472,10 @@ def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sou
     ed._commit([sources[0]], [], source_index=0)
     wait_for(lambda: ed.worker is None)
     ed.sql.setPlainText("SELECT * FROM jobs WHERE cpu > 10")
-    register_step(ed, "high CPU")
+    register_step(ed, "high_cpu")
     assert len(ed.steps) == 1 and ed.preview.model().rowCount() == 2
     assert ed.step_list.item(0).data(Qt.AccessibleDescriptionRole) == "1."
-    assert ed.step_list.item(0).text() == "high CPU"
+    assert ed.step_list.item(0).text() == "high_cpu"
     assert ed.step_list.currentRow() == -1 and not ed.step_list.selectedItems()
     assert ed.sql.toPlainText() == ""
     assert ed.step_name.placeholderText() == tr("plan.new_step_name")
@@ -390,7 +494,7 @@ def test_apply_sql_and_edit_steps_with_unfinished_draft(application, window, sou
     assert not ed.reload_step_button.isVisible()
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
     ed.step_buttons[0].click()
-    assert ed.sql.toPlainText() == ed.steps[0]["sql"] and ed.step_name.text() == "high CPU"
+    assert ed.sql.toPlainText() == ed.steps[0]["sql"] and ed.step_name.text() == "high_cpu"
     assert ed.reload_step_button.isVisible() and ed.apply_button.toolTip() == tr("plan.apply")
     ed.sql.setPlainText("SELECT * FROM jobs WHERE cpu > 20")
     assert ed.preview.model().result is previous and not ed.worker
@@ -650,10 +754,12 @@ def test_inline_step_name_is_required_and_unique(window, sources):
         register_step(ed, invalid)
         assert ed.step_name.text() == invalid and ed.status.text() == tr("plan.duplicate")
         assert len(ed.steps) == 1 and ed.has_draft
-    ed.step_name.setText("high cpu")
+    register_step(ed, "high cpu")
+    assert ed.status.text() == tr("sql.invalid_name") and len(ed.steps) == 1
+    ed.step_name.setText("high_cpu")
     QTest.keyClick(ed.step_name, Qt.Key_Return)
     wait_for(lambda: ed.worker is None)
-    assert ed.steps[1]["name"] == "high cpu" and ed.step_list.item(1).data(Qt.AccessibleDescriptionRole) == "2."
+    assert ed.steps[1]["name"] == "high_cpu" and ed.step_list.item(1).data(Qt.AccessibleDescriptionRole) == "2."
     assert not ed.step_name.text() and not ed.has_draft
     dialog.reject()
 
@@ -835,7 +941,7 @@ def test_catalog_context_refresh_reads_metadata_without_collecting(application, 
     preset = service.save_preset(make_preset(service.config))
     page.refresh_presets(preset.id)
     idle(application, window)
-    service.save_preset(replace(preset, name="Renamed preset"))
+    service.save_preset(replace(preset, name="renamed_preset"))
     page.sql_editor.setPlainText("SELECT 42")
 
     def refresh(menu, pos):
@@ -848,7 +954,7 @@ def test_catalog_context_refresh_reads_metadata_without_collecting(application, 
     monkeypatch.setattr(service, "collect", lambda *a, **kw: pytest.fail("Refresh ran the preset"))
     tree._file_menu(tree.visualItemRect(tree.preset_items[preset.id]).center())
     idle(application, window)
-    assert tree.preset_items[preset.id].text(1) == "Renamed preset"
+    assert tree.preset_items[preset.id].text(1) == "renamed_preset"
     assert page.selected_preset_id == preset.id and not tree.collected
 
     path = service.create_database(tmp_path / "menu.duckdb")
@@ -883,6 +989,7 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     root, first, second = (tree.topLevelItem(i) for i in range(3))
     assert root.text(1) == "프리셋" and preset.table_name in root.child(0).text(1)
     assert first.text(1) == "first.db" and second.text(1) == "second.db"
+    assert first.text(0) == "파일" and first.child(0).text(0) == "테이블"
     assert first.child(0).child(0).text(1) == "id"
     first_label = first.child(0).text(1)
     tree.setCurrentItem(root.child(0))
@@ -900,6 +1007,7 @@ def test_properties_tree_refreshes_only_selected_file_and_keeps_presets(applicat
     idle(application, window)
     assert tree.currentItem() is first
     assert first.childCount() == 2 and second.childCount() == 1
+    assert all(item.text(0) == "테이블" for item in tree.linked_items.values())
     assert first.child(1).isExpanded() and not second.isExpanded()
     assert [t.storage_key for t in tree.tables if t.display_name == "added"] == [files[0]]
     assert len(tree.linked_items) == 3
@@ -1093,7 +1201,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
             ed.tools.configure(spec["kind"])
         wait_for(lambda: ed.worker is None)
         assert ed.preview.model().result is not None, ed.status.text()
-        assert KINDS[spec["kind"]] in ed.sql.toPlainText()
+        assert "step_" + spec["kind"] in ed.sql.toPlainText()
         assert spec["name"] not in [step["name"] for step in ed.steps]
         register_step(ed, spec["name"])
         assert ed.steps[-1]["name"] == spec["name"] and ed.steps[-1]["kind"] == "sql"
@@ -1145,7 +1253,7 @@ def test_editor_preview_file_run_and_schedule(application, window, sources, tmp_
     history = service.tasks.history.recent(task.id)
     assert [(row["scheduled"], row["rows"]) for row in history] == [(1, 2), (0, 2)]
     replacement = replace(task.plan.destination, mode=WriteMode.REPLACE)
-    skipped = dict(kind="limit", name="one row", input=task.plan.steps[-1]["name"], count="1", enabled=False)
+    skipped = dict(kind="limit", name="one_row", input=task.plan.steps[-1]["name"], count="1", enabled=False)
     scheduled = replace(task.plan, steps=(*task.plan.steps, skipped), destination=replacement)
     service.tasks.save_task(replace(task, plan=scheduled))
     run = service.schedules.run_workflow(key)
@@ -1358,7 +1466,7 @@ def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
     assert ed.validated
 
     def change(picker):
-        picker.alias_edit.setText("새 이름")
+        picker.alias_edit.setText("new_name")
         wait_for(lambda: not picker.lookup.busy)
         picker.submit_button.click()
         return picker.result()
@@ -1368,9 +1476,9 @@ def test_rename_source_and_block_broken_plan(window, sources, monkeypatch):
     ed.source(True)
     wait_for(lambda: not ed.preview_busy)
     assert ed.validated and ed.preview.model().rowCount() == 2
-    assert ed.steps[0]["sql"] == sql.replace("FROM jobs", 'FROM "새 이름" AS "jobs"')
+    assert ed.steps[0]["sql"] == sql.replace("FROM jobs", 'FROM "new_name" AS "jobs"')
     assert service.preview_plan(ed.plan())[0].rows[0][1] == "jobs"
-    ed._commit([replace(sources[1], alias="새 이름")], ed.steps, source_index=0)
+    ed._commit([replace(sources[1], alias="new_name")], ed.steps, source_index=0)
     wait_for(lambda: not ed.preview_busy)
     assert not ed.validated
     ed.run_preview(steps=())
@@ -1412,7 +1520,7 @@ def test_auto_registration_and_step_preview(window, sources, monkeypatch):
     assert not ed.sql.height() and ed.actions.isVisible()
     for size in ("2", "1"):
         configure_helper(ed, "limit", lambda dlg: dlg.fields["count"].setText(size), monkeypatch, register=True)
-    assert [s["name"] for s in ed.steps] == [KINDS["limit"], KINDS["limit"] + " 2"]
+    assert [s["name"] for s in ed.steps] == ["step_limit", "step_limit_2"]
     assert ed.steps[1]["input"] == ed.steps[0]["name"] and not ed.sql.toPlainText()
     assert ed.preview.model().rowCount() == 1 and not ed.has_unapplied_changes
     ed.step_list.clicked.emit(ed.step_list.model().index(0, 0))
@@ -1422,5 +1530,5 @@ def test_auto_registration_and_step_preview(window, sources, monkeypatch):
     ed.step_list.doubleClicked.emit(ed.step_list.model().index(0, 0))
     wait_for(lambda: not ed.preview_busy)
     QTest.qWait(20)
-    assert ed.sql.height() and ed.step_name.text() == KINDS["limit"]
+    assert ed.sql.height() and ed.step_name.text() == "step_limit"
     d.reject()

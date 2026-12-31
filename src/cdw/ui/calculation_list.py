@@ -8,7 +8,8 @@ from cdw.domain.calculations import CalculationSchema
 from cdw.i18n import tr
 from cdw.ui.batch_rows import BatchRows
 from cdw.ui.context_menu import bind_rows
-from cdw.ui.calculations import CalculationDialog, MODES, OP_LABELS
+from cdw.ui.calculation_operations import OP_LABELS
+from cdw.ui.calculations import CalculationDialog, MODES
 from cdw.ui.row_editor import RowActions
 from cdw.ui.workspace_toolbar import AttachedToolbar
 from cdw.ui.design.spec import LayoutRole

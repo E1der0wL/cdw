@@ -74,8 +74,7 @@ class PlanPreview(QObject):
 
     def inspect_source(self, row):
         source = self.editor.sources[row]
-        cached = self.validated and source.alias in self.schemas
-        self.run_preview(steps=(), source=row, cached_source=cached, label=source.alias)
+        self.run_preview(steps=(), source=row, source_only=True, label=source.alias)
 
     def preview_through(self, row):
         steps = tuple(self.editor.steps[:row + 1])
@@ -90,7 +89,7 @@ class PlanPreview(QObject):
         self.run_preview(steps=steps, label=label)
 
     def run_preview(self, *, refresh=False, steps=None, source=0, then=None, schema_only=False, label=None,
-                    final_only=False, cached_source=False):
+                    final_only=None, source_only=False):
         self.editor.inspect_timer.stop()
         if self.worker or not self.editor.sources:
             return
@@ -100,7 +99,11 @@ class PlanPreview(QObject):
         except ValueError as exc:
             self.editor._set_status(str(exc))
             return
-        self._validating = not schema_only and not cached_source and (
+        # Editing a step validates its output. Explicit source refresh and the
+        # schema browser can still request the complete set of available inputs.
+        if final_only is None:
+            final_only = bool(preview) and not schema_only
+        self._validating = not schema_only and not source_only and (
             preview == tuple(self.editor.steps) or then is not None)
         if refresh:
             self.schemas = {}
@@ -126,8 +129,8 @@ class PlanPreview(QObject):
         cancel, session = self.cancel, self.session
 
         def preview_work():
-            if cached_source:
-                value = service.preview_cached_source(plan, source, cancel, session=session)
+            if source_only:
+                value = service.preview_source(plan, source, cancel, session=session)
             else:
                 value = service.preview_plan(plan, refresh, cancel=cancel, source_index=source,
                                              schema_only=schema_only, final_only=final_only, session=session)

@@ -50,7 +50,7 @@ class PresetEditor(WorkspaceEditor):
         self._loaded()
 
     def _state(self):
-        return (super()._state(), self.command_edit.command(), self.table_edit.text(),
+        return (super()._state(), self.command_edit.command(),
                 self.parsing.encoding_edit.text(), self.parsing.inputs(), self.parsing.rules)
 
     def _build_tabs(self, preset):
@@ -66,7 +66,6 @@ class PresetEditor(WorkspaceEditor):
         self.command_edit = self.command.command_edit
         self.cwd_edit = self.command.cwd_edit
         self.environment_editor = self.command.environment_editor
-        self.table_edit = self.command.table_edit
         self.format_combo = self.parsing.format_combo
         self.infer_types_combo = self.parsing.infer_types_combo
         self.edit_rules_button = self.parsing.edit_rules_button
@@ -83,7 +82,6 @@ class PresetEditor(WorkspaceEditor):
                 name=self.name_edit.text(), command=self.command_edit.command(), directory=self.cwd_edit.text(),
                 environment=self.environment_editor.environment(),
                 encoding=self.parsing.encoding_edit.text(), parsing=self.parsing.inputs(),
-                table=self.table_edit.text(),
             )
             candidate = inputs.build(self._preset_id, preview=preview)
             return replace(candidate, edit_token=self.original.edit_token) if self.original else candidate

@@ -13,23 +13,37 @@ class PlanTools:
         editor.inspect_timer.stop()
         if not editor.sources or editor.worker:
             return
-        draft = editor._draft_steps() if index is None else []
-        stop = editor._editing.index if editor._editing else index
+        draft = editor.draft.draft_steps() if index is None else []
+        stop = editor.draft.editing.index if editor.draft.editing else index
         inputs = [*editor.steps[:stop], *draft]
         active = [step["name"] for step in inputs if step.get("enabled", True)]
         refs = [s.alias for s in editor.sources] + active
-        if not editor.previews.has_schemas(refs, inputs if draft else None):
-            editor.run_preview(steps=tuple(inputs), schema_only=True, then=lambda: self.configure(kind, index))
-            return
-        schemas = {key: editor.schemas[key] for key in refs}
+        base = active[-1] if active else refs[0]
+        # A reopened plan may deliberately have unloaded sources. A tool only
+        # needs its own input. Also offer any sources already inspected by the user.
+        needed = [base]
+        if index is not None:
+            step = editor.steps[index]
+            needed = [step[key] for key in ("input", "right") if step.get(key) in refs] or [base]
+
+        def show():
+            schemas = {key: editor.schemas[key] for key in refs if key in editor.schemas}
+            self._open(kind, index, schemas, base, draft)
+
+        if editor.previews.has_schemas(needed, inputs if draft else None):
+            show()
+        else:
+            editor.run_preview(steps=tuple(inputs), schema_only=True, final_only=index is None, then=show)
+
+    def _open(self, kind, index, schemas, base, draft):
+        editor = self.editor
         if index is None:
-            base = active[-1] if active else refs[0]
             right = None
             if not draft and editor.previews.preferred_source in schemas:
                 base, right = editor.previews.preferred_source, base
             register = None if draft or editor.has_unapplied_changes else self._register_helper
-            step = editor.sql_panel.prepare(kind, schemas, base, right=right,
-                                            reserved=[s["name"] for s in editor.steps], on_register=register)
+            reserved = [s.alias for s in editor.sources] + [s["name"] for s in editor.steps]
+            step = editor.sql_panel.prepare(kind, schemas, base, right=right, reserved=reserved, on_register=register)
             if step is not None:
                 self.insert_sql([*draft, step])
                 editor.sql_panel.focus_editor()
@@ -53,7 +67,7 @@ class PlanTools:
         editor = self.editor
 
         def render(steps):
-            prefix = editor.steps[:editor._editing.index] if editor._editing else editor.steps
+            prefix = editor.steps[:editor.draft.editing.index] if editor.draft.editing else editor.steps
             TaskPlan(tuple(editor.sources), (*prefix, *steps))
             return editor.service.plan_sql(editor.sources, steps)
 

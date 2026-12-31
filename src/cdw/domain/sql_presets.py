@@ -2,13 +2,15 @@
 from dataclasses import asdict, dataclass
 
 from cdw.domain.contracts import (
-    CdwError, EditableDefinition, ErrorCode, TABLE_NAME_PATTERN, VALIDATION_MESSAGES, validate_definition_identity,
+    CdwError, EditableDefinition, ErrorCode, VALIDATION_MESSAGES, validate_definition_identity,
 )
-from cdw.domain.sql_names import SOURCE_SCHEMA, catalog_name, display_qualified, MEMORY_STORAGE_KEY, source_table_name
+from cdw.domain.sql_names import (
+    MEMORY_STORAGE_KEY, SOURCE_SCHEMA, catalog_name, display_qualified, source_table_name, valid_name,
+)
 
 
 def check_table(name):
-    if not TABLE_NAME_PATTERN.fullmatch(name):
+    if not valid_name(name):
         raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["table"])
 
 

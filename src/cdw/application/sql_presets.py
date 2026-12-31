@@ -9,8 +9,9 @@ from typing import Protocol
 from cdw.application.file_sources import bind_file_sources
 from cdw.application.workspace.catalog import WorkspaceCatalog
 
-from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, Progress, RunState
+from cdw.domain.contracts import CdwError, ErrorCode, StorageMode, Progress, RunState, preset_for_registration
 from cdw.domain.plans import TaskPlan
+from cdw.domain.sql_names import MEMORY_CATALOG, unique_name
 from cdw.domain.sql_presets import SqlPreset, SqlSource
 from cdw.i18n import tr
 
@@ -18,7 +19,23 @@ from cdw.i18n import tr
 @dataclass(frozen=True)
 class CollectionPlan:
     sources: tuple[SqlSource, ...]
-    queries: tuple[SqlPreset, ...] = ()
+    queries: tuple[SqlPreset, ...]
+    # Positions in (sources + queries) survive alias edits in the collection dialog.
+    selected: tuple[int, ...]
+
+    @staticmethod
+    def _names(sources, queries):
+        return [s.qualified for s in sources] + [q.qualified_table for q in queries]
+
+    @classmethod
+    def for_selection(cls, sources, queries, requested):
+        positions = {name: i for i, name in enumerate(cls._names(sources, queries))}
+        return cls(tuple(sources), tuple(queries), tuple(positions[name] for name in dict.fromkeys(requested)))
+
+    @property
+    def outputs(self) -> tuple[str, ...]:
+        names = self._names(self.sources, self.queries)
+        return tuple(names[i] for i in self.selected)
 
 
 @dataclass(frozen=True)
@@ -49,6 +66,7 @@ class SqlDefinitions(Protocol):
 
 
 class SqlWorkspace(Protocol):
+    def can_transform_sql(self, text): ...
     def get_preset(self, preset_id): ...
     def collect(self, preset_id, cancel, *, parameters, table_name, extra_arguments): ...
     def workspace_tables(self): ...
@@ -85,9 +103,7 @@ class SqlPresets:
 
     @staticmethod
     def _available(tables, previous, presets):
-        available = {s.parts: s for s in previous}
-        for item in presets:
-            available.setdefault(item.parts, item)
+        available = {s.parts: s for s in presets}
         for table in tables:
             if table.storage_mode == StorageMode.FILE:
                 item = SqlSource(table.display_name, path=table.storage_key, schema=table.schema_name,
@@ -95,31 +111,52 @@ class SqlPresets:
             elif table.preset_id:
                 item = SqlSource(table.display_name, table.preset_id)
             else:
+                # Standalone results cannot be recreated from a same-named preset.
+                available.pop((MEMORY_CATALOG, table.schema_name, table.display_name), None)
                 continue
-            old = available.get(item.parts)
-            if not old or old.preset_id != item.preset_id:
-                available[item.parts] = item
+            available[item.parts] = item
+        # An open edit keeps its captured IDs and arguments. A stale edit must
+        # fail validation instead of silently switching to a namesake.
+        available.update((s.parts, s) for s in previous)
         return available.values()
+
+    @staticmethod
+    def preset_bindings(inputs):
+        # Bind the actual aliases, never the argument values or the editor's selection.
+        return tuple(sorted({(s.table, s.preset_id) for s in inputs if s.preset_id}))
 
     def discover(self, sql, tables, previous=()):
         presets = (SqlSource(s.table_name, s.id) for s in self.metadata.workspace_sources())
         return self.resolver.resolve_query(sql, self._available(tables, previous, presets))[0]
 
-    def preview_inputs(self, sql, tables, sheets, previous, presets):
+    def analyze(self, sql):
+        """Parse a draft without reading the live catalog or executing its expressions."""
+        if not self.service.can_transform_sql(sql):
+            return False, None
+        try:
+            return True, self._references(sql)
+        except CdwError:
+            return True, None
+
+    def preview_inputs(self, sql, tables, sheets, previous, presets, *, references=None):
         """Resolve against the loaded catalog only, without touching storage while typing."""
-        refs = self._references(sql)
+        refs = self._references(sql) if references is None else references
         self._check_sheets(refs, tables, sheets)
         return self.resolver.resolve_inputs(refs, self._available(tables, previous, presets))
 
     @staticmethod
     def _check_sheets(refs, tables, sheets):
         short = {table for catalog, schema, table in refs if not catalog and not schema}
-        originals = {t.quoted_name for t in tables}
+        if not short:
+            return
+        originals = {t.quoted_name: t for t in tables}
         for sheet in sheets:
             if sheet.name.casefold() in short:
                 snap = sheet.snapshot
-                if (sheet.grid.dirty or not snap.whole_table or sheet.name != snap.title
-                        or snap.editable_table not in originals):
+                table = originals.get(snap.editable_table)
+                if (sheet.grid.dirty or not snap.whole_table or sheet.name != snap.title or not table
+                        or (table.preset_id and (table.display_name, table.preset_id) not in sheet.preset_inputs)
+                        or (sheet.preset_inputs and not table.preset_id)):
                     raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.transient").format(name=sheet.name))
 
     def persistent_inputs(self, sql, tables, sheets, previous=()):
@@ -134,14 +171,12 @@ class SqlPresets:
         sources, query = self.resolver.task_query(sql, inputs)
         if not sources:
             raise CdwError(ErrorCode.INVALID_QUERY, tr("plan.needs_source"))
-        name = "SQL"
-        taken = {s.alias.casefold() for s in sources}
-        while name.casefold() in taken:
-            name += "_"
+        name = unique_name("sql", (s.alias for s in sources))
         step = dict(kind="sql", input=sources[0].alias, name=name, sql=query)
         return TaskPlan(sources, (step,))
 
     def save(self, preset):
+        preset = preset_for_registration(preset)
         has_files = any(s.path for s in preset.sources)
         with self.metadata.renames.guard() if has_files else nullcontext():
             if has_files:
@@ -177,9 +212,11 @@ class SqlPresets:
             active.remove(query.id)
             queries.append(replace(query, table_name=item.table, sql=bound))
 
+        requested = []
         for selection in selections:
             visit(selection)
-        plan = CollectionPlan(tuple(sources), tuple(queries))
+            requested.append(selection.qualified)
+        plan = CollectionPlan.for_selection(sources, queries, requested)
         self.validate(plan)
         return plan
 
@@ -270,5 +307,4 @@ class SqlPresets:
             if progress:
                 progress(Progress(query.id, RunState.RUNNING, tr("busy.query")))
             self.catalog.materialize(query, cancel)
-        outputs = tuple(q.qualified_table for q in plan.queries) or tuple(s.qualified for s in plan.sources)
-        return BatchResult(self.service.workspace_tables(), files, outputs, tuple(messages))
+        return BatchResult(self.service.workspace_tables(), files, plan.outputs, tuple(messages))

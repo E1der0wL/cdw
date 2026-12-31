@@ -47,7 +47,7 @@ def workspace(application, tmp_path):
     try:
         service = DesktopService(config)
         service.schedules.start_server()
-        preset = Preset("preset", "UI command collection", sys.executable,
+        preset = Preset("preset", "ui_collected", sys.executable,
             ("-c", "print('name,value'); print('alpha,3'); print('beta,5')"),
             str(tmp_path), dict(os.environ), OutputFormat.CSV, "utf-8", ",",
             StorageTarget(StorageMode.MEMORY, None), "ui_collected", parsing=ParseSpec(default_rules=True))

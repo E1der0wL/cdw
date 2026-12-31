@@ -6,8 +6,8 @@ from uuid import uuid4
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QApplication, QSizePolicy, QTreeWidgetItem
 
-from cdw.domain.contracts import CdwError
-from cdw.domain.sql_names import source_table_name
+from cdw.domain.contracts import CdwError, checked_name
+from cdw.domain.sql_names import MAX_NAME_LENGTH, unique_name
 from cdw.domain.sql_presets import SqlPreset, check_table
 from cdw.i18n import tr
 from cdw.ui.context_menu import Command, bind_rows
@@ -16,7 +16,7 @@ from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
 from cdw.ui.option_form import OptionForm, OptionValue
 from cdw.ui.parameters import ParameterFields, add_parameter_row
 from cdw.ui.preset_inputs import InvalidCommandLine
-from cdw.ui.result_actions import DEFAULT_RESULT_NAME, ResultActionDialog
+from cdw.ui.result_actions import ResultActionDialog
 from cdw.ui.widgets import (
     CdwCheckBox, CdwComboBox, CdwDivider, CdwHBoxLayout, CdwLabel, CdwLineEdit,
     CdwSectionHeading, CdwStackedWidget, CdwTreeWidget, CdwVBoxLayout, CdwWidget,
@@ -30,26 +30,18 @@ class CopyPresetDialog(ResultActionDialog):
         self.service = page.service
         tree = page.schema_tree
         names = {name.casefold() for _, name, *_ in tree.presets}
-        tables = {table for *_, table in tree.presets} | {t.name for t in tree.tables}
-        number = 1
-        while True:
-            suffix = "_copy" + (str(number) if number > 1 else "")
-            table = original.table_name[:63 - len(suffix)] + suffix
-            name = tr("preset.copy_name").format(name=original.name) + (f" {number}" if number > 1 else "")
-            if name.casefold() not in names and source_table_name(table) not in tables:
-                break
-            number += 1
+        names.update(t.display_name for t in tree.tables if t.preset_id)
+        suffix = "_copy"
+        name = unique_name(original.name[:MAX_NAME_LENGTH - len(suffix)] + suffix, names)
         self.name = CdwLineEdit(name, theme=self.theme)
-        self.table = CdwLineEdit(table, theme=self.theme)
         self.form.addRow(tr("ui.preset_dialog.labels.name"), self.name)
-        self.form.addRow(tr("sqlpreset.result"), self.table)
         self.finish(tr("ui.preset_dialog.labels.save"), self._save, icon=IconName.CHECK)
         self.name.selectAll()
 
     def _save(self):
         try:
-            copy = replace(self.original, id=str(uuid4()), name=self.name.text().strip(),
-                           table_name=self.table.text().strip())
+            name = checked_name(self.name.text().strip())
+            copy = replace(self.original, id=str(uuid4()), name=name, table_name=name)
             save = self.service.sql_presets.save if isinstance(copy, SqlPreset) else self.service.save_preset
             self.saved = save(copy)
         except (CdwError, ValueError) as exc:
@@ -131,7 +123,7 @@ class TaskInputsDialog(_SourceOptions):
     def _submit(self):
         try:
             self.bound = self._bound_sources(validate_defaults=True)
-        except (CdwError, InvalidCommandLine, ValueError) as exc:
+        except (CdwError, ValueError) as exc:
             self.feedback.setText(getattr(exc, "details", "") or str(exc))
             self.feedback.show()
             return
@@ -144,17 +136,7 @@ class SqlPresetDialog(_SourceOptions):
                          theme=parent.theme, first_section=tr("sqlpreset.settings"))
         self.sql, self.initial = sql, initial
         self.name = CdwLineEdit(initial.name if initial else "", theme=self.theme)
-        self.table = CdwLineEdit(initial.table_name if initial else "", theme=self.theme)
-        occupied = {name for *_, name in parent.schema_tree.presets}
-        occupied.update(t.name for t in parent.schema_tree.tables)
-        suggestion = DEFAULT_RESULT_NAME
-        index = 1
-        while source_table_name(suggestion) in occupied:
-            index += 1
-            suggestion = f"{DEFAULT_RESULT_NAME}_{index}"
-        self.table.setPlaceholderText(suggestion)
         self.form.addRow(tr("ui.preset_dialog.labels.name"), self.name)
-        self.form.addRow(tr("sqlpreset.result"), self.table)
         self.copy = None
         if initial:
             self.copy = CdwCheckBox(theme=self.theme)
@@ -167,10 +149,11 @@ class SqlPresetDialog(_SourceOptions):
             original = self.initial if self.initial and not self.copy.isChecked() else None
             identifier = original.id if original else str(uuid4())
             sources = self._bound_sources()
-            spec = SqlPreset(identifier, self.name.text(), self.table.text().strip() or self.table.placeholderText(),
+            name = checked_name(self.name.text().strip())
+            spec = SqlPreset(identifier, name, name,
                              self.sql, sources, edit_token=original.edit_token if original else None)
             self.saved = self.registry.save(spec)
-        except (CdwError, InvalidCommandLine) as exc:
+        except (CdwError, ValueError) as exc:
             self.feedback.setText(getattr(exc, "details", "") or str(exc))
             self.feedback.show()
             return
@@ -215,10 +198,16 @@ class SourceOptions(CdwWidget):
     def reuse(self):
         return self.method is not None and self.method.currentData()
 
+    @property
+    def table_name(self):
+        if self.source.path or self.reuse:
+            return self.source.table
+        return self.table.text().strip() or self.source.table
+
     def value(self):
         if self.source.path or self.reuse:
             return self.source
-        name = self.table.text().strip()
+        name = self.table_name
         check_table(name)
         parameters, extra, _ = self.inputs.bind(name)
         return replace(self.source, table=name, parameters=tuple(parameters.items()), extra_arguments=extra)
@@ -236,7 +225,7 @@ class BatchDialog(ResultActionDialog):
             self.table = CdwLineEdit(plan.queries[-1].table_name, theme=self.theme)
             self.form.addRow(tr("sqlpreset.result"), self.table)
         elif plan.queries:
-            names = ", ".join(query.table_name for query in plan.queries)
+            names = ", ".join(table.rsplit(".", 1)[-1] for table in plan.outputs)
             self.form.addRow(tr("sqlpreset.result"), OptionValue(names, theme=self.theme))
         else:
             self.form_scroll.hide()
@@ -286,7 +275,7 @@ class BatchDialog(ResultActionDialog):
         if row < 0:
             return []
         page = self.pages[row]
-        name = page.source.table if page.source.path or page.reuse else page.table.text()
+        name = page.table_name
         commands = [Command(tr("sheet.copy"), IconName.COPY, lambda: QApplication.clipboard().setText(name))]
         if page.method is not None and page.method.count() > 1:
             method = page.method
@@ -307,7 +296,7 @@ class BatchDialog(ResultActionDialog):
                 reuse += int(page.reuse)
                 fresh += int(not page.reuse)
                 detail = f"{tr('common.preset')} · {page.method.currentText()}"
-            name = page.source.table if page.source.path or page.reuse else page.table.text()
+            name = page.table_name
             self.list.topLevelItem(i).setText(0, f"{name}\n{detail}")
         self.summary.setText(tr("sqlpreset.summary").format(fresh=fresh, reuse=reuse, files=len(files)))
 
@@ -315,7 +304,7 @@ class BatchDialog(ResultActionDialog):
         try:
             queries = self.plan.queries
             if self.table:
-                name = self.table.text().strip()
+                name = self.table.text().strip() or queries[-1].table_name
                 check_table(name)
                 queries = (*queries[:-1], replace(queries[-1], table_name=name))
             sources = []
@@ -328,7 +317,7 @@ class BatchDialog(ResultActionDialog):
             self.plan = replace(self.plan, sources=tuple(sources), queries=queries)
             self.registry.validate(self.plan)
             self.reuse = {page.source.qualified for page in self.pages if page.reuse}
-        except (CdwError, InvalidCommandLine) as exc:
+        except (CdwError, ValueError) as exc:
             self.feedback.setText(getattr(exc, "details", "") or str(exc))
             self.feedback.show()
             return

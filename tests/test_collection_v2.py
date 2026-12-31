@@ -29,7 +29,7 @@ from cdw.infrastructure.runner import SubprocessRunner
 
 def collection_preset(raw="name,count\nalpha,2\n", **changes):
     values = dict(
-        id=str(uuid4()), name="Command collection", executable=sys.executable,
+        id=str(uuid4()), name="collected_data", executable=sys.executable,
         arguments=("-c", f"import sys; sys.stdout.buffer.write({raw.encode('utf-8')!r})"),
         working_directory=None, environment=dict(os.environ), output_format=OutputFormat.CSV,
         encoding="utf-8", csv_delimiter=",", storage=StorageTarget(StorageMode.MEMORY, None),

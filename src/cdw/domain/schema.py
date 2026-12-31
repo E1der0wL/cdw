@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 import re
 
-from cdw.domain.contracts import CdwError, ErrorCode, TABLE_NAME_PATTERN, UniqueKey
+from cdw.domain.sql_names import valid_name
+from cdw.domain.contracts import CdwError, ErrorCode, UniqueKey
 from cdw.domain.temporal import TEMPORAL_TYPES
 from cdw.i18n import tr
 
@@ -89,7 +90,7 @@ class TableSchema:
         return tuple(c.name for c in self.columns if c.primary_key)
 
     def __post_init__(self):
-        if not isinstance(self.name, str) or not TABLE_NAME_PATTERN.fullmatch(self.name):
+        if not valid_name(self.name):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("dbfile.invalid"))
         if (type(self.keys) is not UniqueKey
                 or any(not isinstance(token, str) or (token and not re.fullmatch("[0-9a-f]{32}", token))

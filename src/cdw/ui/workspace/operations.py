@@ -110,8 +110,8 @@ class WorkspaceOperations(QObject):
         result, tables = value
         page._show_tables(tables)
         page.log(page.TEXT["collected"].format(inserted=result.inserted_rows, total=result.total_rows, seconds=result.elapsed_seconds))
-        item = page.schema_tree.collected.get(page._collecting)
-        page._collecting = None
+        item = page.schema_tree.collected.get(page.collection.pending_table)
+        page.collection.pending_table = None
         if item:
             page.schema_tree.setCurrentItem(item)
             page._open_table(item)

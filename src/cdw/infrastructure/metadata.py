@@ -10,7 +10,7 @@ from cdw.infrastructure.definition_edits import check_removal, require_current, 
 from hashlib import sha256
 from cdw.infrastructure.metadata_database import MetadataDatabase
 from cdw.infrastructure.profile_lock import ProfileLock
-from cdw.infrastructure.table_renames import TableRenames
+from cdw.infrastructure.table_renames import TableRenames, rename_preset_sources
 from cdw.infrastructure.history import HistoryRetention
 from cdw.domain.contracts import CdwError, ErrorCode, MEMORY_STORAGE_KEY, Preset, RunRecord, RunState, StorageMode, StorageTarget
 from cdw.domain.sql_names import source_table_name
@@ -67,7 +67,7 @@ class MetadataRepository:
         raw = json.dumps(preset_to_dict(preset), ensure_ascii=False)
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            require_current(connection, "presets", preset)
+            previous = require_current(connection, "presets", preset)
             if connection.execute("SELECT 1 FROM sql_presets WHERE id=? OR name=? OR table_name=?",
                                   (preset.id, preset.name, preset.table_name)).fetchone():
                 raise CdwError(ErrorCode.PRESET_CONFLICT)
@@ -78,6 +78,8 @@ class MetadataRepository:
                 ))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.PRESET_CONFLICT) from exc
+            if previous is not None:
+                rename_preset_sources(connection, preset.id, json.loads(previous)["table_name"], preset.table_name)
 
         return snapshot(preset, raw)
 
@@ -142,7 +144,7 @@ class MetadataRepository:
         raw = json.dumps(preset.to_dict(), ensure_ascii=False)
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            require_current(connection, "sql_presets", preset)
+            previous = require_current(connection, "sql_presets", preset)
             self.database.require_sources(connection, preset.sources, allow_sql=True)
             if preset.sources and connection.execute(self.SQL_CYCLE, (raw, preset.id)).fetchone():
                 raise CdwError(ErrorCode.INVALID_PRESET, tr("sqlpreset.cycle").format(name=preset.name))
@@ -155,6 +157,8 @@ class MetadataRepository:
                     definition=excluded.definition""", (preset.id, preset.name, preset.table_name, raw))
             except sqlite3.IntegrityError as exc:
                 raise CdwError(ErrorCode.PRESET_CONFLICT) from exc
+            if previous is not None:
+                rename_preset_sources(connection, preset.id, json.loads(previous)["table_name"], preset.table_name)
 
         return snapshot(preset, raw)
 

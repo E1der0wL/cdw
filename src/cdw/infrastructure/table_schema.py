@@ -6,8 +6,9 @@ from uuid import uuid4
 
 import duckdb
 
+from cdw.domain.sql_names import valid_name
 from cdw.domain.contracts import (
-    CdwError, ErrorCode, KeyMatch, KeyPolicy, TABLE_NAME_PATTERN, UniqueKey, WriteMode,
+    CdwError, ErrorCode, KeyMatch, KeyPolicy, UniqueKey, WriteMode,
 )
 from cdw.domain.plans import TableStamp, UploadConflict
 from cdw.domain.schema import Column, DefaultKind, TableSchema
@@ -50,7 +51,7 @@ def registered_tables(db, catalog, *, available_only=False):
         WHERE database_name=? AND schema_name=? AND NOT temporary AND NOT internal
         ORDER BY table_name""", [catalog, MAIN_SCHEMA]).fetchall()
     # Writes must still recognize a damaged managed table and refuse replacement.
-    return [(name, is_managed(comment)) for name, comment in rows if TABLE_NAME_PATTERN.fullmatch(name)
+    return [(name, is_managed(comment)) for name, comment in rows if valid_name(name)
             and (not available_only or catalog_id(comment) is not None)]
 
 

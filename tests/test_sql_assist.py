@@ -8,6 +8,7 @@ from qtpy.QtTest import QTest
 
 from cdw.application.sql_assist import SqlCatalog
 from cdw.ui.pages.base import PageId
+from cdw.ui.design.icons import IconName
 from test_result_workflow_ui import application, idle, window
 from test_task_plans import wait_for
 
@@ -103,6 +104,28 @@ def test_live_editor_completes_diagnoses_and_detaches_without_querying(applicati
     idle(application, window)
     assert not editor.catalog.tables and not page.result_tabs.count()
     assert editor.catalog.complete("SELECT * FROM jo", 16)[1] == []
+
+
+def test_workspace_completion_distinguishes_sheet_and_original(application, window):
+    from helpers import make_preset
+
+    page = window.page(PageId.SQL)
+    preset = window.service.save_preset(make_preset(window.service.config))
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    page.collect_button.click()
+    idle(application, window)
+    editor = page.sql_editor
+    editor.clear()
+    editor.setFocus()
+    QTest.keyClicks(editor, "SELECT * FROM host_inv")
+    application.processEvents()
+    popup = editor.completer.popup()
+    assert popup.isVisible() and not popup.grab().isNull()
+    assert set(editor._suggestions.stringList()) == {"host_inventory", "memory.source.host_inventory"}
+    assert popup.itemDelegate().kind("host_inventory") == ("sheet", IconName.TABLE)
+    assert popup.itemDelegate().kind("memory.source.host_inventory") == ("source", IconName.DATABASE)
+    QTest.keyClick(popup, Qt.Key_Escape)
 
 
 @pytest.mark.parametrize("task", [False, True])

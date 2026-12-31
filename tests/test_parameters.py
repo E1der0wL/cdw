@@ -61,7 +61,7 @@ def test_argument_binding_and_persistence(window):
 def test_only_explicit_tokens_expand_and_survive_reopening(application, window):
     dialog = PresetEditor(window.service, theme=window.theme)
     dialog.show()
-    dialog.name_edit.setText("Tokens")
+    dialog.name_edit.setText("tokens")
     editor = dialog.command_edit
     for line, expected in (("awk '{print}'", ("{print}",)),
                            ("find . -exec echo {} ;", (".", "-exec", "echo", "{}", ";")),
@@ -564,6 +564,28 @@ def test_extra_arguments_without_slots_and_task_source_edits(application, window
     assert TaskPlan.from_dict(json.loads(json.dumps(plan.to_dict()))) == plan
     assert service.tasks.preview_plan(plan)[0].rows == ((expected, "base|two words"),)
     assert service.get_preset(p.id) == p
+
+
+@pytest.mark.parametrize("with_default", [False, True])
+def test_quick_collect_targets_selected_alias(application, window, with_default):
+    service = window.service
+    preset = service.save_preset(make_preset(service.config))
+    if with_default:
+        service.collect(preset.id)
+    service.collect(preset.id, table_name="alternate")
+    before = {t.display_name: t.updated_at for t in service.workspace_tables()}
+    page = window.page(PageId.SQL)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    page.schema_tree.setCurrentItem(page.schema_tree.collected["memory.source.alternate"])
+    page.collect_button.click()
+    idle(application, window)
+    after = {t.display_name: t.updated_at for t in service.workspace_tables()}
+    assert after.keys() == before.keys()
+    assert after["alternate"] != before["alternate"]
+    if with_default:
+        assert after[preset.name] == before[preset.name]
+    assert page.result_tabs.current_pane().source_alias == "alternate"
 
 
 def test_collect_arguments_into_two_tables(application, window):

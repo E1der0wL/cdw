@@ -14,6 +14,8 @@ from cdw.infrastructure.database_files import DatabaseFiles
 from cdw.infrastructure.duckdb_queries import fetch_result, preview_source, relation_schema
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, quote_identifier as col
 from cdw.infrastructure.frame_adapter import input_table
+from cdw.infrastructure.parsers import OutputParser
+from cdw.infrastructure.runner import SubprocessRunner
 from cdw.infrastructure.plan_visibility import hidden_columns
 from cdw.infrastructure.sql_presets import task_query
 from cdw.infrastructure.plan_sql import execution_steps, repeated_join_keys, requires_materialization, step_sql
@@ -72,6 +74,12 @@ def validate_query(db, sql):
     if any(s.type.name != "CREATE" or s.query for s in statements[:-1]):
         raise CdwError(ErrorCode.INVALID_QUERY)
     return len(statements) > 1
+
+
+def build_plan_engine(metadata, config, file_store=None, *, runner=None, parser=None):
+    return PlanEngine(metadata.get_preset, config, file_store, metadata.sql_presets,
+                      runner=runner if runner is not None else SubprocessRunner(),
+                      parser=parser if parser is not None else OutputParser())
 
 
 class PlanEngine:

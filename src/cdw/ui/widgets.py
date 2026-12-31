@@ -799,17 +799,18 @@ class CdwSectionSplitterHandle(StyledWidgetMixin, QSplitterHandle):
                 painter.rotate(90)
             width, length = (self.width(), self.height()) if vertical else (self.height(), self.width())
             size = max(2 * style.metric("border"), width // 4)
-            # Match parity so both edges have the same whole-pixel clearance.
-            size += (width - size) % 2
-            x = (width - size) // 2
             if active:
-                painter.fillRect(x, 0, size, length, QColor(style.colors["accent"]))
+                # Only the solid line needs whole-pixel clearance on both sides.
+                thickness = size + (width - size) % 2
+                x = (width - thickness) // 2
+                painter.fillRect(x, 0, thickness, length, QColor(style.colors["accent"]))
             else:
                 painter.setRenderHint(QPainter.Antialiasing)
                 painter.setBrush(QColor(style.colors["muted"]))
                 painter.setPen(Qt.NoPen)
+                x = (width - size) / 2
                 for offset in (-2, 0, 2):
-                    y = (length - size) // 2 + offset * size
+                    y = (length - size) / 2 + offset * size
                     painter.drawEllipse(QRectF(x, y, size, size))
         painter.end()
 

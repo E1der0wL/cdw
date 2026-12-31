@@ -5,8 +5,8 @@ from pathlib import Path
 from qtpy.QtCore import Qt
 
 from cdw.domain.contracts import CdwError, StorageMode
+from cdw.domain.sql_names import unique_name
 from cdw.i18n import tr
-from cdw.ui.sql_editor import unique_name
 
 
 class WorkspaceTools:
@@ -65,8 +65,8 @@ class WorkspaceTools:
         selected = item.data(0, Qt.UserRole) if item else None
         draft = []
         if columns is not None:
-            base = unique_name(tr("plan.current_sql"), [*labels, *labels.values()])
-            labels[base] = base
+            base = unique_name("current_sql", [*labels, *labels.values()])
+            labels[base] = tr("plan.current_sql")
             schemas[base] = columns
             draft.append(dict(kind="sql", name=base, sql=sql))
         if not schemas:

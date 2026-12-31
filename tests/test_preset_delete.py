@@ -63,6 +63,33 @@ def test_delete_checks_both_source_types_and_rolls_back_on_failure(tmp_path, mon
 
 
 @pytest.mark.parametrize("sql", [False, True])
+def test_kept_table_does_not_inherit_new_preset(application, window, sql):
+    service = window.service
+    page = window.page(PageId.SQL)
+    old = command(service, "jobs")
+    service.collect(old.id)
+    service.delete_preset(old.id, expected=old)
+    new = save(service, "SELECT 42 AS answer", "jobs") if sql else command(service, "jobs")
+    page.refresh_presets(new.id)
+    idle(application, window)
+    tree = page.schema_tree
+    table, = tree.tables
+    assert table.preset_id is None and table.name == new.qualified_table
+    assert tree.preset_items[new.id].text(2) == "미수집"
+    assert not tree.collected
+    assert service.query_workspace(None, "FROM source.jobs").result.columns[0] == "hostname"
+    with pytest.raises(CdwError):
+        service.sql_presets.discover("FROM source.jobs", tree.tables)
+    if sql:
+        run(service, new)
+    else:
+        service.collect(new.id)
+    collected, = service.workspace_tables()
+    assert collected.preset_id == new.id
+    assert collected.columns[0][0] == ("answer" if sql else "hostname")
+
+
+@pytest.mark.parametrize("sql", [False, True])
 def test_trash_combined_and_preset_only(application, window, monkeypatch, sql):
     service = window.service
     page = window.page(PageId.SQL)

@@ -101,7 +101,7 @@ def test_native_lists_in_memory_task_sql_and_file(service, tmp_path):
 
 def test_preset_list_menu_reuses_preview_and_persists(application, service, tmp_path, monkeypatch):
     dialog = PresetEditor(service)
-    dialog.name_edit.setText("Hosts")
+    dialog.name_edit.setText("hosts")
     dialog.cwd_edit.setText(str(tmp_path))
     program = "open('runs','a').write('x');print('JOBID,EXEC_HOST\\n1,a|b||b\\n2,c')"
     dialog.command_edit.setText(shlex.join((sys.executable, "-c", program)))

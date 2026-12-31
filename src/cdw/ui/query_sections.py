@@ -8,7 +8,8 @@ from qtpy.QtCore import QMimeData, QPointF, QSize, QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QShortcut
 from qtpy.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTreeWidgetItem
 
-from cdw.domain.contracts import CdwError, StorageMode, TABLE_NAME_PATTERN
+from cdw.domain.sql_names import valid_name
+from cdw.domain.contracts import CdwError
 from cdw.domain.workspace import CopyFormat, ExportFormat, QuerySnapshot, StagedChange
 from cdw.i18n import tr
 from cdw.ui.context_menu import Command, show_menu
@@ -16,7 +17,7 @@ from cdw.ui.controller import Operation
 from cdw.ui.workspace.upload import SheetUploader, UploadRetry
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole, TextRole
-from cdw.ui.formatting import EMPTY_VALUE, format_time
+from cdw.ui.formatting import format_time
 from cdw.ui.result_actions import ChooseTaskDialog, ExportResultDialog
 from cdw.ui.result_tabs import QueryResultsTabs
 from cdw.ui.sheet_actions import SheetActions
@@ -40,7 +41,12 @@ class CatalogTree(CdwTreeWidget):
     FILE_ROLE = Qt.UserRole + 1
     PRESET_ROLE = Qt.UserRole + 2
     CATALOG_COLUMNS = (tr('common.type'), tr('common.name'), tr('common.updated'))
-    CATALOG_TYPE_LABELS = {StorageMode.FILE: tr('storage.file'), StorageMode.MEMORY: tr('storage.memory')}
+    MEMORY_TYPE = tr("storage.memory")
+    FILE_TYPE = tr("storage.file")
+    COMMAND_TYPE = tr("collection.preset.command_tab")
+    SQL_TYPE = tr("plan.sql_title")
+    TABLE_TYPE = tr("ui.pages.sql.text.tables")
+    CATALOG_TYPE_LABELS = (MEMORY_TYPE, FILE_TYPE, COMMAND_TYPE, SQL_TYPE, TABLE_TYPE)
 
     def __init__(self, *, theme):
         super().__init__(theme=theme)
@@ -75,7 +81,7 @@ class CatalogTree(CdwTreeWidget):
         for group in self.groups.values():
             group.setSizeHint(1, QSize(0, self._row_height))
         padding = 2 * style.metric("padding_y")
-        type_width = max(metrics.horizontalAdvance(text) for text in self.CATALOG_TYPE_LABELS.values())
+        type_width = max(metrics.horizontalAdvance(text) for text in self.CATALOG_TYPE_LABELS)
         time_width = metrics.horizontalAdvance(format_time(datetime.now().isoformat()))
         self.setColumnWidth(0, max(style.metric("catalog_type_width"), type_width + padding))
         self.setColumnWidth(2, max(style.metric("catalog_time_width"), time_width + padding))
@@ -107,7 +113,7 @@ class CatalogTree(CdwTreeWidget):
 
     def can_edit_schema(self, table):
         return (table.schema_name == "main" and self.linked_files.get(table.storage_key) is False
-                and TABLE_NAME_PATTERN.fullmatch(table.display_name) is not None)
+                and valid_name(table.display_name))
 
     def _file_menu(self, pos):
         item = self.itemAt(pos)
@@ -156,7 +162,7 @@ class CatalogTree(CdwTreeWidget):
     def _build_groups(self):
         self.groups.clear()
         if self.presets or any(t.preset_id and t.storage_key not in self.linked_files for t in self.tables):
-            group = QTreeWidgetItem([tr("storage.memory"), tr("common.preset"), ""])
+            group = QTreeWidgetItem([self.MEMORY_TYPE, tr("common.preset"), ""])
             group.setSizeHint(1, QSize(0, self._row_height))
             self.addTopLevelItem(group)
             self.groups[None] = group
@@ -167,22 +173,26 @@ class CatalogTree(CdwTreeWidget):
                 name = str(Path(*Path(path).parts[-2:]))
             if readonly:
                 name = tr("dbfile.readonly_name").format(name=name)
-            group = QTreeWidgetItem([tr("storage.file"), name, ""])
+            group = QTreeWidgetItem([self.FILE_TYPE, name, ""])
             group.setData(0, self.FILE_ROLE, path)
             group.setData(1, Qt.AccessibleDescriptionRole, path)
             group.setSizeHint(1, QSize(0, self._row_height))
             self.addTopLevelItem(group)
             self.groups[path] = group
 
+    def _preset_type(self, identifier):
+        return self.SQL_TYPE if identifier in self.sql_presets else self.COMMAND_TYPE
+
     def _add_table(self, table):
+        linked = table.storage_key in self.linked_files
         group = self.groups.get(table.storage_key)
         name = table.display_name
         if group is not None and table.schema_name != "main":
             name = f"{table.schema_name}.{name}"
         if group is None and table.preset_id:
             group = self.groups[None]
-        kind = tr("ui.pages.sql.text.tables") if group is not None else self.CATALOG_TYPE_LABELS[table.storage_mode]
-        item = QTreeWidgetItem([kind, name, format_time(table.updated_at) if table.updated_at else EMPTY_VALUE])
+        kind = self.TABLE_TYPE if linked or not table.preset_id else self._preset_type(table.preset_id)
+        item = QTreeWidgetItem([kind, name, format_time(table.updated_at)])
         item.setData(0, Qt.UserRole, table.name)
         item.setData(1, Qt.AccessibleDescriptionRole, f"{table.name}\n{table.storage_key}")
         for field, dtype in table.columns:
@@ -191,28 +201,24 @@ class CatalogTree(CdwTreeWidget):
             self.addTopLevelItem(item)
         else:
             group.addChild(item)
-        if table.storage_key in self.linked_files:
+        if linked:
             self.linked_items[table.name] = item
         elif table.preset_id:
-            if table.preset_id in self.sql_presets:
-                item.setText(0, "SQL")
             item.setData(0, self.PRESET_ROLE, table.preset_id)
             self.collected[table.name] = item
             self.preset_items.setdefault(table.preset_id, item)
         return item
 
     def _include_presets(self):
-        for identifier, label, mode, default_table in self.presets:
+        for identifier, label, _, default_table in self.presets:
             item = self.collected.get(default_table)
-            if item is None and identifier not in self.sql_presets:
+            if item is None or item.data(0, self.PRESET_ROLE) != identifier:
                 item = self.preset_items.get(identifier)
             if item is None:
-                item = QTreeWidgetItem([self.CATALOG_TYPE_LABELS[mode], label, tr("data.uncollected")])
+                item = QTreeWidgetItem([self._preset_type(identifier), label, tr("data.uncollected")])
                 item.setData(0, self.PRESET_ROLE, identifier)
                 self.groups[None].addChild(item)
             self.preset_items[identifier] = item
-            if identifier in self.sql_presets:
-                item.setText(0, "SQL")
         labels = {key: label for key, label, *_ in self.presets}
         for item in self.collected.values():
             label = labels.get(item.data(0, self.PRESET_ROLE))

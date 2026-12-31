@@ -280,7 +280,10 @@ class WorkspaceCatalog:
             condition += " AND table_catalog = ?"
             parameters.append(catalog)
         columns, identities = self._columns(connection, condition, parameters)
-        lookup = {(s.storage.key, SOURCE_SCHEMA, s.table_name): s for s in sources}
+        # Only a successful collection links a session-local table to a preset.
+        # A retained table can share its name with an unrelated new definition.
+        lookup = {(s.storage.key, SOURCE_SCHEMA, s.table_name): s for s in sources
+                  if s.storage.mode == StorageMode.FILE}
         modified = {}
         for catalog, key in self._keys.items():
             if catalog != MEMORY_CATALOG:

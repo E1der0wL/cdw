@@ -10,6 +10,7 @@ from cdw.desktop import DesktopService
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.sql_presets import SqlPreset, SqlSource
 from cdw.infrastructure.sql_presets import resolve_query
+from cdw.ui.formatting import format_time
 from cdw.ui.pages.base import PageId
 from cdw.ui.sql_presets import BatchDialog, SqlPresetDialog
 from cdw.ui.widgets import CdwCommandMenu
@@ -30,6 +31,68 @@ def save(service, sql, name="combined"):
 def run(service, preset, **kwargs):
     presets = service.sql_presets
     return presets.run(presets.plan((SqlSource(preset.table_name, preset.id),)), **kwargs)
+
+
+def test_renaming_preset_preserves_registered_sql_source_binding(tmp_path):
+    service = DesktopService(build_config(tmp_path))
+    try:
+        source = command(service, "jobs")
+        summary = save(service, "SELECT count(*) AS n FROM memory.source.jobs", "summary")
+        renamed = service.save_preset(replace(source, name="active_jobs"))
+        assert renamed.table_name == "active_jobs" and renamed.id == source.id
+        run(service, summary)
+        assert service.query_workspace(None, "FROM memory.source.summary").result.rows == ((5,),)
+        assert service.get_preset(source.id).table_name == "active_jobs"
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("sql_source", [False, True])
+def test_renamed_source_keeps_identity_when_name_is_reused(tmp_path, sql_source):
+    cfg = build_config(tmp_path)
+    service = DesktopService(cfg)
+    try:
+        old = save(service, "SELECT 'original' AS hostname", "jobs") if sql_source else command(service, "jobs")
+        stale = save(service, "SELECT jobs.hostname, 'jobs' AS label FROM memory.source.jobs", "summary")
+        rename = service.sql_presets.save if sql_source else service.save_preset
+        rename(replace(old, name="active_jobs"))
+        new = save(service, "SELECT 'unrelated' AS hostname", "jobs")
+        run(service, new)
+        inputs = service.sql_presets.persistent_inputs(stale.sql, service.workspace_tables(), (), stale.sources)
+        assert inputs == stale.sources
+        with pytest.raises(CdwError):
+            service.sql_presets.save(replace(stale, sources=inputs))
+    finally:
+        service.close()
+    service = DesktopService(cfg)
+    try:
+        summary = service.sql_presets.definitions()[stale.id]
+        assert summary.sources == (SqlSource("active_jobs", old.id),)
+        run(service, new)
+        run(service, summary)
+        rows = service.query_workspace(None, "FROM source.summary").result.rows
+        assert rows[0] == ("original" if sql_source else "rhel-app-01", "jobs")
+        assert service.query_workspace(None, "FROM source.jobs").result.rows == (("unrelated",),)
+        assert service.sql_presets.persistent_inputs(summary.sql, service.workspace_tables(), (),
+                                                     summary.sources) == summary.sources
+    finally:
+        service.close()
+
+
+def test_rename_to_existing_input_alias_rolls_back(tmp_path):
+    service = DesktopService(build_config(tmp_path))
+    try:
+        source = command(service, "jobs")
+        query = "FROM source.jobs UNION ALL FROM source.alternate"
+        inputs = (SqlSource("jobs", source.id), SqlSource("alternate", source.id))
+        report = service.sql_presets.save(SqlPreset("report", "report", "report", query, inputs))
+        with pytest.raises(CdwError) as exc:
+            service.save_preset(replace(source, name="alternate"))
+        assert exc.value.code == ErrorCode.PRESET_CONFLICT
+        assert service.get_preset(source.id) == source
+        assert service.sql_presets.definitions()[report.id] == report
+    finally:
+        service.close()
 
 
 def test_restart_join_nested_sources_and_file(tmp_path):
@@ -95,6 +158,28 @@ def test_missing_file_table_releases_new_connection_before_commands(tmp_path):
         service.close()
 
 
+def test_batch_outputs_follow_requested_tables_not_dependencies(tmp_path):
+    service = DesktopService(build_config(tmp_path))
+    try:
+        jobs = command(service, "jobs")
+        summary = save(service, "SELECT count(*) AS n FROM jobs", "summary")
+        nested = save(service, "FROM summary", "nested")
+        registry = service.sql_presets
+        select = SqlSource("report", nested.id)
+        direct = SqlSource("jobs", jobs.id)
+        plan = registry.plan((select, direct, direct))
+        assert len(plan.sources) == 1 and plan.queries[0].id == summary.id
+        assert registry.run(plan).outputs == (select.qualified, direct.qualified)
+        only = registry.plan((select,))
+        renamed = replace(only, queries=(*only.queries[:-1], replace(only.queries[-1], table_name="new_report")))
+        assert registry.run(renamed, reuse={direct.qualified}).outputs == ("memory.source.new_report",)
+        assert len(service.list_runs()) == 1
+        command_plan = replace(registry.plan((direct,)), sources=(replace(direct, table="alias_jobs"),))
+        assert registry.run(command_plan).outputs == ("memory.source.alias_jobs",)
+    finally:
+        service.close()
+
+
 def test_bounded_parallel_and_reuse(tmp_path, monkeypatch):
     service = DesktopService(build_config(tmp_path))
     try:
@@ -122,7 +207,7 @@ def test_bounded_parallel_and_reuse(tmp_path, monkeypatch):
             service.sql_presets.save(
                 replace(saved, sql="select * from combined", sources=(SqlSource("combined", saved.id),)))
         with pytest.raises(CdwError):
-            service.sql_presets.save(replace(saved, table_name="alpha"))
+            service.sql_presets.save(replace(saved, name="alpha"))
         original_rows = service.query_workspace(None, "from source.combined").result.rows
         service.sql_presets.save(replace(saved, sql="select missing from alpha", sources=(saved.sources[0],)))
         with pytest.raises(CdwError):
@@ -163,8 +248,31 @@ def test_collect_sql_only_and_context_edit(application, window, monkeypatch):
     assert page.sql_editor.toPlainText() == first.sql
     page.sql_editor.setPlainText("SELECT 3 AS n")
     dialog = SqlPresetDialog(page, page.sql_editor.toPlainText(), ())
-    assert dialog.table.placeholderText() == "query_result_2"
+    assert not hasattr(dialog, "table")
+    dialog.name.setText("not valid")
+    dialog._save()
+    assert dialog.feedback.text() and not dialog.result()
     dialog.deleteLater()
+
+
+def test_sql_preset_only_collected_under_alias_has_no_uncollected_row(application, window):
+    service = window.service
+    page = window.page(PageId.SQL)
+    preset = save(service, "SELECT 1 AS n", "summary")
+    registry = service.sql_presets
+    registry.run(registry.plan((SqlSource("alias_sql", preset.id),)))
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    tree = page.schema_tree
+    assert tree.groups[None].childCount() == 1
+    item = tree.preset_items[preset.id]
+    assert item is tree.collected["memory.source.alias_sql"]
+    assert item.text(0) == "SQL" and item.text(2) != "미수집"
+    run(service, preset)
+    page.refresh_presets(preset.id)
+    idle(application, window)
+    assert tree.groups[None].childCount() == 2
+    assert tree.preset_items[preset.id] is tree.collected[preset.qualified_table]
 
 
 def test_sql_preset_ui_and_manual_multi_selection(application, window):
@@ -181,13 +289,17 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
 
     def register(d):
         assert len(d.sources) == 2
-        d.name.setText("all hosts")
-        d.table.setText("all_hosts")
+        d.name.setText("all_hosts")
 
     modal(application, page.save_sql_button.click, SqlPresetDialog, register)
     idle(application, window)
     preset, = service.sql_presets.definitions().values()
     assert page.selected_preset_id == preset.id
+    tree = page.schema_tree
+    sources = ((first, "명령어"), (second, "명령어"), (preset, "SQL"))
+    for source, kind in sources:
+        item = tree.preset_items[source.id]
+        assert (item.text(0), item.text(2)) == (kind, "미수집")
     assert all(not s.parameters and not s.extra_arguments for s in preset.sources)
     page.sql_editor.clear()
     page.edit_button.click()
@@ -196,6 +308,7 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
     def collect(d):
         assert d.list.topLevelItemCount() == 2
         assert d.table.text() == "all_hosts"
+        d.table.clear()
         d.list.setCurrentItem(d.list.topLevelItem(1))
         assert d.stack.currentIndex() == 1
 
@@ -203,7 +316,10 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
     idle(application, window)
     assert len(service.list_runs()) == 2
     assert page.result_tabs.current_pane().snapshot.title == "all_hosts"
-    tree = page.schema_tree
+    updated = {table.name: format_time(table.updated_at) for table in tree.tables if table.updated_at}
+    for source, kind in sources:
+        item = tree.preset_items[source.id]
+        assert (item.text(0), item.text(2)) == (kind, updated[source.qualified_table])
     tree.setCurrentItem(tree.preset_items[first.id])
     tree.preset_items[second.id].setSelected(True)
     assert not page.drop_button.isEnabled() and not page.edit_button.isEnabled()
@@ -219,6 +335,7 @@ def test_sql_preset_ui_and_manual_multi_selection(application, window):
     idle(application, window)
     assert len(service.list_runs()) == 3
     assert "memory.source.another_table" in tree.collected
+    assert tree.collected["memory.source.another_table"].text(0) == "명령어"
 
 
 def test_aliases_independent_arguments_and_opt_in(application, window):
@@ -237,7 +354,6 @@ def test_aliases_independent_arguments_and_opt_in(application, window):
             assert not check.isChecked()
             check.setChecked(True)
         d.name.setText("summary")
-        d.table.setText("summary")
 
     modal(application, page.save_sql_button.click, SqlPresetDialog, register)
     idle(application, window)

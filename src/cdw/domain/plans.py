@@ -3,7 +3,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from cdw.domain.steps import PlanStep
-from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, TABLE_NAME_PATTERN, WriteMode
+from cdw.domain.sql_names import valid_name
+from cdw.domain.contracts import CdwError, DuplicatePolicy, ErrorCode, WriteMode
 from cdw.domain.parameters import extra_argv, valid_parameter_id
 from cdw.i18n import tr
 
@@ -63,7 +64,7 @@ class Destination:
     replace_empty: bool = False
 
     def __post_init__(self):
-        if (not isinstance(self.replace_empty, bool) or not Path(self.path).is_absolute() or not TABLE_NAME_PATTERN.fullmatch(self.table)
+        if (not isinstance(self.replace_empty, bool) or not Path(self.path).is_absolute() or not valid_name(self.table)
                 or not isinstance(self.mode, WriteMode)):
             raise ValueError(tr("dbfile.invalid"))
         if not isinstance(self.duplicate_policy, DuplicatePolicy):

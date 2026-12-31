@@ -12,7 +12,7 @@ from cdw.ui.result_tabs import PendingTab
 from cdw.ui.sql_presets import CopyPresetDialog, TaskInputsDialog
 from test_parameters import template
 from test_result_workflow_ui import PageId, application, idle, modal, query, window
-from test_sql_presets import save
+from test_sql_presets import command, run, save
 from test_table_schema import upload
 from test_task_plans import sources, save_task, sql_plan, wait_for
 
@@ -25,16 +25,49 @@ def test_copy_command_and_sql_presets(application, window):
         page.refresh_presets(original.id)
         idle(application, window)
         modal(application, page.schema_tree.copy_preset_requested.emit, CopyPresetDialog,
-              lambda dialog: dialog.name.setText(original.name + " 2"))
+              lambda dialog: None)
         idle(application, window)
         assert page.selected_preset_id != original.id
         definitions = service.sql_presets.definitions()
         get = service.get_preset if original is cmd else definitions.__getitem__
         copied = get(page.selected_preset_id)
         assert copied == replace(original, id=copied.id, table_name=original.table_name + "_copy",
-                                 name=original.name + " 2")
+                                 name=original.name + "_copy")
         assert get(original.id) == original
     assert not service.list_runs()
+
+
+def test_old_sheet_never_makes_task_from_reused_preset_name(application, window):
+    page, service = window.page(PageId.SQL), window.service
+    original = command(service, "jobs")
+    service.collect(original.id)
+    page.refresh_presets(original.id)
+    idle(application, window)
+    page._open_table(page.schema_tree.preset_items[original.id])
+    idle(application, window)
+    direct = page.result_tabs.current_pane()
+    derived = query(application, window, "SELECT hostname FROM memory.source.jobs")
+    assert page.make_task.isEnabled()
+    page.controller.delete_preset(original.id, original.qualified_table, expected=original)
+    idle(application, window)
+    replacement = save(service, "SELECT 42 AS unrelated", "jobs")
+    for collected in (False, True):
+        if collected:
+            run(service, replacement)
+        page.refresh_presets(replacement.id)
+        idle(application, window)
+        for pane in (direct, derived):
+            page.result_tabs.setCurrentWidget(pane)
+            assert not page.make_task.isEnabled() and page.send_task.isEnabled()
+            assert page.workspace_presets.preview_inputs(pane.snapshot.executed_sql) is None
+            page.sql_editor.setPlainText(pane.snapshot.executed_sql)
+            assert not page.save_sql_button.isEnabled() and not page.create_task_action.isEnabled()
+        page.sql_editor.setPlainText("SELECT * FROM jobs")
+        assert not page.create_task_action.isEnabled()
+    page._open_table(page.schema_tree.preset_items[replacement.id])
+    idle(application, window)
+    assert page.make_task.isEnabled()
+    assert page.result_tabs.current_pane().snapshot.result.columns == ("unrelated",)
 
 
 def test_task_source_arguments_per_alias(application, window):

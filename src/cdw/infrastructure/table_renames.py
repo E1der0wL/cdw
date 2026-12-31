@@ -108,9 +108,32 @@ class TableRenames:
             preset = SqlPreset.read(json.loads(raw))
             sources = tuple(replace(s, table=name, table_id=change.table_id)
                             if matches(asdict(s)) else s for s in preset.sources)
-            mapping = {a.parts: b.parts for a, b in zip(preset.sources, sources) if a != b}
-            if mapping:
-                _, sql = resolve_query(preset.sql, preset.sources, remap=mapping)
-                updated = replace(preset, sql=sql, sources=sources)
-                db.execute("UPDATE sql_presets SET definition=? WHERE id=?",
-                           (json.dumps(updated.to_dict(), ensure_ascii=False), key))
+            _rewrite_sources(db, preset, sources)
+
+
+def rename_preset_sources(db, identifier, old, new):
+    """Follow default names by ID in the same transaction as a preset rename."""
+    if old == new:
+        return
+    rows = db.execute("""
+        SELECT definition FROM sql_presets p
+        WHERE EXISTS (SELECT 1 FROM json_each(p.definition, '$.sources') s
+                      WHERE json_extract(s.value, '$.preset_id')=?
+                        AND json_extract(s.value, '$.table')=?)""", (identifier, old)).fetchall()
+    for raw, in rows:
+        preset = SqlPreset.read(json.loads(raw))
+        sources = tuple(replace(s, table=new) if s.preset_id == identifier and s.table == old else s
+                        for s in preset.sources)
+        _rewrite_sources(db, preset, sources)
+
+
+def _rewrite_sources(db, preset, sources):
+    mapping = {a.parts: b.parts for a, b in zip(preset.sources, sources, strict=True) if a != b}
+    if not mapping:
+        return
+    if len({s.parts for s in sources}) != len(sources):
+        raise CdwError(ErrorCode.PRESET_CONFLICT, preset.name)
+    _, sql = resolve_query(preset.sql, preset.sources, remap=mapping)
+    updated = replace(preset, sql=sql, sources=sources)
+    db.execute("UPDATE sql_presets SET definition=? WHERE id=?",
+               (json.dumps(updated.to_dict(), ensure_ascii=False), preset.id))

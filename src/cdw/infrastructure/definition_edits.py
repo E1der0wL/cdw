@@ -25,6 +25,7 @@ def require_current(connection, table: str, item):
         raise CdwError(ErrorCode.NOT_FOUND, tr("metadata.edit_conflict"))
     if row is not None and (not editing or item.edit_token[1] != _token(row[0])):
         raise CdwError(ErrorCode.EDIT_CONFLICT)
+    return row[0] if row is not None else None
 
 
 def check_removal(connection, table, identifier, expected):

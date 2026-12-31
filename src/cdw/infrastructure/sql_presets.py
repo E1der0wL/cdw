@@ -4,6 +4,7 @@ import json
 import duckdb
 
 from cdw.domain.contracts import CdwError, ErrorCode
+from cdw.domain.sql_names import unique_name
 from cdw.i18n import tr
 from cdw.infrastructure.duckdb_session import DuckDBSession, MEMORY_TARGET, transaction, qualified
 from cdw.infrastructure.plan_sql import query_body
@@ -195,7 +196,8 @@ def task_query(sql, available):
     names, remap, sources = set(), {}, []
     used, _ = resolve_query(sql, available, reserved=names)
     for item in used:
-        alias = _unique_name(item.table, names)
+        alias = unique_name(item.table, names, fallback="source_data")
+        names.add(alias)
         if item.path:
             source = PlanSource(alias, path=item.path, schema=item.schema, table=item.table, table_id=item.table_id)
         else:

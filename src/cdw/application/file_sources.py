@@ -5,11 +5,12 @@ from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.i18n import tr
 
 
-def bind_file_sources(sources, lookup, *, unused=None):
+def bind_file_sources(sources, lookup, *, required=None):
     catalogs = {}
     bound = []
     for source in sources:
-        if not source.path:
+        # Keep an inactive binding (including its table ID) untouched until it is used.
+        if not source.path or (required is not None and source.alias.casefold() not in required):
             bound.append(source)
             continue
         if source.path not in catalogs:
@@ -18,11 +19,6 @@ def bind_file_sources(sources, lookup, *, unused=None):
         catalog = catalogs[source.path]
         key = source.schema, source.table
         if key not in catalog:
-            # An unused branch is not part of the execution graph. Once activated,
-            # its previously unbound source must pass the same validation.
-            if not source.table_id and unused is not None and unused(source):
-                bound.append(source)
-                continue
             raise CdwError(ErrorCode.NOT_FOUND, tr("sqlpreset.missing").format(name=source.table))
         current = catalog[key]
         if current is None:

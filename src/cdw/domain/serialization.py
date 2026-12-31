@@ -49,9 +49,9 @@ def preset_from_dict(data: dict[str, Any]) -> Preset:
             raise CdwError(ErrorCode.INVALID_PRESET, UNSUPPORTED_VERSION_MESSAGE)
         if not isinstance(data["arguments"], list):
             raise CdwError(ErrorCode.INVALID_PRESET, INVALID_ARGUMENTS_MESSAGE)
-        if set(data) - {"parameters", "tokens"} != {
+        if set(data) - {"parameters", "tokens", "table_name"} != {
             "version", "id", "name", "executable", "arguments", "working_directory", "environment",
-            "output_format", "encoding", "csv_delimiter", "table_name", "parsing",
+            "output_format", "encoding", "csv_delimiter", "parsing",
         } or any("id" not in item for item in data.get("parameters", ())):
             raise CdwError(ErrorCode.INVALID_PRESET, INVALID_ARGUMENTS_MESSAGE)
         return Preset(
@@ -59,7 +59,7 @@ def preset_from_dict(data: dict[str, Any]) -> Preset:
             arguments=tuple(data["arguments"]), working_directory=data["working_directory"],
             environment=data["environment"], output_format=OutputFormat(data["output_format"]),
             encoding=data["encoding"], csv_delimiter=data["csv_delimiter"],
-            storage=StorageTarget(StorageMode.MEMORY, None), table_name=data["table_name"],
+            storage=StorageTarget(StorageMode.MEMORY, None), table_name=data.get("table_name", data["name"]),
             parsing=ParseSpec.from_dict(data["parsing"]),
             parameters=tuple(Parameter(**p) for p in data.get("parameters", ())),
             tokens=tuple(ArgumentToken(**t) for t in data.get("tokens", ())),

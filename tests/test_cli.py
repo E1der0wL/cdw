@@ -29,11 +29,14 @@ def workspace(tmp_path):
 def register(directory, *, memory=True):
     preset = make_preset(build_config(directory), memory=memory)
     preset_file = directory / "preset.json"
-    preset_file.write_text(json.dumps(preset_to_dict(preset)), encoding="utf-8")
+    definition = preset_to_dict(preset)
+    del definition["table_name"]
+    preset_file.write_text(json.dumps(definition), encoding="utf-8")
     outcome = invoke(directory, "register", str(preset_file))
     assert outcome.returncode == 0, outcome.stderr
     document = json.loads(outcome.stdout)
     assert document["id"] == preset.id
+    assert document["table_name"] == preset.name
     assert document["version"] == 3
     assert document["environment"] == {}
     return preset

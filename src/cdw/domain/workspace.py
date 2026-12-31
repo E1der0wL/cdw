@@ -71,6 +71,7 @@ class EditorSheet:
     grid: "Grid"
     # Stable across reloads, unlike the backing DuckDB snapshot.
     key: str = ""
+    preset_inputs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

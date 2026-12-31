@@ -160,6 +160,40 @@ def test_sql_to_task_draft_and_picker(application, window):
     assert page.sql_editor.toPlainText() == sql
 
 
+def test_automatic_names_and_explicit_collisions(application, window):
+    service = window.service
+    jobs = command(service, "jobs")
+    picker = SourcePicker(service.tasks, None, window, taken={"jobs", "jobs_2"})
+    for invalid in ("Bad alias", "jobs"):
+        picker.alias_edit.setText(invalid)
+        picker._run()
+        assert not picker.result() and picker.feedback.text()
+    picker.alias_edit.clear()
+    picker._run()
+    assert picker.selected().alias == "jobs_3"
+
+    page = window.page(PageId.SQL)
+    page.refresh_presets(jobs.id)
+    idle(application, window)
+    page.collect_button.click()
+    idle(application, window)
+    query(application, window, "SELECT hostname FROM memory.source.jobs LIMIT 1")
+    tabs = page.result_tabs
+    assert tabs.tabText(1) == "jobs_2"
+    assert query(application, window, "SELECT count(*) FROM jobs_2").current_result().rows == ((1,),)
+
+    def choose_name(dialog):
+        edit = dialog.findChild(CdwLineEdit)
+        for invalid in ("jobs", "jobs (2)", "9jobs"):
+            edit.setText(invalid)
+            dialog.submit_button.click()
+            assert dialog.isVisible() and dialog.feedback.text()
+        edit.setText("local_jobs")
+
+    modal(application, lambda: tabs.rename_sheet(1), ResultActionDialog, choose_name)
+    assert tabs.tabText(1) == "local_jobs"
+
+
 def test_draft_and_sheet_name(application, window):
     page = window.page(PageId.SQL)
     pane = query(application, window, "SELECT 1 AS id")

@@ -9,6 +9,7 @@ from qtpy.QtWidgets import QAbstractItemView, QStyle, QStyleOptionTab, QTabBar
 
 from cdw.domain.contracts import CdwError, ErrorCode
 from cdw.domain.sheets import blank
+from cdw.domain.sql_names import unique_name, valid_name
 from cdw.domain.workspace import EditorSheet, QuerySnapshot
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
@@ -32,6 +33,7 @@ class ResultTab(ResultTablePane):
     def __init__(self, snapshot, parent=None, *, theme=None):
         self.snapshot = snapshot
         self.sheet_key = snapshot.id
+        self.preset_inputs = ()
         super().__init__(snapshot.result, parent, theme=theme)
         self.view.set_embedded(True)
         self.editing = False
@@ -116,15 +118,14 @@ class QueryResultsTabs(CdwTabWidget):
 
     TAB_BAR = _ResultTabBar
     ATTACHED_TOP = True
-    UNTITLED_RESULT = tr('ui.pages.sql.text.result_section')
-    DUPLICATE_TITLE = "{title} ({number})"
+    UNTITLED_RESULT = "query_result"
 
     closeRequested = Signal(int)
     pendingChanged = Signal()
     added = Signal(object)
 
     def new_sheet(self, result=None, title=""):
-        name = tr("sheet.title") + (" · " + title if title else "")
+        name = f"sheet_{title}" if title else "sheet"
         pane = self.add_snapshot(QuerySnapshot(uuid4().hex, name, result or blank(), "", sheet=True))
         pane.view.setCurrentIndex(pane.proxy.index(0, 0))
         pane.view.setFocus()
@@ -171,7 +172,10 @@ class QueryResultsTabs(CdwTabWidget):
             name = edit.text().strip()
             used = {self.tabBar().tabData(i).casefold() for i in range(self.count())
                     if i != self.indexOf(pane) and self.tabBar().tabData(i)}
-            if not name or name.casefold() in used or "\0" in name:
+            if not valid_name(name):
+                dialog.feedback.setText(tr("sql.invalid_name"))
+                return
+            if name in used:
                 dialog.feedback.setText(tr("sheet.tab_used"))
                 return
             self.tabBar().setTabData(index, name)
@@ -187,14 +191,7 @@ class QueryResultsTabs(CdwTabWidget):
     def _available_label(self, title):
         # Tab data follows a moved tab and excludes its unsaved-edit marker.
         bar = self.tabBar()
-        used = {bar.tabData(index) for index in range(bar.count())}
-        label = title
-        number = 1
-        used = {s.casefold() for s in used if s}
-        while label.casefold() in used:
-            number += 1
-            label = self.DUPLICATE_TITLE.format(title=title, number=number)
-        return label
+        return unique_name(title, (bar.tabData(index) for index in range(bar.count())))
 
     def _remember_data(self):
         if pane := self.current_pane():
@@ -205,7 +202,7 @@ class QueryResultsTabs(CdwTabWidget):
 
     def editor_sheets(self, bindings=None):
         sheets = tuple(EditorSheet(self.tabBar().tabData(self.indexOf(p)), p.snapshot, p.source_model.grid,
-                                   p.sheet_key)
+                                   p.sheet_key, p.preset_inputs)
                        for p in self.data_panes() if self.tabBar().tabData(self.indexOf(p)))
         if bindings is None:
             return sheets

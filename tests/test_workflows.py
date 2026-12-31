@@ -213,13 +213,15 @@ def test_sql_is_a_single_select(service, sql):
 
 def test_unique_preset_name_and_storage_target(service):
     preset = service.save_preset(make_preset(service.config))
-    for duplicate in (replace(preset, id=str(uuid4()), table_name="another"),
-                      replace(preset, id=str(uuid4()), name="another")):
-        with pytest.raises(CdwError) as error:
-            service.save_preset(duplicate)
-        assert error.value.code is ErrorCode.PRESET_CONFLICT
-    edited = replace(preset, name="edited")
-    service.save_preset(edited)
+    with pytest.raises(CdwError) as error:
+        service.save_preset(replace(preset, id=str(uuid4()), table_name="another"))
+    assert error.value.code is ErrorCode.PRESET_CONFLICT
+    service.collect(preset.id, table_name="reserved")
+    with pytest.raises(CdwError) as error:
+        service.save_preset(replace(preset, id=str(uuid4()), name="reserved"))
+    assert error.value.code is ErrorCode.PRESET_CONFLICT
+    edited = service.save_preset(replace(preset, name="edited"))
+    assert edited.table_name == "edited"
     assert service.list_presets() == [edited]
 
 

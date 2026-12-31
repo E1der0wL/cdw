@@ -7,6 +7,7 @@ from qtpy.QtWidgets import QCompleter, QStyle, QStyledItemDelegate, QTextEdit
 
 from cdw.application.sql_assist import FUNCTIONS, KEYWORDS, SqlCatalog
 from cdw.i18n import tr
+from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import TextRole
 from cdw.ui.background import ServerAction
 from cdw.ui.widgets import CdwQueryEditor
@@ -26,14 +27,15 @@ class CompletionRows(QStyledItemDelegate):
         super().__init__(popup)
         self.theme = theme
         self.height = popup.fontMetrics().height() + theme.current.metric("gap_small")
-        self.tables = frozenset()
+        self.catalog = SqlCatalog({})
         self.labels = {
             "keyword": tr("sql.suggest.keyword"), "function": tr("sql.suggest.function"),
+            "source": tr("sql.suggest.source"), "sheet": tr("sql.suggest.sheet"),
             "column": tr("sql.suggest.column"), "table": tr("sql.suggest.table"),
         }
 
-    def prepare(self, popup, options, tables, available):
-        self.tables = tables
+    def prepare(self, popup, options, catalog, available):
+        self.catalog = catalog
         style = self.theme.current
         self.gap = style.metric("gap_small")
         self.meta_font = self.theme.font(TextRole.CAPTION)
@@ -55,8 +57,10 @@ class CompletionRows(QStyledItemDelegate):
         return QSize(1, self.height)
 
     def kind(self, text):
-        if text in self.tables:
-            return "table", "T"
+        if text in self.catalog.sheet_labels:
+            return "sheet", IconName.TABLE
+        if text in self.catalog.table_labels:
+            return ("source", IconName.DATABASE) if self.catalog.workspace else ("table", "T")
         if text in FUNCTIONS:
             return "function", "ƒ"
         return ("keyword", "K") if text in KEYWORDS else ("column", "C")
@@ -71,7 +75,7 @@ class CompletionRows(QStyledItemDelegate):
         if selected or option.state & QStyle.State_MouseOver:
             painter.fillRect(rect, QColor(colors["selection" if selected else "hover"]))
         badge = QRect(rect.x() + gap, rect.y() + gap // 2, self.badge, self.badge)
-        tint = QColor(colors["accent_text"] if kind in ("table", "column") else colors["muted"])
+        tint = QColor(colors["accent_text"] if kind in ("table", "column", "sheet") else colors["muted"])
         fill = QColor(tint)
         fill.setAlpha(36)
         painter.setPen(Qt.NoPen)
@@ -79,7 +83,10 @@ class CompletionRows(QStyledItemDelegate):
         painter.drawRoundedRect(badge, 3, 3)
         painter.setFont(self.meta_font)
         painter.setPen(tint)
-        painter.drawText(badge, Qt.AlignCenter, symbol)
+        if isinstance(symbol, IconName):
+            self.theme.icons.icon(symbol, tint.name(), centered=True).paint(painter, badge)
+        else:
+            painter.drawText(badge, Qt.AlignCenter, symbol)
         meta = rect.adjusted(0, 0, -gap, 0)
         painter.setPen(QColor(colors["muted"]))
         painter.drawText(meta, Qt.AlignRight | Qt.AlignVCenter, self.labels[kind])
@@ -116,9 +123,9 @@ class AssistedQueryEditor(CdwQueryEditor):
         self._version = 0
         self.textChanged.connect(self._invalidate)
 
-    def set_catalog(self, tables, *, ddl=False):
-        if tables != self.catalog.tables or ddl != self.catalog.ddl:
-            self.catalog = SqlCatalog(tables, ddl=ddl)
+    def set_catalog(self, tables, *, ddl=False, workspace=False):
+        if tables != self.catalog.tables or ddl != self.catalog.ddl or workspace != self.catalog.workspace:
+            self.catalog = SqlCatalog(tables, ddl=ddl, workspace=workspace)
             self.completer.popup().hide()
             self._invalidate()
 
@@ -177,7 +184,7 @@ class AssistedQueryEditor(CdwQueryEditor):
         available = screen.availableGeometry()
         gap = self.theme.current.metric("gap_small")
         rect.adjust(0, -gap, 0, gap)
-        rect.setWidth(self._rows.prepare(popup, options, self.catalog.table_labels, available.width() - 2 * gap))
+        rect.setWidth(self._rows.prepare(popup, options, self.catalog, available.width() - 2 * gap))
         self._suggestions.setStringList(options)
         popup.setCurrentIndex(self.completer.completionModel().index(0, 0))
         self.completer.complete(rect)

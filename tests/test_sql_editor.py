@@ -37,6 +37,46 @@ def helper(app, window, monkeypatch, kind, fill):
     return page.sql_editor.toPlainText()
 
 
+def test_long_drafts_debounce_off_thread_and_ignore_old_result(application, window, monkeypatch):
+    from threading import Event, get_ident
+    from test_task_plans import wait_for
+
+    page = window.page(PageId.SQL)
+    editor, status = page.sql_editor, page.readiness
+    owner = get_ident()
+    calls = []
+    started, release, finished = Event(), Event(), Event()
+    original = status._analyze
+
+    def analyze(sql):
+        calls.append((sql, get_ident()))
+        if "slow" in sql:
+            started.set()
+            release.wait(5)
+            finished.set()
+        return original(sql)
+
+    monkeypatch.setattr(status, "_analyze", analyze)
+    query_text = "SELECT 1 " + " " * status.IMMEDIATE_LIMIT
+    for n in range(5):
+        editor.setPlainText(query_text + f"-- {n}")
+    assert not calls and not page.save_sql_button.isEnabled() and page.query_button.isEnabled()
+    wait_for(page.save_sql_button.isEnabled)
+    assert len(calls) == 1 and calls[0][1] != owner and calls[0][0].endswith("-- 4")
+    page._update_helpers()
+    assert len(calls) == 1
+    try:
+        editor.setPlainText(query_text + "-- slow")
+        wait_for(started.is_set)
+        editor.setPlainText("SELECT * FROM missing")
+    finally:
+        release.set()
+    wait_for(finished.is_set)
+    QTest.qWait(100)
+    assert not page.save_sql_button.isEnabled() and not page.create_task_action.isEnabled()
+    assert not page.result_tabs.count()
+
+
 def test_workspace_helpers_chain_until_explicit_run(application, window, monkeypatch):
     page = window.page(PageId.SQL)
     original = query(application, window, "SELECT 42")
@@ -95,7 +135,7 @@ def test_manual_query_keeps_editor_focus(application, window):
 def test_workspace_joins_preset_and_attached_file(application, window, monkeypatch, tmp_path):
     page = window.page(PageId.SQL)
     service = window.service
-    preset = service.save_preset(replace(make_preset(service.config, memory=True), table_name="jobs",
+    preset = service.save_preset(replace(make_preset(service.config, memory=True), name="jobs",
         arguments=("-c", """print('[{"id": 1}, {"id": 2}]')""")))
     page.refresh_presets()
     idle(application, window)

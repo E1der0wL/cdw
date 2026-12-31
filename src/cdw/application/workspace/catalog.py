@@ -42,15 +42,18 @@ class WorkspaceCatalog:
     def tables(self):
         with self._lock:
             owners = self._owners.copy()
-        tables = self._store.workspace_tables(self._definitions.workspace_sources(include_updates=True))
+        sources = self._definitions.workspace_sources()
+        tables = self._store.workspace_tables(sources)
         if not owners:
             return tables
+        active = {s.id for s in sources}
         present = set()
         for i, table in enumerate(tables):
             if table.storage_mode == StorageMode.MEMORY and table.schema_name == SOURCE_SCHEMA:
                 key = table.display_name.casefold()
-                present.add(key)
-                if owner := owners.get(key):
+                owner = owners.get(key)
+                if owner in active:
+                    present.add(key)
                     tables[i] = replace(table, preset_id=owner)
         with self._lock:
             for key in owners.keys() - present:

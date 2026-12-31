@@ -13,14 +13,14 @@ from cdw.ui.context_menu import bind_rows
 from cdw.ui.controller import Operation
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import LayoutRole
-from cdw.ui.workspace_toolbar import (Toolbar, ToolbarActionEdit, ToolbarButton, ToolbarComboBox, ToolbarFieldButton,
-                                      ToolbarLineEdit, ToolDivider)
+from cdw.ui.schema_target import SchemaTargetBar
+from cdw.ui.workspace_toolbar import ToolbarButton, ToolbarComboBox
 from cdw.ui.draft_history import DraftHistory
 from cdw.ui.row_editor import RowActions
 from cdw.ui.schema_columns import SchemaColumns
 from cdw.ui.widgets import (
     CdwFileDialog, CdwHBoxLayout, CdwLabel,
-    CdwMenu, CdwMessageBox, CdwSectionHeading, CdwVBoxLayout, CdwWidget,
+    CdwMenu, CdwMessageBox, CdwVBoxLayout, CdwWidget,
 )
 
 
@@ -28,6 +28,33 @@ from cdw.ui.widgets import (
 class SchemaSources:
     current_pane: Callable
     tables: Callable
+
+
+def describe_changes(path, previous, schema, references):
+    lines = [tr("schema.change_target").format(path=path, table=previous.name)]
+    if previous.name != schema.name:
+        lines.append(tr("schema.change_name").format(old=previous.name, new=schema.name))
+        for kind, label in (("task", tr("pages.tasks.title")), ("sql", tr("sqlpreset.title"))):
+            names = [name for group, name in references if group == kind]
+            if names:
+                lines.append(f"{label} · {', '.join(names)}")
+        lines.append(tr("schema.rename_references"))
+    old = dict.fromkeys(c.name for c in previous.columns)
+    new = dict.fromkeys(c.name for c in schema.columns)
+    added, dropped = [n for n in new if n not in old], [n for n in old if n not in new]
+    if added:
+        lines.append(tr("schema.change_add").format(names=", ".join(added)))
+    if dropped:
+        lines.append(tr("schema.change_drop").format(names=", ".join(dropped)))
+    if previous.keys.unique_columns != schema.keys.unique_columns:
+        lines.append(tr("schema.change_keys").format(names=", ".join(schema.keys.unique_columns) or tr("schema.none")))
+    if previous.keys.key_match != schema.keys.key_match:
+        mode = tr("keys.all") if schema.keys.key_match == KeyMatch.ALL else tr("keys.any")
+        lines.append(tr("schema.change_match").format(mode=mode))
+    if previous.indexes != schema.indexes:
+        lines.append(tr("schema.change_indexes").format(names=", ".join(schema.indexes) or tr("schema.none")))
+    action = CdwMessageBox.Action.DROP_COLUMNS if dropped else CdwMessageBox.Action.APPLY_SCHEMA
+    return action, "\n".join(lines)
 
 
 class SchemaEditor(CdwWidget):
@@ -46,19 +73,24 @@ class SchemaEditor(CdwWidget):
         super().__init__(theme=theme)
         self._restoring = True
         self.body = CdwVBoxLayout(self, role=LayoutRole.FLUSH, theme=theme)
-        self.toolbar = Toolbar(theme=theme, role=LayoutRole.ROW, surface="schemaBar")
-        self.header = self.toolbar.row
+        self.grid = SchemaColumns(theme=theme)
+        self.toolbar = SchemaTargetBar(self.grid, theme=theme)
+        self.path_edit = self.toolbar.path_edit
+        self.name_edit = self.toolbar.name_edit
+        self.open_button = self.toolbar.open_button
+        self.create_button = self.toolbar.create_button
+        self.refresh_button = self.toolbar.refresh_button
+        self.heading_icon = self.toolbar.heading_icon
+        self.target_divider = self.toolbar.target_divider
+        self.toolbar.browse_requested.connect(self._browse)
+        self.toolbar.refresh_requested.connect(lambda: self.load_file(self.path_edit.text(), self.original.name))
         self.body.addWidget(self.toolbar)
         self.controller = controller
         self.service = controller.service
         self.sources = sources
         self.plan_columns = plan_columns
         self._pending = None
-        self._build_target()
         self._build_grid()
-        self.grid.horizontalHeader().geometriesChanged.connect(self._align_target)
-        self.grid.horizontalHeader().sectionResized.connect(self._section_resized)
-        self.theme.changed.connect(self._align_target)
         self.name_edit.textChanged.connect(self._record)
         self.match_combo.currentIndexChanged.connect(self._record)
         self.grid.draft_changed.connect(self._record)
@@ -76,71 +108,6 @@ class SchemaEditor(CdwWidget):
         if path:
             self.load_file(path)
 
-    def _build_target(self):
-        row = self.header
-        self.heading_icon = CdwLabel(theme=self.theme)
-        self.theme.changed.connect(self._refresh_icon)
-        self._refresh_icon(self.theme.current)
-        row.addWidget(self.heading_icon)
-        self.heading = CdwSectionHeading(tr("dbfile.file"), theme=self.theme)
-        row.addWidget(self.heading)
-        self.create_button = ToolbarFieldButton(tr("schema.create"), icon=IconName.ADD, theme=self.theme)
-        self.refresh_button = ToolbarFieldButton(tr("common.refresh"), icon=IconName.REFRESH, theme=self.theme)
-        self.path_edit = ToolbarActionEdit(action_text=tr("schema.open"), action_icon=IconName.FOLDER, theme=self.theme)
-        self.path_edit.setAccessibleName(tr("dbfile.file"))
-        self.open_button = self.path_edit.action_button
-        self.path_edit.setReadOnly(True)
-        self.path_edit.setPlaceholderText(tr("schema.destination"))
-        row.addWidget(self.path_edit)
-        row.addWidget(self.create_button)
-        row.addWidget(self.refresh_button)
-        self.target_divider = ToolDivider(theme=self.theme)
-        row.addWidget(self.target_divider)
-        self.open_button.clicked.connect(lambda: self._browse(False))
-        self.create_button.clicked.connect(lambda: self._browse(True))
-        self.refresh_button.clicked.connect(lambda: self.load_file(self.path_edit.text(), self.original.name))
-
-        self.name_edit = ToolbarLineEdit(theme=self.theme)
-        self.name_edit.setAccessibleName(tr("schema.name"))
-        self.name_edit.setPlaceholderText(tr("schema.name"))
-        self.save_button = ToolbarButton(tr("schema.apply"), IconName.CHECK, theme=self.theme)
-        self.save_button.setEnabled(False)
-        row.addWidget(self.name_edit, 1)
-        self.save_button.clicked.connect(self._save)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._align_target()
-
-    def _section_resized(self, column, before, after):
-        if column == self.grid.TYPE:
-            self._align_target()
-
-    def _align_target(self):
-        style = self.theme.current
-        border = style.metric("border")
-        wide = self.width() >= style.metric("control_height") * 24
-        for widget in (self.heading_icon, self.heading):
-            widget.setVisible(wide)
-        # Center the database icon over Select All and end the name field at the last check mark.
-        check = style.metric("check_size")
-        left = (self.grid.batch.box_width - (style.metric("icon") if wide else check)) // 2
-        right = (self.grid.columnWidth(self.grid.INDEX) - check) // 2
-        scrollbar = self.grid.verticalScrollBar()
-        if scrollbar.isVisibleTo(self.grid):
-            right += scrollbar.width()
-        self.header.setContentsMargins(left, 0, right, 0)
-        # Use the unscrolled column boundary so a horizontal pan never moves the form.
-        header = self.grid.horizontalHeader()
-        boundary = header.x() + header.sectionPosition(self.grid.DEFAULT) - border
-        start = boundary + self.target_divider.width() // 2 + self.header.spacing()
-        self.name_edit.setMaximumWidth(max(3 * style.metric("control_height"), self.grid.width() - right - start))
-
-    def _refresh_icon(self, style):
-        size = style.metric("icon")
-        icon = self.theme.icons.icon(IconName.DATABASE, style.colors["muted"])
-        self.heading_icon.setPixmap(icon.pixmap(size, size))
-
     def _column_menu(self, row):
         tools = self.row_actions
         return [tools.add, tools.up, tools.down, None, tools.remove] if row >= 0 else [tools.add]
@@ -154,7 +121,6 @@ class SchemaEditor(CdwWidget):
     def _build_grid(self):
         self.actions = CdwWidget(theme=self.theme)
         row = CdwHBoxLayout(self.actions, role=LayoutRole.SECTION_HEADER, theme=self.theme)
-        self.grid = SchemaColumns(theme=self.theme)
         self.row_actions = RowActions(row, theme=self.theme, add=self.grid.add_column,
                                       remove=self.grid.remove_selected, move=self.grid.move_selected, batch=True,
                                       add_label=tr("schema.add_column"))
@@ -174,6 +140,9 @@ class SchemaEditor(CdwWidget):
         row.addLayout(match)
         bind_rows(self.grid, self._column_menu)
         row.addWidget(self.import_button)
+        self.save_button = ToolbarButton(tr("schema.apply"), IconName.CHECK, theme=self.theme)
+        self.save_button.setEnabled(False)
+        self.save_button.clicked.connect(self._save)
         row.addWidget(self.save_button)
         self.body.addWidget(self.grid, 1)
         self.grid.keys_changed.connect(self._key_state)
@@ -306,9 +275,7 @@ class SchemaEditor(CdwWidget):
         self._restoring = True
         self.original = schema
         self.target_key = (Path(self.path_edit.text()).resolve(), schema.name.casefold()) if schema else None
-        self.open_button.setVisible(schema is None)
-        self.create_button.setVisible(schema is None)
-        self.refresh_button.setVisible(schema is not None)
+        self.toolbar.set_existing(schema is not None)
         self.name_edit.setText(schema.name if schema else "")
         self._imported_name = ""
         self.import_button.setVisible(schema is None)
@@ -424,30 +391,10 @@ class SchemaEditor(CdwWidget):
 
     def _confirm_changes(self, schema):
         previous = self.original
-        lines = [tr("schema.change_target").format(path=self.path_edit.text(), table=previous.name)]
-        if previous.name != schema.name:
-            lines.append(tr("schema.change_name").format(old=previous.name, new=schema.name))
-            refs = self.service.table_references(self.path_edit.text(), previous.name)
-            for kind, label in (("task", tr("pages.tasks.title")), ("sql", tr("sqlpreset.title"))):
-                names = [name for group, name in refs if group == kind]
-                if names:
-                    lines.append(f"{label} · {', '.join(names)}")
-            lines.append(tr("schema.rename_references"))
-        old, new = [c.name for c in previous.columns], [c.name for c in schema.columns]
-        added, dropped = [n for n in new if n not in old], [n for n in old if n not in new]
-        if added:
-            lines.append(tr("schema.change_add").format(names=", ".join(added)))
-        if dropped:
-            lines.append(tr("schema.change_drop").format(names=", ".join(dropped)))
-        if previous.keys.unique_columns != schema.keys.unique_columns:
-            lines.append(tr("schema.change_keys").format(names=", ".join(schema.keys.unique_columns) or tr("schema.none")))
-        if previous.keys.key_match != schema.keys.key_match:
-            mode = tr("keys.all") if schema.keys.key_match == KeyMatch.ALL else tr("keys.any")
-            lines.append(tr("schema.change_match").format(mode=mode))
-        if previous.indexes != schema.indexes:
-            lines.append(tr("schema.change_indexes").format(names=", ".join(schema.indexes) or tr("schema.none")))
-        action = CdwMessageBox.Action.DROP_COLUMNS if dropped else CdwMessageBox.Action.APPLY_SCHEMA
-        return CdwMessageBox.question(self, action, "\n".join(lines)) == CdwMessageBox.Yes
+        path = self.path_edit.text()
+        refs = self.service.table_references(path, previous.name) if previous.name != schema.name else ()
+        action, message = describe_changes(path, previous, schema, refs)
+        return CdwMessageBox.question(self, action, message) == CdwMessageBox.Yes
 
     def _save(self):
         if self.controller.busy:

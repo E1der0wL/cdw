@@ -29,17 +29,11 @@ class PresetTab(CdwWidget):
 
 
 class CommandTab(PresetTab):
-    DEFAULT_TABLE = "command_result"
-
     def __init__(self, preset, *, theme):
         super().__init__(theme=theme)
         self.command_edit = CommandTokenEdit(theme=theme)
         self.fields = CommandFields(self.form, theme, editor=self.command_edit)
         self.cwd_edit = self.fields.cwd_edit
-        self.table_edit = CdwLineEdit(preset.table_name if preset else self.DEFAULT_TABLE, theme=self.theme)
-        self.table_edit.setObjectName("table_name")
-        self.table_edit.setAccessibleDescription(tr("ui.preset_dialog.labels.storage_help"))
-        self.form.addRow(tr("ui.preset_dialog.labels.table"), self.table_edit)
         self.environment_editor = EnvironmentEditor(theme=self.theme)
         self.content.addWidget(self.environment_editor, 1)
         if preset:

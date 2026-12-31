@@ -7,7 +7,7 @@ from pathlib import Path
 
 from qtpy.QtWidgets import QSizePolicy
 
-from cdw.domain.contracts import TABLE_NAME_PATTERN
+from cdw.domain.sql_names import valid_name
 from cdw.domain.workspace import DEFAULT_EXPORT_DELIMITER, ExportFormat, validate_delimiter
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import DialogSize, LayoutRole, TextRole
@@ -33,7 +33,7 @@ TEXT = {
 
 def suggested_name(title):
     name = FILENAME_UNSAFE.sub("_", title).strip("_").lower()
-    if not TABLE_NAME_PATTERN.fullmatch(name):
+    if not valid_name(name):
         name = DEFAULT_RESULT_NAME
     return name
 

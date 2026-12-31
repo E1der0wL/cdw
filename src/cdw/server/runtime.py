@@ -13,6 +13,7 @@ from cdw.domain.remote import RemoteApi
 from cdw.domain.workspace import QuerySnapshot
 from cdw.domain.schedules import WorkflowRunState
 from cdw.infrastructure.database_worker import DatabaseWorker
+from cdw.infrastructure.plan_engine import build_plan_engine
 from cdw.infrastructure.schedule_repository import ScheduleRepository
 from cdw.i18n import tr
 from cdw.server.jobs import JobQueue, utc_now
@@ -37,7 +38,9 @@ class Runtime:
         self._stopping = threading.Event()
         self.service = ApplicationService(config, store=DatabaseWorker())
         self._results = SessionResults(lambda key: self.service.release_result(key))
-        self.tasks = TaskService(config, database=self.service.database, metadata=self.service.metadata)
+        engine = build_plan_engine(self.service.metadata, config)
+        self.tasks = TaskService(config, database=self.service.database, metadata=self.service.metadata,
+                                 plan_engine=engine)
         self.schedules = None
         self._queue = JobQueue(self._results, self.service.interrupt_query, workers=self.JOB_WORKERS,
                                limit=self.MAX_PENDING_JOBS, retained=self.RETAINED_JOBS)

@@ -13,6 +13,7 @@ from cdw.config import DEFAULT_HISTORY_LIMIT
 from cdw.infrastructure import sql_presets as sql_resolver
 from cdw.infrastructure.database_worker import DatabaseWorker
 from cdw.infrastructure.metadata_database import MetadataDatabase
+from cdw.infrastructure.plan_engine import build_plan_engine
 from cdw.infrastructure.schedule_repository import ScheduleRepository
 from cdw.server.client import ServerClient
 
@@ -82,8 +83,9 @@ class DesktopService(ApplicationService):
     def __init__(self, config, *, runner=None, parser=None):
         database = MetadataDatabase(config.metadata_database)
         super().__init__(config, database=database, store=DatabaseWorker(), runner=runner, parser=parser)
+        engine = build_plan_engine(self.metadata, config, self._store, runner=self._runner, parser=self._parser)
         self.tasks = TaskService(config, database=database, metadata=self.metadata, file_store=self._store,
-                                 command_runner=self._runner, parser=self._parser)
+                                 plan_engine=engine)
         local = SchedulingService(repository=ScheduleRepository(database), get_task=self.tasks.get_task)
         self.schedules = DesktopSchedules(local, ServerClient(config))
         self._interactive = InteractiveTasks(self, self.tasks, Reservations())

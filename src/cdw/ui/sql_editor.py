@@ -4,6 +4,7 @@ from qtpy.QtGui import QTextCursor
 from qtpy.QtWidgets import QSizePolicy
 
 from cdw.domain.calculations import Calculation, CalculationSchema
+from cdw.domain.sql_names import unique_name
 from cdw.i18n import tr
 from cdw.ui.design.icons import IconName
 from cdw.ui.design.spec import ButtonVariant, LayoutRole, TextRole
@@ -11,16 +12,6 @@ from cdw.ui.sql_tools.dialog import KINDS, StepDialog
 from cdw.ui.query_assist import AssistedQueryEditor
 from cdw.ui.widgets import CdwHBoxLayout, CdwIconButton, CdwLabel, CdwMenu, CdwSectionSplitter, CdwVBoxLayout, CdwWidget
 from cdw.ui.workspace_toolbar import AttachedToolbar
-
-
-def unique_name(label, names):
-    used = {name.casefold() for name in names}
-    name = label
-    number = 1
-    while name.casefold() in used:
-        number += 1
-        name = f"{label} {number}"
-    return name
 
 
 def change_reference(steps, old, new):
@@ -126,7 +117,7 @@ class SqlEditorPanel(CdwWidget):
 
     def prepare(self, kind, schemas, base, *, right=None, reserved=(), labels=None, on_register=None):
         taken = [*schemas, *reserved]
-        names = {key: unique_name(title, taken) for key, title in KINDS.items()}
+        names = {key: unique_name(f"step_{key}", taken) for key in KINDS}
         initial = dict(name=names[kind], input=base)
         if right in schemas and right != base:
             initial["right"] = right
@@ -166,7 +157,7 @@ class SqlEditorPanel(CdwWidget):
             previous = self._chain[1]
             helper = change_reference([draft[-1]], draft[0]["name"], previous[-1]["name"])[0]
             names = [*reserved, *(step["name"] for step in previous)]
-            helper["name"] = unique_name(KINDS[helper["kind"]], names)
+            helper["name"] = unique_name("step_" + helper["kind"], names)
             draft = [*previous, helper]
         generated = render(draft)
         self._chain = generated, draft

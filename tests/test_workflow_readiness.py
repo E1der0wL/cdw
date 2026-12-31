@@ -311,7 +311,7 @@ def test_active_sheet_and_current_query_have_distinct_priority(application, wind
     page.sql_editor.setPlainText(sql)
     page.tools.configure("sort")
     idle(application, window)
-    assert observed[-1][0] == tr("plan.current_sql")
+    assert observed[-1] == ("current_sql", tr("plan.current_sql"))
 
 
 def test_source_preview_and_task_output_are_independent(application, window, sources, monkeypatch):

@@ -7,9 +7,10 @@ import shlex
 from cdw.config import DEFAULT_CSV_DELIMITER
 from cdw.domain.calculations import Calculation
 from cdw.domain.command_line import InvalidCommandLine, split_arguments
-from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget
+from cdw.domain.contracts import OutputFormat, Preset, StorageMode, StorageTarget, checked_name
 from cdw.domain.parameters import ArgumentToken, Parameter
 from cdw.domain.parsing import ColumnCountMode, DelimiterMode, ListSpec, ParseSpec
+from cdw.domain.sql_names import valid_name
 from cdw.domain.value_mappings import ValueMapping
 from cdw.i18n import tr
 from cdw.ui.formatting import TEMPORAL_LABELS
@@ -175,17 +176,18 @@ class PresetInputs:
     environment: dict[str, str]
     encoding: str
     parsing: ParsingInputs
-    table: str
 
     def build(self, preset_id: str, *, preview: bool = False) -> Preset:
         command = self.command if isinstance(self.command, TokenCommand) else TokenCommand((self.command,))
         argv, parameters, tokens = command.parse()
         parsing, delimiter = self.parsing.resolve()
+        name = self.name.strip()
+        name = "preview" if preview and not valid_name(name) else checked_name(name)
         return Preset(
-            id=preset_id, name=self.name.strip() or (tr("collection.preset.preview") if preview else ""),
+            id=preset_id, name=name,
             executable=argv[0], arguments=argv[1:], working_directory=self.directory.strip() or None,
             environment=self.environment, output_format=self.parsing.output_format,
             encoding=self.encoding.strip(), csv_delimiter=delimiter,
-            storage=StorageTarget(StorageMode.MEMORY, None), table_name=self.table.strip(),
+            storage=StorageTarget(StorageMode.MEMORY, None), table_name=name,
             parsing=parsing, parameters=parameters, tokens=tokens,
         )

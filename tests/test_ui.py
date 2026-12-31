@@ -131,7 +131,7 @@ def test_command_line_quotes_and_literal_arguments_survive_edit(application, tmp
     service = ApplicationService(build_config(tmp_path))
     dialog = PresetEditor(service)
     try:
-        dialog.name_edit.setText("quoted command")
+        dialog.name_edit.setText("quoted_command")
         dialog.cwd_edit.setText(str(tmp_path))
         dialog.command_edit.setText(r'''"C:\Program Files\tool.exe" --label "two words" '한 글' "" #tag | $HOME''')
         dialog.save_button.click()
@@ -254,9 +254,9 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
     dialog = PresetEditor(service)
     dialog.show()
     try:
-        dialog.name_edit.setText("CSV collection")
+        dialog.name_edit.setText("parsed_commands")
         labels = {label.text() for label in dialog.command.findChildren(QLabel)}
-        assert tr("ui.preset_dialog.labels.table") in labels
+        assert tr("ui.preset_dialog.labels.table") not in labels
         assert tr("ui.preset_dialog.labels.timeout") not in labels
         assert tr("ui.preset_dialog.labels.output") not in labels
         dialog.infer_types_combo.setCurrentIndex(dialog.infer_types_combo.findData("strings"))
@@ -264,10 +264,10 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == [
             tr("collection.preset.command_tab"), tr("collection.preset.parsing_tab")]
         assert not dialog.command_page.findChildren(CdwComboBox)
-        assert all(widget.isVisible() for widget in (dialog.command_edit, dialog.cwd_edit, dialog.table_edit, dialog.environment_editor))
+        assert all(widget.isVisible() for widget in (dialog.command_edit, dialog.cwd_edit, dialog.environment_editor))
         dialog.command_edit.setText(f'''"{sys.executable}" -c "print('host,count\\nalpha,2\\nbeta,3')"''')
         dialog.cwd_edit.clear()
-        dialog.table_edit.setText("parsed_commands")
+        assert not hasattr(dialog.command, "table_edit")
         environment = dialog.environment_editor
         assert environment.find_bar.isHidden() and environment.find_button.isVisible()
         headings = [label for label in dialog.command_page.findChildren(CdwLabel) if label.text() == "환경변수"]
@@ -297,7 +297,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         environment.table.selectRow(removed)
         QTest.mouseClick(environment.remove_button, Qt.LeftButton)
         assert "CDW_REMOVE_IN_DIALOG" not in environment.environment()
-        assert not hasattr(dialog, "storage") and dialog.command.isAncestorOf(dialog.table_edit)
+        assert not hasattr(dialog, "storage") and not hasattr(dialog, "table_edit")
         QTest.mouseClick(dialog.preview_button, Qt.LeftButton)
         deadline = time.monotonic() + 10
         while dialog._preview_busy and time.monotonic() < deadline:
@@ -318,6 +318,7 @@ def test_registration_previews_real_output_and_saves_the_edited_environment(appl
         QTest.mouseClick(dialog.save_button, Qt.LeftButton)
         preset = dialog.saved_preset
         assert preset is not None, dialog.feedback.text()
+        assert preset.name == preset.table_name == "parsed_commands"
         assert preset.command.execution is None and preset.storage.mode is StorageMode.MEMORY
         assert preset.command.mode is CommandMode.DIRECT
         assert preset.executable == sys.executable
@@ -387,7 +388,7 @@ def test_rules_json_editor_validates_and_saves_a_copy(application, tmp_path, mon
 def test_json_unit_rules_preview_and_collect_locally(application, desktop_service):
     dialog = PresetEditor(desktop_service)
     path = str(Path(__file__).resolve().parents[1] / "docs" / "units.example.json")
-    dialog.name_edit.setText("unit rules")
+    dialog.name_edit.setText("unit_rules")
     dialog.command_edit.setText(f'''"{sys.executable}" -c "print('size\\n1m\\n10 MB\\n-\\nN/A\\nunknown' + '\\n2kb'*7)"''')
     dialog.show()
     try:
@@ -450,7 +451,7 @@ def test_json_unit_rules_preview_and_collect_locally(application, desktop_servic
         saved = desktop_service.get_preset(dialog.saved_preset.id)
         assert saved.parsing.null_on_mismatch and Path(saved.parsing.unit_rules_path) == Path(path)
         desktop_service.collect(saved.id)
-        assert desktop_service.query(saved.id, "SELECT * FROM source.command_result").rows == (
+        assert desktop_service.query(saved.id, "SELECT * FROM source.unit_rules").rows == (
             (1000,), (10000,), (0,), (None,), (None,)) + ((2,),) * 7
         reopened = PresetEditor(desktop_service, saved)
         assert reopened._candidate() == saved
@@ -522,7 +523,7 @@ def test_value_mappings_reparse_preview_and_persist_locally(application, desktop
         assert reopened._candidate() == saved
         reopened.close()
         desktop_service.collect(saved.id)
-        assert desktop_service.query(saved.id, "SELECT * FROM source.command_result").rows == expected
+        assert desktop_service.query(saved.id, "SELECT * FROM source.mapped").rows == expected
     finally:
         dialog.close()
         application.processEvents()
@@ -594,7 +595,7 @@ def test_click_preview_header_retypes_cached_output_and_persists_by_name(applica
         assert reopened._candidate() == preset
         reopened.close()
         desktop_service.collect(preset.id)
-        assert desktop_service.query(preset.id, "SELECT * FROM source.command_result").rows == (("001", 60), ("003", 120))
+        assert desktop_service.query(preset.id, "SELECT * FROM source.manual").rows == (("001", 60), ("003", 120))
         assert marker.read_text() == "xx"
     finally:
         dialog.close()
@@ -618,7 +619,7 @@ def test_data_edit_reports_load_error_then_opens_and_saves(application, desktop_
         dialog = window.page(PageId.SQL).editor
         if isinstance(dialog, PresetEditor):
             opened.append(dialog.original.id)
-            dialog.name_edit.setText("Renamed inventory")
+            dialog.name_edit.setText("renamed_inventory")
             QTest.mouseClick(dialog.save_button, Qt.LeftButton)
         if dialog and dialog.isVisible():
             dialog.reject()
@@ -635,8 +636,8 @@ def test_data_edit_reports_load_error_then_opens_and_saves(application, desktop_
         wait_idle(application, window)
         assert opened == [preset.id]
         assert page.selected_preset_id == preset.id
-        assert page.schema_tree.currentItem().text(1) == "Renamed inventory"
-        assert desktop_service.get_preset(preset.id).name == "Renamed inventory"
+        assert page.schema_tree.currentItem().text(1) == "renamed_inventory"
+        assert desktop_service.get_preset(preset.id).name == "renamed_inventory"
     finally:
         window.close()
         application.processEvents()
@@ -659,7 +660,6 @@ def test_user_registers_collects_and_queries(application, desktop_service, monke
             dialog.cwd_edit.clear()
             dialog.environment_editor.load_environment(preset.environment)
             dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(OutputFormat.JSON))
-            dialog.table_edit.setText(preset.table_name)
             if os.environ.get("CDW_CAPTURE_DIR"):
                 directory = Path(os.environ["CDW_CAPTURE_DIR"])
                 directory.mkdir(parents=True, exist_ok=True)

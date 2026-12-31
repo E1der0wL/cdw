@@ -71,7 +71,7 @@ def wait_until(predicate, *, timeout=WAIT_SECONDS):
 
 def preset_for(directory):
     storage = StorageTarget(StorageMode.MEMORY, None)
-    return Preset("preset", "Actual command", sys.executable, ("-c", COLLECT_PROGRAM),
+    return Preset("preset", "collected", sys.executable, ("-c", COLLECT_PROGRAM),
                   str(directory), dict(os.environ), OutputFormat.CSV, "utf-8", ",", storage,
                   "collected", parsing=ParseSpec(default_rules=True))
 

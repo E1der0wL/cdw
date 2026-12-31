@@ -5,7 +5,6 @@ from __future__ import annotations
 from cdw.i18n import tr
 
 import codecs
-import re
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -16,9 +15,8 @@ from cdw.branding import APP_NAME
 from cdw.domain.filtering import ColumnKind
 from cdw.domain.parameters import ArgumentToken, Parameter, expand, extra_argv, validate_template
 from cdw.domain.parsing import ColumnUnit, ParseSpec, validate_csv_delimiter
-from cdw.domain.sql_names import MEMORY_STORAGE_KEY, SOURCE_SCHEMA, source_table_name
+from cdw.domain.sql_names import MEMORY_STORAGE_KEY, SOURCE_SCHEMA, source_table_name, valid_name
 
-TABLE_NAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 VALIDATION_MESSAGES = {
     "execution": tr('domain.contracts.validation_messages.execution'),
     "preview": "preview_rows must be a positive integer",
@@ -230,6 +228,18 @@ class CommandSpec:
         object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
 
 
+def checked_name(name: str) -> str:
+    if not valid_name(name):
+        raise CdwError(ErrorCode.INVALID_PRESET, tr("sql.invalid_name"))
+    return name
+
+
+def preset_for_registration(preset):
+    """Only a collection may override the table derived from a preset's name."""
+    checked_name(preset.name)
+    return preset if preset.table_name == preset.name else replace(preset, table_name=preset.name)
+
+
 def validate_definition_identity(identifier: str, name: str) -> str:
     if any(not isinstance(value, str) or "\0" in value for value in (identifier, name)):
         raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["strings"])
@@ -306,7 +316,7 @@ class Preset(EditableDefinition):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["modes"])
         if not isinstance(self.storage, StorageTarget):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["storage_type"])
-        if not TABLE_NAME_PATTERN.fullmatch(self.table_name):
+        if not valid_name(self.table_name):
             raise CdwError(ErrorCode.INVALID_PRESET, VALIDATION_MESSAGES["table"])
         if not isinstance(self.parsing, ParseSpec):
             raise CdwError(ErrorCode.INVALID_PRESET, tr("collection.parse.invalid_spec"))

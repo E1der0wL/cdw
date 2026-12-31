@@ -5,11 +5,33 @@ from pathlib import Path
 import re
 
 
+MAX_NAME_LENGTH = 63
 MEMORY_STORAGE_KEY = ":memory:"
 MEMORY_CATALOG = "memory"
 SOURCE_SCHEMA = "source"
 FILE_CATALOG_PREFIX = "db_"
 _SIMPLE_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def valid_name(name: object) -> bool:
+    return isinstance(name, str) and len(name) <= MAX_NAME_LENGTH and _SIMPLE_IDENTIFIER.fullmatch(name) is not None
+
+
+def unique_name(label, names=(), *, fallback="query_result"):
+    """Generate a SQL name. Explicit user input must be validated, never rewritten."""
+    used = {name.casefold() for name in names if name}
+    base = label.lower()
+    if not _SIMPLE_IDENTIFIER.fullmatch(base):
+        base = re.sub(r"[^a-z0-9_]+", "_", base).strip("_")
+        if not base or base[0].isdigit():
+            base = fallback
+    candidate = base[:MAX_NAME_LENGTH]
+    number = 1
+    while candidate in used:
+        number += 1
+        suffix = f"_{number}"
+        candidate = base[:MAX_NAME_LENGTH - len(suffix)] + suffix
+    return candidate
 
 
 def catalog_name(storage_key: str) -> str:

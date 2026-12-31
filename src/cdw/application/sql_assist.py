@@ -56,7 +56,8 @@ def _aliases(tokens):
 class SqlCatalog:
     """Keys are (alias,) in a task or (database, schema, table) in the workspace."""
 
-    def __init__(self, tables, *, ddl=False):
+    def __init__(self, tables, *, ddl=False, workspace=False):
+        self.workspace = workspace
         self.ddl = ddl
         self.keywords = ("CREATE TABLE", "ALTER TABLE", "ADD COLUMN", "DROP COLUMN", "CREATE INDEX",
                          "ON", "DEFAULT", "PRIMARY KEY", "NOT NULL") if ddl else KEYWORDS
@@ -66,6 +67,8 @@ class SqlCatalog:
         self._short = {path for path, _, _ in self._paths if len(path) == 1}
         self.table_labels = frozenset(display_qualified(*parts) if len(parts) == 3 else _identifier(parts[0])
                                       for parts in tables)
+        self.sheet_labels = frozenset(_identifier(parts[0]) for parts in tables
+                                      if workspace and len(parts) == 1)
         # Many files expose the same schema. Deduplicate once per catalog update.
         self._columns = tuple(dict.fromkeys(name for fields in tables.values() for name in fields))
 

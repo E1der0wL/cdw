@@ -6,7 +6,9 @@ from typing import Callable
 from cdw.application.ports import CommandRunner, OutputReader
 from cdw.application.preview import PreviewReader
 from cdw.application.collection import CollectionService
-from cdw.domain.contracts import CdwError, CollectionPreview, CollectionResult, ErrorCode, Preset, Progress, StorageMode
+from cdw.domain.contracts import (
+    CdwError, CollectionPreview, CollectionResult, ErrorCode, Preset, Progress, StorageMode, preset_for_registration,
+)
 from cdw.i18n import tr
 
 
@@ -39,6 +41,7 @@ class PresetService:
         return self._preview.reinterpret(preset, previous)
 
     def save_preset(self, preset: Preset) -> Preset:
+        preset = preset_for_registration(preset)
         if preset.storage.mode != StorageMode.MEMORY:
             raise CdwError(ErrorCode.INVALID_PRESET)
         self._parser.load_rules(preset)

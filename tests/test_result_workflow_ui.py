@@ -129,7 +129,7 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     sql = "SELECT hostname, cpu_percent, memory_percent, status FROM source.host_inventory"
     first = window.page(PageId.SQL).result_tabs.current_pane()
     second = query(application, window, sql)
-    assert [window.page(PageId.SQL).result_tabs.tabText(i) for i in range(2)] == ["host_inventory", "host_inventory (2)"]
+    assert [window.page(PageId.SQL).result_tabs.tabText(i) for i in range(2)] == ["host_inventory", "host_inventory_2"]
     assert first is not second and first.source_model.rowCount() == second.source_model.rowCount() == 5
     root = window.page(PageId.SQL).schema_tree.topLevelItem(0)
     assert root.text(0) == "메모리" and root.text(1) == "프리셋"
@@ -197,7 +197,7 @@ def test_tabs_filter_share_edit_and_task_round_trip(application, window, tmp_pat
     saved = query(application, window, check)
     assert saved.current_result().rows[0][3] != "edited"
     page.result_tabs.setCurrentWidget(second)
-    assert page.result_tabs.tabText(2) == "host_inventory (3)"
+    assert page.result_tabs.tabText(2) == "host_inventory_3"
 
     # The chooser gets the definition from the real task page's persisted repository.
     program = "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); print('task-rows:'+','.join(r[0] for r in d['rows']), d['rows'][0][3])"
@@ -425,7 +425,7 @@ def test_closed_tab_frees_result_and_reuses_lowest_available_label(application, 
     base = tabs.tabText(0)
     middle = query(application, window, sql)
     last = query(application, window, sql)
-    assert tabs.tabText(2) == f"{base} (3)"
+    assert tabs.tabText(2) == f"{base}_3"
     identifier = middle.snapshot.id
     result = weakref.ref(middle.snapshot.result)
     tabs.tabBar().moveTab(1, 0)
@@ -438,9 +438,9 @@ def test_closed_tab_frees_result_and_reuses_lowest_available_label(application, 
         window.service.copy_result(identifier, "text")
     assert missing.value.code == ErrorCode.NOT_FOUND
     assert tabs.widget(0) is first and tabs.widget(1) is last
-    assert tabs.tabText(1) == f"{base} (3)"
+    assert tabs.tabText(1) == f"{base}_3"
     query(application, window, sql)
-    assert tabs.tabText(2) == f"{base} (2)"
+    assert tabs.tabText(2) == f"{base}_2"
     for index in (2, 1, 0):
         tabs.closeRequested.emit(index)
         idle(application, window)
@@ -542,7 +542,7 @@ def test_unfiltered_copy_skips_mapping_and_failed_release_keeps_tab(application,
         idle(application, window)
         assert page.result_tabs.current_pane() is pane
         query(application, window, "SELECT 13 AS n")
-        assert page.result_tabs.tabText(1) == page.result_tabs.tabText(0) + " (2)"
+        assert page.result_tabs.tabText(1) == page.result_tabs.tabText(0) + "_2"
     page.result_tabs.closeRequested.emit(1)
     idle(application, window)
     page.result_tabs.closeRequested.emit(0)
@@ -710,7 +710,7 @@ def test_invalid_number_keeps_edits_and_protects_unsaved_tab(application, window
     assert page.result_tabs.current_pane() is pane and pane.dirty
     query(application, window, "SELECT * FROM source.host_inventory")
     assert page.result_tabs.tabText(0) == "host_inventory *"
-    assert page.result_tabs.tabText(1) == "host_inventory (2)"
+    assert page.result_tabs.tabText(1) == "host_inventory_2"
     page.result_tabs.setCurrentIndex(0)
     monkeypatch.setattr(CdwMessageBox, "question", lambda *_: CdwMessageBox.Yes)
     monkeypatch.setattr(CdwMenu, "exec", lambda menu, pos: menu.actions()[0])

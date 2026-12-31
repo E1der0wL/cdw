@@ -60,8 +60,8 @@ def test_preset_to_task_and_database(service, tmp_path):
     assert service.query(p.id, "FROM " + p.qualified_table).rows == preview.rows
     sql = Calculation("due", "TIMESTAMP", "sql", "EXPIRY_TIME + INTERVAL '1 day'")
     function = Calculation("counted", "BIGINT", "python", 'def twice(row):\n    return row["result"] * 2')
-    steps = (dict(kind="calculate", name="count rows", input="jobs", calculation=asdict(function)),
-             dict(kind="calculate", name="final", input="count rows", calculation=asdict(sql)))
+    steps = (dict(kind="calculate", name="count_rows", input="jobs", calculation=asdict(function)),
+             dict(kind="calculate", name="final", input="count_rows", calculation=asdict(sql)))
     path = service.create_database(tmp_path / "history.duckdb")
     service.save_schema(path, TableSchema("items", tuple(Column(name, kind) for name, kind in (
         ("JOBID", "BIGINT"), ("SUBMIT_TIME", "TIMESTAMP"), ("EXPIRY_TIME", "TIMESTAMP"),
@@ -614,6 +614,21 @@ def test_hidden_helpers_with_regex_and_inference(service, tmp_path, monkeypatch)
     service.save_preset(preset)
     service.collect(base.id)
     assert service.query(base.id, "FROM " + base.qualified_table).columns == expected
+
+
+def test_null_check_survives_source_and_schema_changes(application, window):
+    schema = {"amount": "BIGINT", "name": "VARCHAR"}
+    dialog = CalculationDialog(window, schema)
+    try:
+        fields = dialog.fields
+        fields.name.setText("missing")
+        fields.operator.setCurrentIndex(fields.operator.findData("is_null"))
+        fields.source.setCurrentText("name")
+        fields.set_columns(dict(schema, name="TIMESTAMP"))
+        assert fields.value().expression == Operation("name", "is_null")
+        assert fields.selected_type() == "BOOLEAN"
+    finally:
+        dialog.reject()
 
 
 def test_operation_menu_and_saved_operand(application, window):

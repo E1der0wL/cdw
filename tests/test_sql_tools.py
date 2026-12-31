@@ -215,7 +215,7 @@ def test_workspace_tool_inserts_only_active_sql_without_running_it(application, 
     monkeypatch.setattr(StepDialog, "exec", use)
     page.sql_panel.buttons["sort"].click()
     idle(application, window)
-    assert checks == [KINDS["limit"]]
+    assert checks == ["step_limit"]
     assert "LIMIT 4" in page.sql_editor.toPlainText() and "ORDER BY" not in page.sql_editor.toPlainText()
 
 
